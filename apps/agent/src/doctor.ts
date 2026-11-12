@@ -1,0 +1,59 @@
+import { arch, platform } from "node:os";
+import { requirementsFor, type Os, type Requirement } from "@bitpull/core";
+import type { Config } from "./config.js";
+import { toolStatus } from "./integrations.js";
+import { setupStatus } from "./setup.js";
+
+export interface DoctorItem extends Requirement {
+  status: "ok" | "missing" | "not_running" | "not_available";
+  /** What is wrong, in plain words, when the status is not ok. */
+  problem: string | null;
+}
+
+/**
+ * Everything BitPull needs on this computer, required and optional, with what is installed now
+ * and the next commands to run. Shown by "bitpull doctor", the dashboard API and the MCP tools,
+ * so a person or their AI assistant can finish the setup step by step.
+ */
+export async function doctor(cfg: Config) {
+  const os = platform() as Os;
+  const st = await setupStatus(cfg.ollamaUrl);
+  const tools = await toolStatus().catch(() => []);
+  const reqs = requirementsFor(os, arch() === "arm64" ? "arm64" : "x64");
+  const items: DoctorItem[] = reqs.map((r) => {
+    const item = (status: DoctorItem["status"], problem: string | null = null): DoctorItem => ({ ...r, status, problem });
+    switch (r.id) {
+      case "bitpull":
+        return item("ok");
+      case "account":
+        return cfg.token ? item("ok") : item("missing", "Not logged in.");
+      case "docker":
+        return st.docker.running ? (st.docker.problem ? item("not_running", st.docker.problem) : item("ok")) : st.docker.installed ? item("not_running", st.docker.problem ?? "Docker is installed but its engine is not running: start Docker Desktop.") : item("missing", st.docker.problem);
+      case "apple-container":
+        return st.appleContainer.installed ? item("ok") : item("missing");
+      case "ollama":
+        return st.ollama.running ? item("ok") : st.ollama.installed ? item("not_running", "Ollama is installed but not running: open the Ollama app or run `ollama serve`.") : item("missing");
+      case "lemonade":
+        return !st.lemonade.supported ? item("not_available") : st.lemonade.running ? item("ok") : st.lemonade.installed ? item("not_running", st.lemonade.error ?? "The engine is installed but did not start.") : item("missing");
+      case "nvidia-driver":
+        return st.nvidia ? item("ok") : item("missing", "No NVIDIA card or driver found (not needed for AMD or Intel graphics).");
+      case "ai-tool":
+        return tools.some((t) => t.connected) ? item("ok") : item("missing", tools.some((t) => t.installed) ? `Installed but not connected: ${tools.filter((t) => t.installed).map((t) => t.id).join(", ")}` : "No AI tool found on this computer.");
+    }
+  });
+  const missingRequired = items.filter((i) => i.level === "required" && i.status !== "ok");
+  return {
+    computer: { os, arch: arch(), ramGb: st.ramGb },
+    ready: missingRequired.length === 0,
+    lending: { enabled: cfg.lending.enabled, paused: cfg.lending.paused },
+    items,
+    installedModels: { ollama: st.ollama.models, lemonade: st.lemonade.models },
+    /** Open models this computer can download, with size, memory needed and whether they fit. */
+    models: st.openModels.map((m) => ({ id: m.id, name: m.name, tasks: m.tasks, runtime: m.runtime, sizeGb: m.sizeGb, minRamGb: m.minRamGb, license: m.license, available: m.available, fits: m.fits, recommended: !!m.recommended })),
+    aiTools: tools.map((t) => ({ id: t.id, name: t.name, installed: t.installed, connected: t.connected })),
+    nextSteps: [
+      ...missingRequired.flatMap((i) => i.install),
+      ...items.filter((i) => i.level === "optional" && i.status === "not_running" && i.problem).map((i) => `# ${i.name}: ${i.problem}`),
+    ],
+  };
+}

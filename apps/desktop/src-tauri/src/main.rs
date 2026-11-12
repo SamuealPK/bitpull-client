@@ -1,0 +1,474 @@
+// BitPull desktop: starts the local agent and shows its dashboard in a native window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::UpdaterExt;
+
+/// The agent process started by this app, stopped when the app quits.
+struct Agent(Mutex<Option<Child>>);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentConfig {
+    token: Option<String>,
+    control_port: u16,
+    control_token: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    logged_in: bool,
+    running: bool,
+    dashboard_url: Option<String>,
+}
+
+/// Root of the BitPull repository this app was built from.
+fn repo_root() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    dir.canonicalize().unwrap_or(dir)
+}
+
+fn bitpull_home() -> PathBuf {
+    if let Some(h) = std::env::var_os("BITPULL_HOME") {
+        return PathBuf::from(h);
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    PathBuf::from(home).join(".bitpull")
+}
+
+fn read_config() -> Option<AgentConfig> {
+    let text = std::fs::read_to_string(bitpull_home().join("config.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Tells the agent what was dropped on the window. The agent keeps the paths for a few minutes and
+/// answers with an id: the page then refers to the drop only by that id, never by a path of its own.
+fn post_drop(paths: &[PathBuf]) -> Option<String> {
+    let cfg = read_config()?;
+    let list: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    let body = serde_json::json!({ "paths": list }).to_string();
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.control_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    // HTTP/1.0: the answer comes whole, never in chunks.
+    let request = format!(
+        "POST /api/drop HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nx-bitpull-token: {}\r\nContent-Length: {}\r\n\r\n{}",
+        cfg.control_port,
+        cfg.control_token,
+        body.len(),
+        body
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    let (head, json) = answer.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    // Only what parses as JSON reaches the page.
+    serde_json::from_str::<serde_json::Value>(json).ok().map(|v| v.to_string())
+}
+
+/// Runs a small call in the page, if it is there.
+fn page_call(app: &AppHandle, js: &str) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(js);
+    }
+}
+
+fn port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// The agent bundled inside the app (single executable), if present.
+fn bundled_agent() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let name = if cfg!(windows) { "bitpull-agent.exe" } else { "bitpull-agent" };
+    let p = dir.join(name);
+    p.exists().then_some(p)
+}
+
+/// Runs the agent: the bundled executable in the released app, or the repository's
+/// TypeScript sources through a login shell during development.
+fn agent_command(args: &[&str]) -> Command {
+    if let Some(exe) = bundled_agent() {
+        let mut c = Command::new(exe);
+        c.args(args);
+        return c;
+    }
+    let root = repo_root();
+    #[cfg(windows)]
+    {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "npx", "tsx", "apps\\agent\\src\\cli.ts"]).args(args).current_dir(&root);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let script = "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; cd \"$BITPULL_ROOT\" && exec npx tsx apps/agent/src/cli.ts \"$@\"";
+        let mut c = Command::new(shell);
+        c.arg("-lc").arg(script).arg("bitpull").args(args).env("BITPULL_ROOT", &root).current_dir(&root);
+        c
+    }
+}
+
+fn dashboard_url(cfg: &AgentConfig) -> String {
+    format!("http://127.0.0.1:{}/#token={}", cfg.control_port, cfg.control_token)
+}
+
+/// Coordinator the app talks to: the one in the agent's settings, or the built-in default.
+#[tauri::command]
+fn coordinator_url() -> String {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Partial {
+        coordinator_url: Option<String>,
+    }
+    std::fs::read_to_string(bitpull_home().join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Partial>(&t).ok())
+        .and_then(|c| c.coordinator_url)
+        .unwrap_or_else(|| option_env!("BITPULL_COORDINATOR").unwrap_or("https://bitpull.cloud").to_string())
+}
+
+#[tauri::command]
+fn status() -> Status {
+    match read_config() {
+        Some(cfg) => Status {
+            logged_in: cfg.token.is_some(),
+            running: port_open(cfg.control_port),
+            dashboard_url: Some(dashboard_url(&cfg)),
+        },
+        None => Status { logged_in: false, running: false, dashboard_url: None },
+    }
+}
+
+/// Creates an account or logs in.
+#[tauri::command]
+fn login(email: String, password: String, register: bool) -> Result<(), String> {
+    if !email.contains('@') || email.len() > 254 {
+        return Err("Invalid email".into());
+    }
+    let action = if register { "register" } else { "login" };
+    // The password goes through an environment variable, never the command line.
+    let output = agent_command(&[action, &email])
+        .env("BITPULL_PASSWORD", &password)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start the agent: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr);
+        Err(err.lines().rev().find(|l| l.contains("Error")).unwrap_or("Login failed").replace("Error: ", ""))
+    }
+}
+
+/// Logs in through the website: the browser opens on bitpull.cloud, where the person signs in with
+/// GitHub, Google or email and approves this computer. No password is typed in the app.
+#[tauri::command]
+async fn login_browser(via: String) -> Result<(), String> {
+    if !["github", "google", "email"].contains(&via.as_str()) {
+        return Err("Unknown login method".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = agent_command(&["login", "--device", "--via", &via])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("Could not start the agent: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&output.stderr);
+            Err(err.lines().rev().find(|l| l.contains("Error")).unwrap_or("Login failed").replace("Error: ", ""))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Set when the user chose "Quit": the watchdog then stops restarting the agent.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// Only one start at a time (the window and the watchdog may ask together).
+static START_LOCK: Mutex<()> = Mutex::new(());
+
+/// The agent left running by a previous version of the app (e.g. before an update) is replaced.
+fn stop_outdated_agent(app_version: &str, port: u16) {
+    #[derive(Deserialize)]
+    struct Running {
+        pid: u32,
+        version: String,
+    }
+    let Some(running) = std::fs::read_to_string(bitpull_home().join("agent.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Running>(&t).ok())
+    else {
+        // No version file: an agent from an app older than 0.1.5. Replace it if one is running.
+        if port_open(port) {
+            kill_agent_on_port(port);
+        }
+        return;
+    };
+    if running.version != app_version && port_open(port) {
+        kill_pid(running.pid);
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output();
+    #[cfg(not(windows))]
+    let _ = Command::new("kill").arg(pid.to_string()).output();
+}
+
+/// Finds the old agent by the port it listens on (agents older than the version file).
+fn kill_agent_on_port(port: u16) {
+    #[cfg(not(windows))]
+    if let Ok(out) = Command::new("lsof").args(["-t", &format!("-iTCP:{port}"), "-sTCP:LISTEN"]).output() {
+        for pid in String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<u32>().ok()) {
+            kill_pid(pid);
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(out) = Command::new("netstat").args(["-ano", "-p", "TCP"]).output() {
+        let needle = format!("127.0.0.1:{port}");
+        for line in String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.contains(&needle) && l.contains("LISTENING")) {
+            if let Some(pid) = line.split_whitespace().last().and_then(|p| p.parse::<u32>().ok()) {
+                kill_pid(pid);
+            }
+        }
+    }
+}
+
+/// Starts the agent if it is not running and returns the dashboard address.
+fn ensure_agent(agent: &Agent, app_version: &str) -> Result<String, String> {
+    let _guard = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cfg = read_config().ok_or("No configuration found: log in first")?;
+    if cfg.token.is_none() {
+        return Err("Log in first".into());
+    }
+    // An agent we did not start ourselves (left by the previous version) must match our version.
+    if agent.0.lock().unwrap().is_none() {
+        stop_outdated_agent(app_version, cfg.control_port);
+        let wait = Instant::now();
+        while port_open(cfg.control_port) && wait.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    if !port_open(cfg.control_port) {
+        let log = std::fs::File::create(bitpull_home().join("agent.log")).map_err(|e| e.to_string())?;
+        let child = agent_command(&["start"])
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log)
+            .spawn()
+            .map_err(|e| format!("Could not start the agent: {e}"))?;
+        if let Some(mut old) = agent.0.lock().unwrap().replace(child) {
+            let _ = old.kill();
+        }
+        let start = Instant::now();
+        while !port_open(cfg.control_port) {
+            if start.elapsed() > Duration::from_secs(40) {
+                return Err(format!("The agent does not respond. Details in {}", bitpull_home().join("agent.log").display()));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Ok(dashboard_url(&cfg))
+}
+
+#[tauri::command]
+fn start_agent(app: AppHandle, agent: State<Agent>) -> Result<String, String> {
+    ensure_agent(&agent, &app.package_info().version.to_string())
+}
+
+/// Progress of an update, shown in the dashboard (written to update-status.json).
+fn update_status(state: &str, version: Option<&str>, message: Option<&str>) {
+    let body = serde_json::json!({ "state": state, "version": version, "message": message, "at": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) });
+    let _ = std::fs::write(bitpull_home().join("update-status.json"), body.to_string());
+}
+
+/// Checks the downloads repository for a newer signed version; installs it and restarts.
+/// The agent is inside the app, so it is updated too.
+async fn update_if_available(app: &AppHandle) {
+    update_status("checking", None, None);
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => return update_status("error", None, Some(&e.to_string())),
+    };
+    let update = match updater.check().await {
+        Ok(Some(u)) => u,
+        Ok(None) => return update_status("up_to_date", Some(&app.package_info().version.to_string()), None),
+        Err(e) => return update_status("error", None, Some(&e.to_string())),
+    };
+    let version = update.version.clone();
+    update_status("installing", Some(&version), None);
+    // Stop the agent first: a running job is handed to another computer by the network.
+    if let Some(mut child) = app.state::<Agent>().0.lock().unwrap().take() {
+        let _ = child.kill();
+    }
+    match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => {
+            update_status("restarting", Some(&version), None);
+            app.restart();
+        }
+        Err(e) => update_status("error", Some(&version), Some(&e.to_string())),
+    }
+}
+
+fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        // State first: the watchdog started in setup() uses it.
+        .manage(Agent(Mutex::new(None)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        // Starts with the computer, hidden; the saved login is reused.
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--hidden"])))
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // Start at login. Written at every start so it always points to the installed app
+            // (also after an update or a move); the user can turn it off in the system settings.
+            let _ = app.autolaunch().enable();
+            if std::env::args().any(|a| a == "--hidden") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+
+            // Menu-bar / system-tray icon: BitPull keeps running when the window is closed.
+            let open = MenuItem::with_id(app, "open", "Open BitPull", true, None::<&str>)?;
+            let check = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit BitPull (lending stops until next start)", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &check, &quit])?;
+            TrayIconBuilder::with_id("bitpull")
+                .icon(app.default_window_icon().cloned().expect("app icon"))
+                .tooltip("BitPull")
+                .menu(&menu)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => show_window(app),
+                    "update" => {
+                        let h = app.clone();
+                        tauri::async_runtime::spawn(async move { update_if_available(&h).await });
+                    }
+                    "quit" => {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+
+            // Watchdog: keeps the agent running while the user is logged in.
+            let watch = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                loop {
+                    if QUITTING.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if read_config().map(|c| c.token.is_some()).unwrap_or(false) {
+                        if let Some(agent) = watch.try_state::<Agent>() {
+                            if let Err(e) = ensure_agent(&agent, &watch.package_info().version.to_string()) {
+                                eprintln!("BitPull watchdog: {e}");
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+            });
+
+            // "Check for updates" pressed in the dashboard: the agent leaves a request file here.
+            let requests = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let request = bitpull_home().join("update-request");
+                loop {
+                    if request.exists() {
+                        let _ = std::fs::remove_file(&request);
+                        update_if_available(&requests).await;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            });
+
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    update_if_available(&handle).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                }
+            });
+            Ok(())
+        })
+        // Closing the window hides it: BitPull stays in the menu bar / system tray.
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if !QUITTING.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+            // Something dragged over the window: the page shows where it can go.
+            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => page_call(window.app_handle(), "window.bitpullDragging && window.bitpullDragging(true)"),
+            WindowEvent::DragDrop(DragDropEvent::Leave) => page_call(window.app_handle(), "window.bitpullDragging && window.bitpullDragging(false)"),
+            // Dropped: a folder to work on, or files for the chat. The page asks the person what to do.
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
+                let app = window.app_handle().clone();
+                let paths = paths.clone();
+                let scale = window.scale_factor().unwrap_or(1.0);
+                let (x, y) = (position.x / scale, position.y / scale);
+                // Said at once, so the page does not also take the same drop as an ordinary web drop.
+                page_call(&app, "window.__bpNativeDropAt = Date.now(); window.bitpullDragging && window.bitpullDragging(false)");
+                std::thread::spawn(move || {
+                    let js = match post_drop(&paths) {
+                        Some(json) => format!("window.bitpullDropped && window.bitpullDropped({json}, {x}, {y})"),
+                        None => "window.bitpullDropped && window.bitpullDropped(null, 0, 0)".to_string(),
+                    };
+                    page_call(&app, &js);
+                });
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![status, login, login_browser, start_agent, coordinator_url])
+        .build(tauri::generate_context!())
+        .expect("error while building BitPull");
+
+    app.run(|handle, event| match event {
+        // macOS only: clicking the Dock icon shows the window again (elsewhere: the tray menu).
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_window(handle),
+        RunEvent::ExitRequested { api, code, .. } => {
+            // Only "Quit" (or an update restart) ends the app; closing the last window does not.
+            if code.is_none() && !QUITTING.load(Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
+        RunEvent::Exit => {
+            if let Some(mut child) = handle.state::<Agent>().0.lock().unwrap().take() {
+                let _ = child.kill();
+            }
+        }
+        _ => {}
+    });
+}

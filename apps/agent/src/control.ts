@@ -1,0 +1,774 @@
+import { countUse, setUsageStats, startUsageReports, usageOn } from "./usage.js";
+import { machineInfo } from "./hardware.js";
+import { RemoteControl } from "./remote.js";
+import { timingSafeEqual } from "node:crypto";
+import { openPorts } from "./ports.js";
+import { previewHub } from "./preview.js";
+import { accounts, connect, deployJob, disconnect, isProvider, neonClaimLink, PROVIDERS, siteInfo, startPublish, startService } from "./deploy.js";
+import { createSite } from "./sitekit.js";
+import { cleanEnv } from "./projects.js";
+import { createReadStream } from "node:fs";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { Drops, MAX_DROP_FILE_BYTES } from "./drops.js";
+import { TerminalFiles } from "./termfiles.js";
+import { expandSkill, listSkills, skillLabel, SkillTrustError, trustSkill } from "./quick.js";
+import { transcribe, voiceRoute } from "./voice.js";
+import { By, deleteTask, markSeen, saveTask, scheduleOverview, Scheduler, type SchedulerOptions } from "./schedule.js";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
+import { loadPty, ptyLoadError, terminalSocket } from "./terminal.js";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { GROUP_MODELS, MANIFEST_FILE } from "@bitpull/core";
+import { hubFiles, searchHub } from "./hub.js";
+import { localApi } from "./localapi.js";
+import { Assistant, type AssistantOptions } from "./assistant.js";
+import { ProjectManager, type ProjectOptions } from "./projects.js";
+import { assetType, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
+import { Workspace } from "./workspace.js";
+import { chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
+import { z } from "zod";
+import { ApiError } from "./client.js";
+import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
+import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
+import { addIntegration, integrations, publicView, searchRegistry, testIntegration, updateIntegration } from "./mcpintegrations.js";
+import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
+import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
+import { logoutComputer } from "./devicelogin.js";
+import type { RunningNode } from "./node.js";
+import { askOpenModel, chatModels, groupPreview, myNetwork, prepareDraft, publishRepo, setInNetwork, startGroup, startTeamCopy, teamCode, ToolError, type AgentContext } from "./tools.js";
+import { resetSandboxCache, selectSandbox } from "./sandbox.js";
+import { connectTool, IntegrationError, toolStatus } from "./integrations.js";
+import { catalogModel } from "@bitpull/core";
+import { aiUsageTotals } from "./aitasks.js";
+import { doctor } from "./doctor.js";
+import { DEFAULT_WAIT_MINUTES } from "./tools.js";
+import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp } from "./setup.js";
+import { detectCapacity, lendingAllowed } from "./worker.js";
+
+/** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
+declare const __BITPULL_UI__: string | undefined;
+declare const __BITPULL_UI_I18N__: Record<string, unknown> | undefined;
+declare const __BITPULL_VERSION__: string | undefined;
+const APP_VERSION = typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev";
+const UPDATE_MANIFEST = "https://github.com/SamuealPK/bitpull-releases/releases/latest/download/latest.json";
+
+/** True when the agent runs inside the installed desktop app (which installs updates). */
+const inDesktopApp = () => /bitpull-agent(\.exe)?$/i.test(process.execPath);
+
+/** "0.1.10" > "0.1.9" */
+export function newerVersion(a: string, b: string): boolean {
+  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
+  }
+  return false;
+}
+
+export const UI_LANGUAGES = ["en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "ru", "id", "de", "it"];
+
+/** Dashboard translations: embedded in the packaged app, read from disk in development. */
+async function dashboardStrings(lang: string): Promise<string | null> {
+  if (!UI_LANGUAGES.includes(lang)) return null;
+  if (typeof __BITPULL_UI_I18N__ === "object" && __BITPULL_UI_I18N__) {
+    const d = __BITPULL_UI_I18N__[lang];
+    return d ? JSON.stringify(d) : null;
+  }
+  return readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "ui", "i18n", `${lang}.json`), "utf8").catch(() => null);
+}
+async function dashboardHtml(): Promise<string> {
+  if (typeof __BITPULL_UI__ === "string") return __BITPULL_UI__;
+  return readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "ui", "index.html"), "utf8");
+}
+
+const AiLimit = z.object({ requests: z.number().int().min(0).max(10_000_000).nullable(), tokens: z.number().int().min(0).max(100_000_000_000).nullable() });
+
+const Settings = z.object({
+  cacheMax: z.number().int().min(0).max(1000).optional(),
+  /** How long to wait for answers from the network's AI models, in minutes. */
+  answerWaitMinutes: z.number().int().min(1).max(120).optional(),
+  lending: z
+    .object({
+      enabled: z.boolean(),
+      maxCpus: z.number().min(0.25).max(256),
+      maxMemoryMb: z.number().int().min(256).max(4_194_304),
+      maxDiskGb: z.number().int().min(1).max(1_000_000),
+      gpu: z.enum(["none", "consumer", "high", "datacenter"]),
+      containers: z.boolean(),
+      sandbox: z.enum(["auto", "apple", "kata", "gvisor", "docker"]),
+      serveModels: z.boolean(),
+      models: z.array(z.string().max(100)).max(100),
+      idleMinutes: z.number().int().min(0).max(1440),
+      onlyOnAc: z.boolean(),
+      hours: z.tuple([z.number().int().min(0).max(23), z.number().int().min(0).max(24)]).nullable(),
+      aiLimits: z.object({ day: AiLimit, week: AiLimit, month: AiLimit }),
+      keepAwake: z.boolean(),
+    })
+    .partial()
+    .optional(),
+});
+
+/** Text of a message: a string, or (as many tools send it) a list of parts of which the text ones count. */
+const MessageText = z.union([z.string(), z.array(z.object({ type: z.string(), text: z.string().optional() }).passthrough())]).transform((c) => (typeof c === "string" ? c : c.map((p) => p.text ?? "").join("")));
+
+const ChatBody = z.object({
+  model: z.string().optional(),
+  messages: z
+    .array(z.object({ role: z.enum(["system", "developer", "user", "assistant"]), content: MessageText.nullish().transform((c) => c ?? "") }))
+    .min(1)
+    .transform((list) => list.map((m) => ({ role: m.role === "developer" ? ("system" as const) : m.role, content: m.content }))),
+  max_tokens: z.number().int().min(1).max(32_000).nullish().transform((v) => v ?? undefined),
+  max_completion_tokens: z.number().int().min(1).max(32_000).nullish().transform((v) => v ?? undefined),
+  temperature: z.number().min(0).max(2).nullish().transform((v) => v ?? undefined),
+  /** Tools that read answers as a stream get the whole answer as one piece of it. */
+  stream: z.boolean().nullish(),
+});
+
+function safeEqual(a: string, b: string) {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+async function readJson(req: IncomingMessage, limit = 2_000_000): Promise<unknown> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req) {
+    size += (c as Buffer).length;
+    if (size > limit) throw new ToolError("body too large");
+    chunks.push(c as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString() || "{}");
+  } catch {
+    throw new ToolError("invalid JSON");
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown, type = "application/json") {
+  res.writeHead(status, { "content-type": type, "x-content-type-options": "nosniff", "cache-control": "no-store" });
+  res.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+
+/** Local dashboard and API of the agent, reachable only from this computer. */
+export function startControlServer(ctx: AgentContext, node: RunningNode, port = ctx.config.controlPort, hooks: { onLogout?: () => void; projects?: ProjectOptions; assistant?: AssistantOptions; scheduler?: SchedulerOptions } = {}): Promise<Server> {
+  let boundPort = port;
+  const workspace = new Workspace(ctx);
+  const preview = previewHub();
+  const debug = new DebugManager(() => ctx.config);
+  const projects = new ProjectManager(ctx, { remember: (root, rel, text, why) => workspace.remember(root, rel, text, why), ...hooks.projects });
+  const uiSessions = new UiSessions();
+  const drops = new Drops();
+  const termFiles = new TerminalFiles(join(ctx.home ?? bitpullHome(), "files"));
+  /** Authorises a folder: it can then be opened in Projects, published, and used by the terminal. */
+  const addFolder = async (path: string) => {
+    const real = await realpath(path);
+    if (!(await stat(real)).isDirectory()) throw new ToolError("not a folder");
+    if (!ctx.config.folders.includes(real)) ctx.config.folders.push(real);
+    await ctx.save();
+    return { real, folders: ctx.config.folders };
+  };
+  const allowedHost = (h: string | undefined) => h === `127.0.0.1:${boundPort}` || h === `localhost:${boundPort}`;
+
+  // Answers a phone asked for, by the name its page gave them: so the phone can stop one later.
+  const chatTurns = new Map<string, AbortController>();
+  // Scheduled tasks run while this server runs (the app, or "bitpull start").
+  const scheduler = new Scheduler(ctx, hooks.scheduler);
+  if (hooks.scheduler?.everyMs !== 0) scheduler.start();
+  const byOf = (b: { by?: unknown }) => {
+    const r = By.safeParse(b?.by);
+    return r.success ? r.data : "you";
+  };
+  const routes: Record<string, (body: any) => Promise<unknown>> = {
+    "GET /api/status": async () => {
+      // All at once: one after the other they made each refresh of the page wait three round trips.
+      const [me, jobs, network, fileLimits, lendingNow, local, machine] = await Promise.all([
+        ctx.client.me().catch(() => null),
+        ctx.client.listJobs().catch(() => ({ jobs: [] })),
+        ctx.client.network().catch(() => null),
+        Promise.resolve().then(() => ctx.client.fileLimits()).catch(() => null),
+        lendingAllowed(ctx.config.lending),
+        // The sandbox probe runs only when container lending is on (it may download a small image).
+        (async () => {
+          const sandbox = ctx.config.lending.containers ? await selectSandbox(ctx.config.lending.sandbox) : { sandbox: null, tried: [] };
+          return { sandbox, capacity: await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, sandbox.sandbox) };
+        })(),
+        machineInfo(),
+      ]);
+      return {
+        me,
+        network,
+        node: node.status,
+        nodeId: ctx.config.nodeId,
+        coordinator: ctx.config.coordinatorUrl,
+        folders: ctx.config.folders,
+        modelFolders: ctx.config.modelFolders ?? [],
+        repos: ctx.config.repos,
+        cacheMax: ctx.config.cacheMax,
+        answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES,
+        lending: ctx.config.lending,
+        fileLimits,
+        lendingNow,
+        ...local,
+        machine,
+        jobs: jobs.jobs.slice(0, 10),
+        openaiBaseUrl: `http://127.0.0.1:${boundPort}/v1`,
+        // For other programs: opens only the models, not this dashboard.
+        openaiKey: localApiKey(ctx.config),
+        // The installed app runs the agent as one executable; in development it is the TypeScript CLI.
+        mcpCommand: /bitpull-agent(\.exe)?$/i.test(process.execPath)
+          ? `claude mcp add bitpull -- "${process.execPath}" mcp`
+          : `claude mcp add bitpull -- npx tsx ${join(process.cwd(), "apps/agent/src/cli.ts")} mcp`,
+      };
+    },
+    "POST /api/folders": async (b) => ({ folders: (await addFolder(String(b.path ?? ""))).folders }),
+    // What the person dropped on the app's window: told by the desktop app, then used by the page by id.
+    "POST /api/drop": async (b) => drops.add(Array.isArray(b.paths) ? b.paths.map(String) : []),
+    "POST /api/drop/folder": async (b) => {
+      const item = drops.get(String(b.id ?? ""), Number(b.i ?? 0));
+      if (!item || item.kind !== "folder") throw new ToolError("drop_not_found");
+      return { folder: (await addFolder(item.path)).real };
+    },
+    "POST /api/model-folders": async (b) => {
+      const real = await realpath(String(b.path ?? ""));
+      if (!(await stat(real)).isDirectory()) throw new ToolError("not a folder");
+      ctx.config.modelFolders = [...new Set([...(ctx.config.modelFolders ?? []), real])];
+      await ctx.save();
+      return { modelFolders: ctx.config.modelFolders };
+    },
+    "POST /api/model-folders/remove": async (b) => {
+      ctx.config.modelFolders = (ctx.config.modelFolders ?? []).filter((f) => f !== b.path);
+      await ctx.save();
+      return { modelFolders: ctx.config.modelFolders };
+    },
+    "POST /api/folders/remove": async (b) => {
+      ctx.config.folders = ctx.config.folders.filter((f) => f !== b.path);
+      await ctx.save();
+      return { folders: ctx.config.folders };
+    },
+    "POST /api/settings": async (b) => {
+      const s = Settings.parse(b);
+      if (s.cacheMax !== undefined) ctx.config.cacheMax = s.cacheMax;
+      if (s.answerWaitMinutes !== undefined) ctx.config.answerWaitMinutes = s.answerWaitMinutes;
+      if (s.lending) ctx.config.lending = { ...ctx.config.lending, ...s.lending };
+      await ctx.save();
+      void node.tick();
+      return { cacheMax: ctx.config.cacheMax, answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES, lending: ctx.config.lending };
+    },
+    "POST /api/pause": async (b) => {
+      await node.pauseLending(!!b.paused);
+      return { paused: ctx.config.lending.paused };
+    },
+    "POST /api/draft": async (b) => ({ draft: await prepareDraft(ctx, String(b.folder ?? "")) }),
+    "POST /api/publish": async (b) => {
+      const folder = String(b.folder ?? "");
+      const manifest = b.manifest ?? JSON.parse(await readFile(join(await realpath(folder), MANIFEST_FILE), "utf8"));
+      return publishRepo(ctx, folder, manifest);
+    },
+    "POST /api/repos/remove": async (b) => {
+      await ctx.client.deleteRepo(String(b.id));
+      ctx.config.repos = ctx.config.repos.filter((r) => r.id !== b.id);
+      await ctx.save();
+      return { ok: true };
+    },
+    "POST /api/checkout": async (b) => ctx.client.checkout(b.product, typeof b.lang === "string" ? b.lang : undefined, typeof b.amountEur === "number" ? b.amountEur : undefined),
+    "GET /api/plans": async () => ctx.client.plans(),
+    /** Logs this computer out; the agent then stops and the app shows its login page. */
+    "POST /api/logout": async () => {
+      const r = await logoutComputer(ctx.config);
+      hooks.onLogout?.();
+      return { ok: true, ...r };
+    },
+    /** Current and latest app version, and the progress of an update started from here. */
+    "GET /api/update": async () => {
+      const home = ctx.home ?? bitpullHome();
+      const status = await readFile(join(home, "update-status.json"), "utf8").then((x) => JSON.parse(x) as Record<string, unknown>).catch(() => null);
+      const latest = await fetch(UPDATE_MANIFEST, { signal: AbortSignal.timeout(8000) })
+        .then((r) => (r.ok ? (r.json() as Promise<{ version: string }>) : null))
+        .then((m) => m?.version ?? null)
+        .catch(() => null);
+      // While a release is being published, a cached manifest may still name the previous version:
+      // never show a "latest" older than the version already installed.
+      const shown = latest && APP_VERSION !== "dev" && newerVersion(APP_VERSION, latest) ? APP_VERSION : latest;
+      return { current: APP_VERSION, latest: shown, available: !!latest && APP_VERSION !== "dev" && newerVersion(latest, APP_VERSION), inApp: inDesktopApp(), status };
+    },
+    /** Asks the desktop app to check for an update and install it now. */
+    "POST /api/update": async () => {
+      if (!inDesktopApp()) throw new ToolError("updates_only_in_app");
+      const home = ctx.home ?? bitpullHome();
+      await writeFile(join(home, "update-status.json"), JSON.stringify({ state: "requested", at: Math.floor(Date.now() / 1000) }));
+      await writeFile(join(home, "update-request"), String(Date.now()));
+      return { ok: true };
+    },
+    /** AI tools on this computer that can use BitPull, and whether they already do. */
+    "GET /api/integrations": async () => ({ tools: await toolStatus() }),
+    "POST /api/integrations/connect": async (b) => {
+      try {
+        return await connectTool(String(b.id ?? ""));
+      } catch (err) {
+        if (err instanceof IntegrationError) throw new ToolError(err.message);
+        throw err;
+      }
+    },
+    "GET /api/language": async () => ({ language: ctx.config.language ?? null }),
+    "GET /api/usage-stats": async () => ({ enabled: usageOn(ctx) }),
+    "POST /api/usage-stats": async (b) => setUsageStats(ctx, b.enabled === true),
+    "POST /api/language": async (b) => {
+      if (!UI_LANGUAGES.includes(String(b.language))) throw new ToolError("unknown language");
+      ctx.config.language = String(b.language);
+      await ctx.save();
+      return { language: ctx.config.language };
+    },
+    // "Set up this computer": what lending needs, detected, with one-click installs.
+    "GET /api/setup": async () => ({ ...(await setupStatus(ctx.config.ollamaUrl)), aiUsage: await aiUsageTotals(), aiLimits: ctx.config.lending.aiLimits }),
+    "GET /api/doctor": async () => doctor(ctx.config),
+    "POST /api/setup/download": async (b) => {
+      if (b.id === "lemonade") return installLemonadeTask();
+      const inst = installersFor()[String(b.id)];
+      if (!inst) throw new ToolError("unknown installer");
+      return downloadInstaller(inst);
+    },
+    "POST /api/setup/start": async (b) => {
+      if (b.id !== "docker" && b.id !== "ollama") throw new ToolError("unknown app");
+      startApp(b.id);
+      resetSandboxCache();
+      return { ok: true };
+    },
+    "POST /api/setup/pull": async (b) => {
+      const model = String(b.model ?? "");
+      return catalogModel(model)?.runtime === "lemonade" ? pullLemonadeModel(model) : pullModel(ctx.config.ollamaUrl, model);
+    },
+    /** Opens a web page in the computer's default browser (the desktop window cannot open new windows). */
+    "POST /api/open": async (b) => {
+      const url = new URL(String(b.url ?? ""));
+      if (url.protocol !== "https:") throw new ToolError("only https links");
+      openInBrowser(url.toString());
+      return { ok: true };
+    },
+    "POST /api/setup/recheck": async () => {
+      await refreshPath();
+      resetSandboxCache();
+      return { ok: true };
+    },
+    "POST /api/ask": async (b) => askOpenModel(ctx, { messages: [{ role: "user", content: String(b.prompt ?? "") }], tier: b.tier, model: b.model || undefined, placement: b.placement === "mine" ? "mine" : "auto" }),
+    "GET /api/groups": async () => ({ speed: ctx.groups?.speed() ?? null, models: GROUP_MODELS.map((m) => ({ id: m.id, name: m.name, family: m.family, license: m.license, frontier: !!m.frontier, gb: Math.round(m.bytes / 1e8) / 10, memoryGb: m.memoryGb })), ...(await ctx.client.groups().then((r) => ({ groups: r.groups, hours: r.hours ?? null }))) }),
+    "POST /api/groups/preview": async (b) => groupPreview(ctx, String(b.model ?? "")),
+    "POST /api/groups/share": async (b) => ctx.client.shareGroup(String(b.id ?? ""), b.shared === true),
+    "GET /api/chat/models": async () => chatModels(ctx),
+    // The chat's microphone: which way speech becomes text here, and the text of a recording.
+    // Scheduled tasks: the page, the app's chat (as actions), MCP clients and "bitpull schedule" all use these.
+    "GET /api/schedule": async () => scheduleOverview(),
+    "POST /api/schedule/save": async (b) => {
+      const { by: _by, ...rest } = b ?? {};
+      return saveTask(rest, byOf(b));
+    },
+    "POST /api/schedule/delete": async (b) => deleteTask(String(b.id ?? "")),
+    "POST /api/schedule/run": async (b) => scheduler.run(String(b.id ?? "")),
+    "POST /api/schedule/seen": async (b) => markSeen(Array.isArray(b.ids) ? b.ids.map(String) : "all"),
+    "GET /api/voice": async () => ({ ...(await voiceRoute(ctx, true)), inApp: inDesktopApp() }),
+    "POST /api/voice/transcribe": async (b) => transcribe(ctx, b),
+    // Only plain text goes to the assistant: a file or an image is a question, not a request to the app.
+    "POST /api/chat": async (b) => {
+      const started = Date.now();
+      const r = (await (b.appControl === true && assistant.overview().enabled && (b.task ?? "chat") === "chat" && !b.files?.length ? assistant.turn(b) : chatTurn(ctx, b))) as Record<string, unknown>;
+      // From a phone: the answer is saved here first, so it is there even if the phone went away meanwhile.
+      await keepReply(b, {
+        content: r.content || "",
+        ...(r.proposal ? { proposal: r.proposal } : {}),
+        did: Array.isArray(r.done) ? r.done.map((d: { action?: unknown }) => d.action) : [],
+        ...(r.media ? { media: r.media } : {}),
+        ...(r.cost ? { cost: r.cost } : {}),
+        free: !r.cost,
+        seconds: Math.round((Date.now() - started) / 1000),
+        ...(r.tokensPerSecond ? { tokensPerSecond: r.tokensPerSecond } : {}),
+      }).catch(() => false);
+      return r;
+    },
+    /** Stops an answer a phone asked for: its page may be gone, so it cannot just close the request. */
+    "POST /api/chat/cancel": async (b) => {
+      chatTurns.get(String(b.turn ?? ""))?.abort();
+      return { ok: true };
+    },
+    // The person's side of the AI's control of the app: these are reached by the page, never by a model.
+    "GET /api/remote": async () => ({ ...remote.status(), shells: terminal.phoneShells() }),
+    "POST /api/remote/settings": async (b) => {
+      const { enabled } = z.object({ enabled: z.boolean() }).parse(b);
+      // Phones turned off: the shells they left running end now, not an hour later.
+      if (!enabled) terminal.forgetPhones();
+      return remote.setEnabled(enabled);
+    },
+    "POST /api/remote/pair": async (b) => remote.pair(z.object({ name: z.string().max(60).default("") }).parse(b ?? {}).name),
+    "POST /api/remote/remove": async (b) => {
+      const { id } = z.object({ id: z.string().max(64) }).parse(b);
+      terminal.forgetPhones(id);
+      return remote.removePhone(id);
+    },
+    "GET /api/terminal": async () => ({ enabled: !!ctx.config.terminal?.enabled, available: !!loadPty(), ...(loadPty() ? {} : { reason: ptyLoadError().slice(0, 200) }) }),
+    // A file the person picks for their terminal (a phone cannot drag one onto the computer): saved here
+    // in pieces, then its path is typed into the shell by the page.
+    "POST /api/terminal/file": async (b) => {
+      if (!ctx.config.terminal?.enabled) throw new ToolError("terminal_off");
+      return termFiles.piece(b);
+    },
+    "POST /api/terminal/settings": async (b) => {
+      ctx.config.terminal = { enabled: z.object({ enabled: z.boolean() }).parse(b).enabled };
+      await ctx.save();
+      // Turned off: every open shell ends now.
+      if (!ctx.config.terminal.enabled) terminal.terminals.closeAll();
+      return { enabled: ctx.config.terminal.enabled };
+    },
+    "GET /api/assistant": async () => ({ ...assistant.overview(), ...(await assistant.logEntries()) }),
+    "POST /api/assistant/settings": async (b) => assistant.setSettings(b),
+    "POST /api/assistant/confirm": async (b) => assistant.confirm(b),
+    "POST /api/assistant/reject": async (b) => assistant.reject(b),
+    "POST /api/assistant/undo": async (b) => assistant.undo(b),
+    // Working on a local folder. Only this page reaches these: the model never does.
+    "GET /api/projects": async () => projects.overview(),
+    "GET /api/projects/log": async () => projects.logEntries(),
+    "POST /api/projects/open": async (b) => projects.open(b),
+    "POST /api/projects/state": async (b) => projects.state(b),
+    "POST /api/projects/send": async (b) => projects.send(b),
+    "POST /api/projects/mode": async (b) => projects.setMode(b),
+    "POST /api/projects/limits": async (b) => projects.setLimits(b),
+    "POST /api/projects/approve": async (b) => projects.approve(b),
+    "POST /api/projects/continue": async (b) => projects.proceed(b),
+    "POST /api/projects/stop": async (b) => projects.stopRun(b),
+    "POST /api/projects/undo": async (b) => projects.undo(b),
+    // Quick commands of the composer: "!" and the session commands.
+    "POST /api/projects/shell": async (b) => projects.shell(b),
+    "POST /api/projects/compact": async (b) => projects.compact(b),
+    "POST /api/projects/aside": async (b) => projects.aside(b),
+    "POST /api/projects/rename": async (b) => projects.rename(b),
+    "POST /api/projects/context": async (b) => projects.context(b),
+    "POST /api/quick/commands": async (b) => ({ skills: (await listSkills(ctx.config, b.folder ? String(b.folder) : undefined)).filter((x) => x.userInvocable).map(skillLabel) }),
+    "POST /api/quick/expand": async (b) => {
+      try {
+        const r = await expandSkill(ctx.config, { folder: b.folder ? String(b.folder) : undefined, name: String(b.name ?? ""), args: String(b.args ?? ""), sessionId: b.session ? String(b.session) : undefined });
+        return { prompt: r.prompt, name: r.skill.name, model: r.skill.model ?? null };
+      } catch (err) {
+        // The page shows the commands and asks; with a yes it calls /api/quick/trust and tries again.
+        if (err instanceof SkillTrustError) return { needsTrust: true, name: err.skill, commands: err.commands };
+        throw err;
+      }
+    },
+    "POST /api/quick/trust": async (b) => {
+      await trustSkill(ctx.config, { folder: b.folder ? String(b.folder) : undefined, name: String(b.name ?? "") });
+      return { ok: true };
+    },
+    // The person's keys for the composer, from ~/.bitpull/keybindings.json (missing or wrong: the defaults).
+    "GET /api/icon-themes": async () => ({ themes: await listIconThemes() }),
+    // Extensions for the editor, from Open VSX: themes, icons, snippets, grammars; never their code.
+    "POST /api/extensions/search": async (b) => searchExtensions(String(b.query ?? ""), Number(b.offset) || 0),
+    "GET /api/extensions/installed": async () => ({ extensions: await installedExtensions() }),
+    "POST /api/extensions/install": async (b) => installExtension(String(b.id ?? "")),
+    "POST /api/extensions/uninstall": async (b) => uninstallExtension(String(b.id ?? "")),
+    "GET /api/extensions/contributions": async () => extensionContributions(),
+    "POST /api/extensions/theme": async (b) => resolveColorTheme(String(b.extension ?? ""), String(b.path ?? "")),
+    // Integrations (MCP servers) for Projects' agent: added and configured only by the person.
+    "POST /api/mcp/search": async (b) => ({ servers: await searchRegistry(String(b.query ?? "")) }),
+    "GET /api/mcp": async () => ({ integrations: (await integrations()).map(publicView) }),
+    "POST /api/mcp/add": async (b) => addIntegration(b),
+    "POST /api/mcp/update": async (b) => updateIntegration(b),
+    "POST /api/mcp/test": async (b) => testIntegration(String(b.name ?? "")),
+    // Run and Debug: started only by the person, in an authorised folder, with the terminal turned on.
+    "POST /api/debug/configs": async (b) => {
+      const configs = await debugConfigurations(ctx.config, String(b.folder ?? ""));
+      return { configs, template: launchTemplate(configs) };
+    },
+    "POST /api/debug/start": async (b) => debug.start(b),
+    "POST /api/debug/state": async (b) => debug.state(b),
+    "POST /api/debug/action": async (b) => debug.action(b),
+    "POST /api/debug/breakpoints": async (b) => debug.breakpoints(b),
+    "POST /api/debug/scopes": async (b) => debug.scopes(b),
+    "POST /api/debug/variables": async (b) => debug.variables(b),
+    "POST /api/debug/evaluate": async (b) => debug.evaluate(b),
+    "GET /api/quick/keymap": async () => {
+      try {
+        const raw = JSON.parse(await readFile(join(bitpullHome(), "keybindings.json"), "utf8")) as unknown;
+        return { keymap: raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}, file: join(bitpullHome(), "keybindings.json") };
+      } catch {
+        return { keymap: {}, file: join(bitpullHome(), "keybindings.json") };
+      }
+    },
+    "POST /api/projects/close": async (b) => projects.close(b),
+    "POST /api/projects/original": async (b) => projects.original(b),
+    "POST /api/projects/edit-selection": async (b) => projects.editSelection(b),
+    // The editor: what the person does by hand in an authorised folder.
+    "POST /api/ws/tree": async (b) => workspace.tree(b),
+    "POST /api/ws/read": async (b) => workspace.read(b),
+    "POST /api/ws/write": async (b) => workspace.write(b),
+    "POST /api/ws/create": async (b) => workspace.create(b),
+    "POST /api/ws/rename": async (b) => workspace.rename(b),
+    "POST /api/ws/delete": async (b) => workspace.remove(b),
+    "POST /api/ws/search": async (b) => workspace.search(b),
+    "POST /api/ws/git/status": async (b) => workspace.gitStatus(b),
+    "POST /api/ws/git/diff": async (b) => workspace.gitDiff(b),
+    "POST /api/ws/git/stage": async (b) => workspace.gitStage(b, true),
+    "POST /api/ws/git/unstage": async (b) => workspace.gitStage(b, false),
+    "POST /api/ws/git/commit": async (b) => workspace.gitCommit(b),
+    "POST /api/ws/git/push": async (b) => workspace.gitPush(b),
+    "POST /api/ws/problems": async (b) => workspace.problems(b),
+    "POST /api/ws/history": async (b) => workspace.history(b),
+    "POST /api/ws/version": async (b) => workspace.version(b),
+    "POST /api/ws/preview": async (b) => workspace.preview(b),
+    "GET /api/ws/ports": async () => ({ ports: await openPorts() }),
+    // The preview of a local site: the app's page shows it, the AI looks, clicks and types in it.
+    "GET /api/preview/state": async () => preview.state(),
+    "POST /api/preview/open": async (b) => preview.open(String(b.url ?? "")),
+    "POST /api/preview/command": async (b) => {
+      const cmd = String(b.cmd ?? "");
+      if (!["look", "click", "type", "scroll", "screenshot", "navigate", "back", "reload"].includes(cmd)) throw new ToolError("preview_bad_command");
+      const { cmd: _c, ...args } = b as Record<string, unknown>;
+      return { result: await preview.command(cmd, args, cmd === "screenshot" ? 30_000 : undefined) };
+    },
+    "POST /api/preview/snippet": async (b) => preview.snippet(String(b.code ?? "")),
+    "POST /api/preview/logs": async (b) => ({ logs: preview.logsAfter(Number(b.after ?? 0)), last: preview.lastLog }),
+    "POST /api/preview/serve": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const command = String(b.command ?? "").trim();
+      if (!command || command.length > 4000) throw new ToolError("invalid_request");
+      const s = await preview.startServer(command, folder, cleanEnv());
+      const shown = s.url ? await preview.open(s.url) : null;
+      return { id: s.id, url: s.url, running: s.running, output: s.output.slice(-4000), preview: shown, notFound: !!s.notFound };
+    },
+    "POST /api/preview/stop": async (b) => ({ ok: preview.stopServer(String(b.id ?? "")) }),
+    // Sites: the person's own accounts (keys stay on this computer), publishing and services.
+    "GET /api/accounts": async () => ({ accounts: await accounts() }),
+    "POST /api/accounts/connect": async (b) => {
+      if (!isProvider(b.provider)) throw new ToolError("invalid_request");
+      return connect(b.provider, { token: b.token, email: b.email });
+    },
+    "POST /api/accounts/disconnect": async (b) => {
+      if (!isProvider(b.provider)) throw new ToolError("invalid_request");
+      return disconnect(b.provider);
+    },
+    "POST /api/accounts/page": async (b) => {
+      const provider: unknown = b.provider;
+      if (!isProvider(provider)) throw new ToolError("invalid_request");
+      openInBrowser(PROVIDERS[provider].tokenUrl);
+      return { ok: true, url: PROVIDERS[provider].tokenUrl };
+    },
+    "POST /api/sites/new": async (b) => {
+      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" ? "react" : "static" });
+      await addFolder(site.folder);
+      return site;
+    },
+    "POST /api/sites/info": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return { folder, site: await siteInfo(folder), accounts: await accounts() };
+    },
+    "POST /api/sites/publish": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      if (!isProvider(b.provider)) throw new ToolError("invalid_request");
+      return startPublish(folder, b.provider);
+    },
+    "POST /api/sites/service": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      if (!isProvider(b.provider)) throw new ToolError("invalid_request");
+      return startService(folder, b.provider, b.instant === true);
+    },
+    "POST /api/sites/job": async (b) => deployJob(String(b.id ?? "")),
+    "POST /api/sites/claim": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const r = await neonClaimLink(folder);
+      openInBrowser(r.claimUrl);
+      return r;
+    },
+    "GET /api/chats": async () => ({ chats: await listChats(), groups: await listGroups() }),
+    "POST /api/chats/groups/save": async (b) => saveGroup(b),
+    "POST /api/chats/groups/delete": async (b) => deleteGroup(String(b.id ?? "")),
+    "POST /api/chats/move": async (b) => moveChat(b),
+    "POST /api/chats/get": async (b) => getChat(String(b.id ?? "")),
+    "POST /api/chats/save": async (b) => saveChat(b),
+    "POST /api/chats/delete": async (b) => deleteChat(String(b.id ?? "")),
+    "POST /api/groups": async (b) => startGroup(ctx, String(b.model ?? ""), b.custom ? { repo: String(b.custom.repo ?? ""), file: String(b.custom.file ?? "") } : undefined),
+    "POST /api/hub/search": async (b) => ({ results: await searchHub(String(b.query ?? "")) }),
+    "POST /api/hub/files": async (b) => ({ files: await hubFiles(String(b.repo ?? "")) }),
+    "POST /api/groups/stop": async (b) => ctx.client.deleteGroup(String(b.id ?? "")),
+    // Shared groups: joining people, offering computers and lending are always the person's own clicks.
+    "GET /api/teams": async () => ({ teams: (await ctx.client.teams()).teams, thisComputer: ctx.config.nodeId }),
+    // Making or joining a group brings this computer into it: every member offers at least one.
+    "POST /api/teams": async (b) => ctx.client.createTeam(String(b.name ?? "").slice(0, 60), ctx.config.nodeId),
+    "POST /api/teams/join": async (b) => ctx.client.joinTeam(teamCode(String(b.code ?? "")), ctx.config.nodeId),
+    "POST /api/teams/offer": async (b) => ctx.client.offerToTeam(String(b.team ?? ""), String(b.nodeId ?? ""), b.offered === true),
+    "POST /api/teams/lending": async (b) => ctx.client.setTeamLending(String(b.team ?? ""), b.lends === true),
+    "POST /api/teams/invite": async (b) => ctx.client.newTeamInvite(String(b.team ?? "")),
+    "POST /api/teams/leave": async (b) => ctx.client.leaveTeam(String(b.team ?? ""), b.member ? String(b.member) : "me"),
+    "POST /api/teams/start": async (b) => startTeamCopy(ctx, String(b.team ?? ""), String(b.model ?? "")),
+    "GET /api/network": async () => ({ computers: await myNetwork(ctx) }),
+    "POST /api/network": async (b) => ({ computers: await setInNetwork(ctx, String(b.id ?? ""), b.inNetwork === true) }),
+  };
+
+  const terminal = terminalSocket({ config: () => ctx.config, port: () => boundPort });
+  const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort });
+  // What the app's chat changes in the schedule is marked as the chat's.
+  const assistant = new Assistant(ctx, (route, body) => routes[route]!(route.startsWith("POST /api/schedule/save") ? { ...(body as object), by: "chat" } : (body ?? {})), hooks.assistant);
+
+  const server = createServer(async (req, res) => {
+    try {
+      // Blocks DNS-rebinding: only requests addressed to localhost are served.
+      if (!allowedHost(req.headers.host)) return send(res, 403, { error: "forbidden_host" });
+      const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+
+      // The pages: each with its own nonce, under a policy that runs no script from elsewhere.
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/ide")) {
+        const ide = url.pathname === "/ide" ? (await uiAsset("ide.html"))?.toString("utf8") : undefined;
+        const html = url.pathname === "/" ? await dashboardHtml() : ide && withBuild(ide, await uiBuild(APP_VERSION));
+        if (!html) return send(res, 404, { error: "not_found" });
+        const n = nonce();
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", "content-security-policy": contentPolicy(n, { ide: url.pathname === "/ide" }), "referrer-policy": "no-referrer" });
+        return res.end(withNonce(html, n));
+      }
+      // The editor's files: only for a page that showed the token (it got a cookie for this).
+      if (req.method === "GET" && url.pathname.startsWith("/ui/")) {
+        if (!uiSessions.valid(req.headers.cookie)) return send(res, 401, { error: "unauthorized" });
+        // The person's own file icon themes (~/.bitpull/icon-themes): data and pictures only, never run.
+        // The page may ask with its build's name in the address (/ui/~build/…): the same files.
+        const plain = url.pathname.replace(/^\/ui\/~[^/]+\//, "/ui/");
+        // Installed extensions' declarative files, and Open VSX icons kept on this computer.
+        if (plain.startsWith("/ui/user-extensions/") || plain === "/ui/ext-icon") {
+          const f = plain === "/ui/ext-icon" ? await cachedIcon(url.searchParams.get("u") ?? "") : await userFile(join(bitpullHome(), "extensions"), plain.slice("/ui/user-extensions/".length));
+          if (!f) return send(res, 404, { error: "not_found" });
+          res.writeHead(200, { "content-type": f.type, "x-content-type-options": "nosniff", "cache-control": "private, max-age=86400", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
+          return res.end(f.data);
+        }
+        if (plain.startsWith("/ui/user-icon-themes/")) {
+          const f = await userThemeFile(plain.slice("/ui/user-icon-themes/".length));
+          if (!f) return send(res, 404, { error: "not_found" });
+          res.writeHead(200, { "content-type": f.type, "x-content-type-options": "nosniff", "cache-control": "private, no-cache", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" });
+          return res.end(f.data);
+        }
+        const { rel, versioned } = versionedPath(url.pathname.slice("/ui/".length));
+        const file = await uiAssetTagged(rel);
+        if (!file) return send(res, 404, { error: "not_found" });
+        // With the build's name in the address the file never changes: kept for a year. Otherwise checked each time.
+        const headers = { "content-type": assetType(rel)!, "x-content-type-options": "nosniff", "cache-control": versioned ? "private, max-age=31536000, immutable" : "private, no-cache", etag: file.etag };
+        if (req.headers["if-none-match"] === file.etag) {
+          res.writeHead(304, headers);
+          return res.end();
+        }
+        res.writeHead(200, headers);
+        return res.end(file.data);
+      }
+      const i18n = /^\/i18n\/([a-z]{2})\.json$/.exec(url.pathname);
+      if (req.method === "GET" && i18n) {
+        const body = await dashboardStrings(i18n[1]!);
+        return body ? send(res, 200, body, "application/json; charset=utf-8") : send(res, 404, { error: "not_found" });
+      }
+
+      // OpenAI-compatible endpoint for any tool: base URL http://127.0.0.1:<port>/v1, API key = control token.
+      if (url.pathname.startsWith("/v1/") || url.pathname.startsWith("/ollama/")) {
+        // Claude clients send the key in x-api-key, the others as a bearer token.
+        const key = String(req.headers["x-api-key"] ?? (req.headers.authorization ?? "").replace(/^Bearer /, ""));
+        if (!safeEqual(key, ctx.config.controlToken) && !safeEqual(key, localApiKey(ctx.config))) return send(res, 401, { error: { message: "invalid api key" } });
+        const local = await localApi(ctx, req.method ?? "", url.pathname, () => readJson(req));
+        if (local) return "json" in local ? send(res, 200, local.json) : send(res, 200, local.text, local.type);
+        if (req.method === "GET" && url.pathname === "/v1/models") {
+          const { models } = await ctx.client.models();
+          return send(res, 200, { object: "list", data: models.map((m) => ({ id: m.model, object: "model", owned_by: "bitpull-network" })) });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+          const body = ChatBody.parse(await readJson(req));
+          const model = body.model && body.model !== "auto" ? body.model : undefined;
+          const r = await askOpenModel(ctx, { messages: body.messages, model, maxTokens: body.max_tokens ?? body.max_completion_tokens, temperature: body.temperature });
+          const usage = { prompt_tokens: r.usage?.promptTokens ?? 0, completion_tokens: r.usage?.completionTokens ?? 0, total_tokens: (r.usage?.promptTokens ?? 0) + (r.usage?.completionTokens ?? 0) };
+          if (body.stream) {
+            const id = `chatcmpl-${r.jobId}`;
+            const created = Math.floor(Date.now() / 1000);
+            const chunk = (delta: object, finish: string | null, extra: object = {}) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: r.model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`;
+            res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+            res.write(chunk({ role: "assistant", content: r.content }, null));
+            res.write(chunk({}, "stop", { usage }));
+            return res.end("data: [DONE]\n\n");
+          }
+          return send(res, 200, {
+            id: `chatcmpl-${r.jobId}`,
+            object: "chat.completion",
+            created: Math.floor(Date.now() / 1000),
+            model: r.model,
+            choices: [{ index: 0, message: { role: "assistant", content: r.content }, finish_reason: "stop" }],
+            usage: { prompt_tokens: r.usage?.promptTokens ?? 0, completion_tokens: r.usage?.completionTokens ?? 0, total_tokens: (r.usage?.promptTokens ?? 0) + (r.usage?.completionTokens ?? 0) },
+          });
+        }
+        return send(res, 404, { error: { message: "not found" } });
+      }
+
+      if (!safeEqual(String(req.headers["x-bitpull-token"] ?? ""), ctx.config.controlToken)) return send(res, 401, { error: "unauthorized" });
+      // A file dropped on the window, for the chat: only one that was dropped, for a few minutes.
+      if (req.method === "GET" && url.pathname === "/api/drop/file") {
+        const item = drops.get(url.searchParams.get("id") ?? "", Number(url.searchParams.get("i") ?? -1));
+        if (!item || item.kind !== "file") return send(res, 404, { error: "drop_not_found" });
+        if (item.size > MAX_DROP_FILE_BYTES) return send(res, 413, { error: "too_large" });
+        res.writeHead(200, { "content-type": "application/octet-stream", "x-content-type-options": "nosniff", "cache-control": "no-store", "x-file-name": encodeURIComponent(item.name) });
+        return void createReadStream(item.path).on("error", () => res.destroy()).pipe(res);
+      }
+      if (req.method === "POST" && url.pathname === "/api/ui/session") {
+        res.writeHead(200, { "content-type": "application/json", "set-cookie": `bp_ui=${uiSessions.create()}; Path=/ui/; HttpOnly; SameSite=Strict`, "cache-control": "no-store" });
+        return res.end(JSON.stringify({ ok: true }));
+      }
+      if (req.method === "POST" && url.pathname === "/api/chat/stream") {
+        const body = (await readJson(req, 40_000_000)) as { model?: string };
+        if (!ctx.groups?.canStream(String(body.model ?? ""))) return send(res, 409, { error: "not_streaming_here" });
+        const stop = new AbortController();
+        const keep = keepTurn(body);
+        if (keep?.turn) chatTurns.set(keep.turn, stop);
+        res.on("close", () => !res.writableEnded && stop.abort());
+        res.writeHead(200, { "content-type": "application/x-ndjson", "x-content-type-options": "nosniff", "cache-control": "no-store" });
+        const started = Date.now();
+        let text = "";
+        let finished: { tokensPerSecond?: unknown } | null = null;
+        try {
+          await streamChat(ctx, body, stop.signal, (line) => {
+            const l = line as { text?: string; done?: boolean; tokensPerSecond?: unknown };
+            if (l.text) text += l.text;
+            if (l.done) return void (finished = l);
+            res.write(`${JSON.stringify(line)}\n`);
+          });
+        } catch (err) {
+          if (!stop.signal.aborted) res.write(`${JSON.stringify({ error: (err as Error).message })}\n`);
+        } finally {
+          if (keep?.turn) chatTurns.delete(keep.turn);
+        }
+        // From a phone: the answer is saved here before the page hears it is complete.
+        const last = finished as { tokensPerSecond?: unknown } | null;
+        if (last && !stop.signal.aborted) await keepReply(body, { content: text, free: true, seconds: Math.round((Date.now() - started) / 1000), ...(last.tokensPerSecond ? { tokensPerSecond: last.tokensPerSecond } : {}) }).catch(() => false);
+        if (last) res.write(`${JSON.stringify(last)}\n`);
+        return res.end();
+      }
+      const handler = routes[`${req.method} ${url.pathname}`];
+      if (!handler) return send(res, 404, { error: "not_found" });
+      // Only the name of the action, and only if the person turned the statistics on.
+      if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
+      return send(res, 200, await handler(req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" ? 40_000_000 : undefined) : {}));
+    } catch (err) {
+      if (err instanceof z.ZodError) return send(res, 400, { error: "invalid_request", details: err.issues.map((i) => i.message) });
+      if (err instanceof ToolError || err instanceof ApiError) return send(res, 400, { error: err.message });
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return send(res, 400, { error: "not found on disk" });
+      console.error(err);
+      return send(res, 500, { error: "internal" });
+    }
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (!terminal.handleUpgrade(req, socket, head)) socket.destroy();
+  });
+  const stopUsage = startUsageReports(ctx);
+  server.on("close", () => {
+    stopUsage();
+    scheduler.stop();
+    terminal.close();
+    preview.close();
+    remote.stop();
+  });
+  return new Promise((resolve) =>
+    server.listen(port, "127.0.0.1", () => {
+      boundPort = (server.address() as { port: number }).port;
+      remote.start();
+      resolve(server);
+    }),
+  );
+}

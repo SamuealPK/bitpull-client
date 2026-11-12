@@ -1,0 +1,29 @@
+{
+  "name": "@bitpull/agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "bitpull": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@bitpull/core": "*",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-webgl": "0.19.0",
+    "@xterm/xterm": "6.0.0",
+    "html-to-image": "^1.11.13",
+    "node-pty": "1.1.0",
+    "qrcode-generator": "2.0.4",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.2.0",
+    "ws": "^8.22.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.25.12",
+    "monaco-editor": "0.57.0",
+    "postject": "^1.0.0-alpha.6"
+  }
+}

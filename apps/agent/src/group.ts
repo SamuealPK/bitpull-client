@@ -1,0 +1,613 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { request } from "node:http";
+import net from "node:net";
+import { arch, platform } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { GROUP_CUSTOM_PREFIX, GROUP_ENGINE_BUILD, groupEngineAsset, groupModel, GROUP_PREFIX, openJobKey, type GroupFile, type GroupModel } from "@bitpull/core";
+import { bitpullHome } from "./config.js";
+import { freeDiskBytes, MIN_FREE_DISK_BYTES } from "./sandbox.js";
+import { startTunnel, type TunnelLink } from "./tunnel.js";
+import type { AgentContext } from "./tools.js";
+
+/**
+ * Runs one model on several computers of the same person, with llama.cpp (MIT). One computer, the
+ * host, keeps the model file and runs llama-server; the others run ggml-rpc-server and receive their
+ * part at start. Those programs listen only on 127.0.0.1 and are reached through tunnel.ts.
+ */
+
+export interface GroupOrder {
+  id: string;
+  model: string;
+  hostNodeId: string;
+  workers: string[];
+  sealedKey: string;
+  /** Part of the model for each worker, then for the host. */
+  split?: number[];
+  /** A model the person chose: the server pinned it on Hugging Face. */
+  custom?: GroupModel;
+  /** A separate relay server, with a ticket for each tunnel. */
+  tunnel?: { url: string; tickets: Record<string, string> };
+}
+
+export interface GroupState {
+  state: string;
+  detail?: string;
+  /** How this computer reaches the host: straight, or through the server. */
+  link?: TunnelLink;
+}
+
+const engineDir = () => join(bitpullHome(), "runtimes", `llama-${GROUP_ENGINE_BUILD}`);
+const modelDir = () => join(bitpullHome(), "group-models");
+
+export async function sha256File(file: string): Promise<string> {
+  const h = createHash("sha256");
+  await pipeline(createReadStream(file), h);
+  return h.digest("hex");
+}
+
+/** How a download behaves when the network is bad. */
+export interface DownloadTiming {
+  /** A connection that delivers nothing for this long is dropped and tried again. */
+  idleMs?: number;
+  /** With no new data at all for this long, the download gives up. */
+  stallMs?: number;
+  retryBaseMs?: number;
+}
+
+const RETRY_CAP_MS = 30_000;
+
+/** A server's refusal that trying again cannot fix. */
+class DownloadRefused extends Error {}
+
+/**
+ * Downloads a file and keeps it only if it is exactly the reviewed one. It continues from what it
+ * already has and tries again for as long as data keeps coming, because large models take hours.
+ */
+export async function downloadVerified(url: string, file: string, sha256: string, onProgress: (percent: number) => void, signal?: AbortSignal, timing: DownloadTiming = {}): Promise<void> {
+  const { idleMs = 60_000, stallMs = 10 * 60_000, retryBaseMs = 1000 } = timing;
+  const partial = `${file}.part`;
+  const sizeOf = async () => (await stat(partial).catch(() => null))?.size ?? 0;
+  const keepIfExact = async () => {
+    if ((await sha256File(partial)) !== sha256) {
+      await rm(partial, { force: true });
+      throw new DownloadRefused("the downloaded file is not the expected one");
+    }
+    await rename(partial, file);
+  };
+
+  /** One connection: adds to what is on disk. Returns false when what is on disk must be redone. */
+  const attempt = async (have: number, onData: (reached: number) => void): Promise<boolean> => {
+    const idle = new AbortController();
+    let timer = setTimeout(() => idle.abort(), idleMs);
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => idle.abort(), idleMs);
+    };
+    try {
+      const res = await fetch(url, {
+        redirect: "follow",
+        signal: signal ? AbortSignal.any([signal, idle.signal]) : idle.signal,
+        headers: have ? { range: `bytes=${have}-` } : {},
+      });
+      // Asked for more than exists: what is on disk is either all of it or wrong, and the hash says which.
+      if (res.status === 416) {
+        await res.body?.cancel();
+        await keepIfExact();
+        return true;
+      }
+      if (!res.ok || !res.body) {
+        const retry = res.status >= 500 || res.status === 408 || res.status === 429;
+        await res.body?.cancel().catch(() => undefined);
+        if (retry) throw new Error(`download failed (${res.status})`);
+        throw new DownloadRefused(`download failed (${res.status})`);
+      }
+      // A server may ignore the request to continue and send everything: then it starts over.
+      const range = /^bytes (\d+)-\d*\/(\d+|\*)/.exec(res.headers.get("content-range") ?? "");
+      const resumed = res.status === 206 && Number(range?.[1]) === have;
+      if (res.status === 206 && !resumed) {
+        await res.body.cancel();
+        await rm(partial, { force: true });
+        return false;
+      }
+      const start = resumed ? have : 0;
+      const total = start + Number(res.headers.get("content-length") ?? 0);
+      let received = start;
+      const body = Readable.fromWeb(res.body as never);
+      body.on("data", (c: Buffer) => {
+        alive();
+        received += c.length;
+        onData(received);
+        if (total > start) onProgress(Math.round((received / total) * 100));
+      });
+      await pipeline(body, createWriteStream(partial, { flags: resumed ? "a" : "w" }));
+      await keepIfExact();
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let delay = retryBaseMs;
+  let lastData = Date.now();
+  // Only new data counts: a server that keeps sending the start again is not getting anywhere.
+  let furthest = await sizeOf();
+  for (;;) {
+    let progressed = false;
+    try {
+      const finished = await attempt(await sizeOf(), (reached) => {
+        if (reached <= furthest) return;
+        furthest = reached;
+        progressed = true;
+        lastData = Date.now();
+      });
+      if (finished) return;
+      continue;
+    } catch (err) {
+      if (signal?.aborted || err instanceof DownloadRefused) throw err;
+    }
+    if (progressed) delay = retryBaseMs;
+    if (Date.now() - lastData > stallMs) throw new Error("download_stalled");
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay * 2, RETRY_CAP_MS);
+  }
+}
+
+async function findExe(dir: string, name: string): Promise<string | null> {
+  if (!existsSync(dir)) return null;
+  for (const e of await readdir(dir, { withFileTypes: true, recursive: true })) {
+    if (e.isFile() && e.name === name) return join(e.parentPath, e.name);
+  }
+  return null;
+}
+
+const exeName = (name: string) => (platform() === "win32" ? `${name}.exe` : name);
+
+const run = (cmd: string, args: string[]) =>
+  new Promise<void>((resolve, reject) => {
+    const c = spawn(cmd, args, { stdio: "ignore", windowsHide: true });
+    c.on("error", reject);
+    c.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} failed (${code})`))));
+  });
+
+/** The engine, installed once in ~/.bitpull/runtimes. No administrator rights needed. */
+export async function ensureEngine(onProgress: (percent: number) => void): Promise<string> {
+  const dir = engineDir();
+  if (await findExe(dir, exeName("llama-server"))) return dir;
+  const asset = groupEngineAsset(platform(), arch());
+  if (!asset) throw new Error("Group models are not available on this computer.");
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const archive = join(dir, asset.file);
+  await downloadVerified(asset.url, archive, asset.sha256, onProgress);
+  // bsdtar (macOS, Windows 10+) and GNU tar unpack .tar.gz; bsdtar also unpacks .zip on Windows.
+  await run("tar", ["-xf", archive, "-C", dir]);
+  await rm(archive, { force: true });
+  for (const name of ["llama-server", "ggml-rpc-server"]) {
+    const exe = await findExe(dir, exeName(name));
+    if (!exe) throw new Error(`${name} is missing from the engine`);
+    if (platform() !== "win32") await chmod(exe, 0o755);
+  }
+  return dir;
+}
+
+/** A chosen model comes only from Hugging Face and always with its fingerprints, whoever says otherwise. */
+export function chosenModel(o: Pick<GroupOrder, "model" | "custom">): GroupModel | undefined {
+  const m = o.custom;
+  if (!m || m.id !== o.model || !o.model.startsWith(GROUP_CUSTOM_PREFIX) || !m.files.length) return undefined;
+  return m.files.every((f) => f.url.startsWith("https://huggingface.co/") && f.url.endsWith(".gguf") && /^[0-9a-f]{64}$/.test(f.sha256)) ? m : undefined;
+}
+
+/** Folder BitPull uses inside a folder the person chose. */
+const inChosenFolder = (folder: string) => join(folder, "bitpull-group-models");
+
+/**
+ * The model file on the host, after checking there is room for it. A model already (even partly) in
+ * one of the folders stays there; a new one goes to the first folder with room, the person's first.
+ * A chosen folder that is not there now, such as a disk not plugged in, is skipped.
+ */
+export async function ensureModel(model: GroupModel, onProgress: (percent: number) => void, folders: string[] = [], free = freeDiskBytes): Promise<string> {
+  const { files } = model;
+  const roots = [...folders.filter((f) => existsSync(f)).map(inChosenFolder), modelDir()];
+  // The engine finds the parts of a model by their names, so those stay as they are, in their own folder.
+  const dirOf = (root: string) => (files.length > 1 ? join(root, files[0]!.sha256) : root);
+  const pathOf = (root: string, f: GroupFile) => join(dirOf(root), files.length > 1 ? basename(new URL(f.url).pathname) : `${f.sha256}.gguf`);
+  const missing = async (root: string) => {
+    const out: GroupFile[] = [];
+    for (const f of files) if (!(existsSync(pathOf(root, f)) && (await stat(pathOf(root, f))).size === f.bytes)) out.push(f);
+    return out;
+  };
+  const room = async (root: string, needed: number) => {
+    const n = await free(existsSync(root) ? root : dirname(root));
+    return n === null || n - needed >= MIN_FREE_DISK_BYTES;
+  };
+  let chosen: string | undefined;
+  for (const root of roots) {
+    const left = await missing(root);
+    if (!left.length) return pathOf(root, files[0]!);
+    const started = left.length < files.length || files.some((f) => existsSync(`${pathOf(root, f)}.part`));
+    if (started && (await room(root, left.reduce((n, f) => n + f.bytes, 0)))) {
+      chosen = root;
+      break;
+    }
+  }
+  if (!chosen) {
+    for (const root of roots) {
+      if (await room(root, model.bytes)) {
+        chosen = root;
+        break;
+      }
+    }
+  }
+  if (!chosen) throw new Error("not_enough_disk");
+  const left = await missing(chosen);
+  await mkdir(dirOf(chosen), { recursive: true });
+  let done = model.bytes - left.reduce((n, f) => n + f.bytes, 0);
+  for (const f of left) {
+    const before = done;
+    await downloadVerified(f.url, pathOf(chosen, f), f.sha256, (p) => onProgress(Math.floor(((before + (f.bytes * p) / 100) / model.bytes) * 100)));
+    done += f.bytes;
+  }
+  return pathOf(chosen, files[0]!);
+}
+
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const s = net.createServer();
+    s.on("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address() as net.AddressInfo;
+      s.close(() => resolve(port));
+    });
+  });
+
+/** The engine's own message, not the lines of its stack trace that follow it. */
+export const engineReason = (tail: string) => tail.trim().split("\n").filter((l) => !/^\s*\d+\s+\S+\s+0x/.test(l)).pop() ?? "";
+
+/** Replaces what is outside this app, so that tests can run everything else for real. */
+export interface GroupOptions {
+  /** The program to run instead of the engine. */
+  program?: (name: "llama-server" | "ggml-rpc-server") => { exe: string; args: string[] };
+  /** The model file to use instead of downloading it. */
+  modelFile?: string;
+  /** Where this computer offers a direct link, and how the other one reaches it. */
+  directAddresses?: () => string[];
+  directRoute?: (to: { host: string; port: number }) => { host: string; port: number };
+  /** Whether the engine sees a graphics chip on this computer; if not, it needs help to use it at all. */
+  localGpu?: boolean;
+  keepaliveMs?: number;
+  retryMs?: number;
+}
+
+const pidDir = () => join(bitpullHome(), "group-engines");
+
+/** What the system says is running with this number, or "" if nothing is. */
+const commandOf = (pid: number) =>
+  new Promise<string>((resolve) => {
+    const [cmd, args] = platform() === "win32" ? ["tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]] : ["ps", ["-o", "command=", "-p", String(pid)]];
+    execFile(cmd as string, args as string[], { windowsHide: true }, (err, out) => resolve(err ? "" : out));
+  });
+
+/**
+ * Engines left by an app that was killed: they would hold their memory for nothing, and a new one
+ * would double it. A number can be reused by another program, so only what is really ours is stopped.
+ */
+export async function stopLeftovers() {
+  const names = await readdir(pidDir()).catch(() => [] as string[]);
+  for (const name of names) {
+    const file = join(pidDir(), name);
+    const mark = await readFile(file, "utf8").catch(() => "");
+    const pid = Number(name);
+    if (mark && pid && (await commandOf(pid)).includes(platform() === "win32" ? basename(mark) : mark)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
+    await rm(file, { force: true });
+  }
+}
+
+function startEngine(exe: string, args: string[], onExit: (detail: string) => void, mark = exe): ChildProcess {
+  const dir = dirname(exe);
+  const env = { ...process.env, LD_LIBRARY_PATH: dir, DYLD_LIBRARY_PATH: dir, LLAMA_CACHE: join(bitpullHome(), "group-cache") };
+  const child = spawn(exe, args, { cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env });
+  let tail = "";
+  child.stderr?.on("data", (d: Buffer) => (tail = (tail + d.toString()).slice(-4000)));
+  child.on("error", (err) => onExit(err.message));
+  child.on("close", (code) => {
+    if (child.pid) void rm(join(pidDir(), String(child.pid)), { force: true });
+    onExit(`engine stopped (${code}): ${engineReason(tail)}`);
+  });
+  if (child.pid) void mkdir(pidDir(), { recursive: true }).then(() => writeFile(join(pidDir(), String(child.pid)), mark)).catch(() => undefined);
+  return child;
+}
+
+/**
+ * Asks the engine. Not with fetch: it gives up after 5 minutes without a first byte, and the engine
+ * sends nothing until the answer is complete, which on a large model can take longer than that.
+ */
+export function postLocal(url: string, apiKey: string, body: string, signal: AbortSignal) {
+  return new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const req = request(url, { method: "POST", signal, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${apiKey}` } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString() }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/** Reads a stream of the engine event by event; stopping the signal stops the engine's answer too. */
+export function streamLocal(url: string, apiKey: string, body: string, signal: AbortSignal, onEvent: (data: string) => void) {
+  return new Promise<{ status: number; text: string }>((resolve, reject) => {
+    const req = request(url, { method: "POST", signal, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), authorization: `Bearer ${apiKey}` } }, (res) => {
+      let rest = "";
+      let text = "";
+      const ok = (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300;
+      res.setEncoding("utf8");
+      res.on("data", (c: string) => {
+        if (!ok) return void (text += c);
+        rest += c;
+        const lines = rest.split("\n");
+        rest = lines.pop() ?? "";
+        for (const line of lines) if (line.startsWith("data: ") && line !== "data: [DONE]") onEvent(line.slice(6));
+      });
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/**
+ * The engine puts layers only on its devices: first the other computers, in order, then a graphics
+ * chip. A computer with none is not a device, so it would hold nothing and the others everything:
+ * there it joins through a local server like the others, as the last device.
+ */
+export function hostEngineArgs(o: { file: string; port: number; apiKey: string; devices: number[]; split?: number[] }) {
+  return [
+    "-m", o.file, "--host", "127.0.0.1", "--port", String(o.port), "--api-key", o.apiKey, "-ngl", "999", "-c", "4096",
+    "--rpc", o.devices.map((p) => `127.0.0.1:${p}`).join(","),
+    ...(o.split?.length ? ["--tensor-split", o.split.join(",")] : []),
+  ];
+}
+
+interface Running {
+  order: GroupOrder;
+  stop: () => void;
+  url?: string;
+  apiKey?: string;
+}
+
+const RETRY_MS = 60_000;
+/** Not the computer's fault, and no other computer would do better: the job ends here. */
+const CONTEXT_TOO_LONG = "bad_job: context_too_long";
+/** After this many failures a group stops trying, until the person starts it again. */
+const MAX_FAILURES = 3;
+
+export class GroupManager {
+  private running = new Map<string, Running>();
+  private states = new Map<string, GroupState>();
+  private failedAt = new Map<string, number>();
+  private failures = new Map<string, number>();
+  private lastSpeed: number | null = null;
+  /** Tickets are renewed at each heartbeat: a tunnel always reconnects with the newest one. */
+  private latest = new Map<string, GroupOrder>();
+  private leftovers: Promise<void> | null = null;
+
+  /** `changed` tells the app to report soon, so progress shows on every computer. */
+  constructor(
+    private ctx: AgentContext,
+    private changed: () => void = () => {},
+    private options: GroupOptions = {},
+  ) {}
+
+  private set(id: string, state: string, detail?: string) {
+    this.states.set(id, detail ? { state, detail: detail.slice(0, 300) } : { state });
+    this.changed();
+  }
+
+  reports(): Record<string, GroupState> {
+    return Object.fromEntries(this.states);
+  }
+
+  /** Group models this computer can answer with now: only its owner's jobs may use them. */
+  readyModels(): string[] {
+    return [...this.running.values()].filter((r) => r.url && this.states.get(r.order.id)?.state === "ready").map((r) => r.order.model);
+  }
+
+  /** Brings what runs here in line with what the coordinator says. */
+  sync(orders: GroupOrder[]) {
+    for (const o of orders) this.latest.set(o.id, o);
+    this.leftovers ??= stopLeftovers().catch(() => undefined);
+    const allowed = this.ctx.config.lending.enabled && !this.ctx.config.lending.paused;
+    const wanted = allowed ? orders : [];
+    for (const [id, r] of this.running) {
+      if (!wanted.some((o) => o.id === id)) {
+        r.stop();
+        this.running.delete(id);
+        this.states.delete(id);
+      }
+    }
+    for (const o of wanted) {
+      if (this.running.has(o.id)) continue;
+      if ((this.failures.get(o.id) ?? 0) >= MAX_FAILURES) continue;
+      if (Date.now() - (this.failedAt.get(o.id) ?? 0) < (this.options.retryMs ?? RETRY_MS)) continue;
+      void this.start(o);
+    }
+  }
+
+  private fail(id: string, err: unknown) {
+    this.running.get(id)?.stop();
+    this.running.delete(id);
+    this.failedAt.set(id, Date.now());
+    this.failures.set(id, (this.failures.get(id) ?? 0) + 1);
+    this.set(id, "error", (err as Error).message ?? String(err));
+  }
+
+  /** A tunnel fell: the engine lost its connection for good, so it starts again as soon as it can. */
+  private reconnect(id: string) {
+    this.running.get(id)?.stop();
+    this.running.delete(id);
+    this.set(id, "waiting");
+  }
+
+  private async start(o: GroupOrder) {
+    const stops: (() => void)[] = [];
+    const entry: Running = { order: o, stop: () => stops.forEach((s) => s()) };
+    this.running.set(o.id, entry);
+    const alive = () => this.running.get(o.id) === entry;
+    const lost = (detail: string) => {
+      if (alive()) this.fail(o.id, new Error(detail));
+    };
+    try {
+      await this.leftovers;
+      const { config } = this.ctx;
+      const key = openJobKey(o.sealedKey, config.boxKeys);
+      const endpoint = (workerId: string) => {
+        const t = this.latest.get(o.id)?.tunnel;
+        return t?.tickets[workerId] ? { url: t.url, ticket: t.tickets[workerId]! } : undefined;
+      };
+      const common = { endpoint, coordinatorUrl: config.coordinatorUrl, token: config.token!, nodeId: config.nodeId, groupId: o.id, groupKey: key, keepaliveMs: this.options.keepaliveMs, directAddresses: this.options.directAddresses, directRoute: this.options.directRoute };
+      this.set(o.id, "installing");
+      const { program, modelFile } = this.options;
+      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`));
+      if (!alive()) return;
+      const engine = async (name: "llama-server" | "ggml-rpc-server") => program?.(name) ?? { exe: (await findExe(dir, exeName(name)))!, args: [] as string[] };
+
+      if (o.hostNodeId !== config.nodeId) {
+        const port = await freePort();
+        const { exe, args: first } = await engine("ggml-rpc-server");
+        await mkdir(join(bitpullHome(), "group-cache"), { recursive: true });
+        // Listens only on this computer: the engine's protocol is not safe on a network.
+        const child = startEngine(exe, [...first, "-H", "127.0.0.1", "-p", String(port), "-c"], lost, first[0] ?? exe);
+        stops.push(() => child.kill());
+        const tunnel = await startTunnel({ ...common, workerId: config.nodeId, role: "worker", targetPort: port, onStatus: (c, link) => {
+          if (!alive()) return;
+          this.states.set(o.id, c ? { state: "ready", link } : { state: "waiting" });
+          this.changed();
+        } });
+        stops.push(tunnel.stop);
+        if (!tunnel.connected()) this.set(o.id, "waiting");
+        return;
+      }
+
+      const model = groupModel(o.model) ?? chosenModel(o);
+      if (!model) throw new Error("unknown model");
+      this.set(o.id, "downloading");
+      const file = modelFile ?? (await ensureModel(model, (p) => this.set(o.id, "downloading", `${p}%`), config.modelFolders));
+      if (!alive()) return;
+      this.set(o.id, "waiting");
+      let started = false;
+      const tunnels = await Promise.all(
+        o.workers.map((workerId) => startTunnel({ ...common, workerId, role: "host", onStatus: (c) => !c && started && alive() && this.reconnect(o.id) })),
+      );
+      for (const t of tunnels) stops.push(t.stop);
+      // Every other computer must be connected before the engine starts sending the model.
+      while (alive() && !tunnels.every((t) => t.connected())) await new Promise((r) => setTimeout(r, 1000));
+      if (!alive()) return;
+
+      this.set(o.id, "loading");
+      started = true;
+      const port = await freePort();
+      const apiKey = randomBytes(24).toString("hex");
+      const devices = tunnels.map((t) => t.port);
+      if (!(this.options.localGpu ?? (platform() === "darwin" && arch() === "arm64"))) {
+        const local = await freePort();
+        const rpc = await engine("ggml-rpc-server");
+        const server = startEngine(rpc.exe, [...rpc.args, "-H", "127.0.0.1", "-p", String(local)], lost, rpc.args[0] ?? rpc.exe);
+        stops.push(() => server.kill());
+        devices.push(local);
+      }
+      const { exe, args: first } = await engine("llama-server");
+      const args = [...first, ...hostEngineArgs({ file, port, apiKey, devices, split: o.split })];
+      const child = startEngine(exe, args, lost, first[0] ?? exe);
+      stops.push(() => child.kill());
+      const url = `http://127.0.0.1:${port}`;
+      while (alive()) {
+        const ok = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
+        if (ok) break;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+      if (!alive()) return;
+      entry.url = url;
+      entry.apiKey = apiKey;
+      this.failures.delete(o.id);
+      this.set(o.id, "ready");
+    } catch (err) {
+      if (alive()) this.fail(o.id, err);
+    }
+  }
+
+  /** Answers a job for a group model; only this computer's own worker calls it. */
+  async chat(spec: { model: string; messages?: unknown[]; maxTokens?: number; temperature?: number }, signal: AbortSignal) {
+    const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
+    if (!r) throw new Error(this.notReady(spec.model));
+    const body = JSON.stringify({ messages: spec.messages ?? [], max_tokens: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
+    const res = await postLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal).catch((err: Error) => {
+      // The engine went away during the answer: say what the group is doing now, if it has changed.
+      if (this.running.get(r.order.id) !== r) throw new Error(this.notReady(spec.model));
+      throw err;
+    });
+    if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
+    if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
+    const d = JSON.parse(res.text) as { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
+    this.lastSpeed = d.timings?.predicted_per_second ?? this.lastSpeed;
+    return { content: d.choices?.[0]?.message?.content ?? "", promptTokens: d.usage?.prompt_tokens ?? 0, completionTokens: d.usage?.completion_tokens ?? 0, tokensPerSecond: d.timings?.predicted_per_second };
+  }
+
+  /** Tokens per second of the last answer, as the engine measured it. */
+  speed() {
+    return this.lastSpeed === null ? null : Math.round(this.lastSpeed * 10) / 10;
+  }
+
+  /** Whether this computer runs the engine of this model, and so can answer word by word. */
+  canStream(model: string) {
+    return [...this.running.values()].some((x) => x.order.model === model && x.url && x.order.hostNodeId === this.ctx.config.nodeId);
+  }
+
+  /** Answers the person on the computer that runs the engine: no job, nothing leaves their group. */
+  async stream(spec: { model: string; messages: unknown[]; maxTokens?: number; temperature?: number }, signal: AbortSignal, onText: (text: string) => void) {
+    const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
+    if (!r) throw new Error(this.notReady(spec.model));
+    const out = { content: "", promptTokens: 0, completionTokens: 0, tokensPerSecond: null as number | null };
+    const body = JSON.stringify({ messages: spec.messages, max_tokens: spec.maxTokens ?? 1024, stream: true, stream_options: { include_usage: true }, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
+    const res = await streamLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal, (data) => {
+      const d = JSON.parse(data) as { choices?: { delta?: { content?: string | null } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
+      const text = d.choices?.[0]?.delta?.content;
+      if (text) {
+        out.content += text;
+        onText(text);
+      }
+      if (d.usage) Object.assign(out, { promptTokens: d.usage.prompt_tokens ?? 0, completionTokens: d.usage.completion_tokens ?? 0 });
+      if (d.timings?.predicted_per_second) out.tokensPerSecond = Math.round(d.timings.predicted_per_second * 10) / 10;
+    });
+    if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
+    if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
+    this.lastSpeed = out.tokensPerSecond ?? this.lastSpeed;
+    return out;
+  }
+
+  /** Why a group cannot answer, for the person: what it is doing right now. */
+  private notReady(model: string) {
+    const found = [...this.running.values()].find((x) => x.order.model === model);
+    const state = found && this.states.get(found.order.id);
+    return `group_not_ready: ${state ? `${state.state}${state.detail ? ` ${state.detail}` : ""}` : "stopped"}`;
+  }
+
+  stop() {
+    for (const r of this.running.values()) r.stop();
+    this.running.clear();
+  }
+}
+
+export const isGroupModel = (model: string) => model.startsWith(GROUP_PREFIX);

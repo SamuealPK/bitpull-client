@@ -1,0 +1,21 @@
+{
+  "name": "bitpull-client",
+  "private": true,
+  "type": "module",
+  "license": "FSL-1.1-ALv2",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json",
+    "agent": "tsx apps/agent/src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

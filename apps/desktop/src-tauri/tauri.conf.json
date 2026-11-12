@@ -1,0 +1,65 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "BitPull",
+  "version": "0.1.0",
+  "identifier": "app.bitpull.desktop",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "BitPull",
+        "width": 1100,
+        "height": 780,
+        "minWidth": 380,
+        "minHeight": 500,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/bitpull-agent"
+    ],
+    "resources": {
+      "../../agent/dist/pty/": "pty/"
+    },
+    "shortDescription": "Share knowledge and computing power with other developers.",
+    "category": "DeveloperTool",
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZCNEY0Q0U5OUY3RDRFOTgKUldTWVRuMmY2VXhQKzRCaG1JR09HYUd2cGN4eklscnJBalB6VUtuOVpTZElJMVNvcnBPZkJDdnAK",
+      "endpoints": [
+        "https://github.com/SamuealPK/bitpull-releases/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

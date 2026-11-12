@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BitPull · Projects</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='#4a6dff'/%3E%3Cstop offset='1' stop-color='#14a9cf'/%3E%3C/linearGradient%3E%3CradialGradient id='h' cx='.25' cy='.15' r='.9'%3E%3Cstop offset='0' stop-color='#fff' stop-opacity='.22'/%3E%3Cstop offset='.6' stop-color='#fff' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#t%29'/%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#h%29'/%3E%3Cg transform='translate%28-23 -15%29'%3E%3Crect x='266' y='150' width='128' height='128' rx='30' fill='#fff' opacity='.45'/%3E%3Crect x='266' y='300' width='128' height='128' rx='30' fill='#fff' opacity='.75'/%3E%3Cpath d='M330 512V840M330 512H560A164 164 0 0 1 560 840H330' fill='none' stroke='#fff' stroke-width='128' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E">
+<script>
+// The token stays in the address's fragment, which never reaches a server. With it the page asks the app
+// for a cookie that opens its own files (the editor), then loads them.
+(function () {
+  var p = new URLSearchParams(location.hash.slice(1));
+  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "" };
+  fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
+    if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
+    // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.
+    ["/ui/monaco/vs/editor/editor.main.css", "/ui/ide.css"].forEach(function (href) {
+      var css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = href;
+      document.head.appendChild(css);
+    });
+    var s = document.createElement("script");
+    s.src = "/ui/ide.js";
+    document.body.appendChild(s);
+    var term = document.createElement("script");
+    term.type = "module";
+    term.src = "/ui/ide-terminal.js";
+    document.body.appendChild(term);
+    var drop = document.createElement("script");
+    drop.src = "/ui/drop.js";
+    document.body.appendChild(drop);
+  });
+})();
+</script>
+</head>
+<body>
+<div id="ide" hidden>
+  <header id="titlebar">
+    <button class="tb" id="back" data-tip="tip.ide.back" data-icon="back"></button>
+    <button class="tb folder" id="folder-btn" data-tip="tip.pj.folder"><span data-icon="folder"></span><span id="folder-name"></span><span data-icon="chevron-down"></span></button>
+    <select id="folder" hidden></select>
+    <div class="grow"></div>
+    <button class="tb search" id="palette-btn" data-tip="tip.ide.palette"><span data-icon="search"></span><span id="palette-label" class="muted"></span></button>
+    <div class="grow"></div>
+    <button class="tb" id="toggle-side" data-tip="tip.ide.toggle.side" data-icon="layout-left"></button>
+    <button class="tb" id="toggle-panel" data-tip="tip.ide.toggle.panel" data-icon="layout-bottom"></button>
+    <button class="tb publish" id="publish-btn" data-tip="tip.ide.publish"><span data-icon="rocket"></span><span data-i18n="ide.publish"></span></button>
+    <button class="tb" id="toggle-preview" data-tip="tip.ide.toggle.preview" data-icon="browser"></button>
+    <button class="tb" id="toggle-agent" data-tip="tip.ide.toggle.agent" data-icon="layout-right"></button>
+    <button class="tb" id="settings-btn" data-tip="tip.ide.settings" data-icon="gear"></button>
+  </header>
+  <div id="workbench">
+    <nav id="activity">
+      <button data-side="files" class="on" data-tip="tip.ide.files" data-icon="files"></button>
+      <button data-side="search" data-tip="tip.ide.search" data-icon="search"></button>
+      <button data-side="git" data-tip="tip.ide.git" data-icon="git"></button>
+      <button id="views-more" data-tip="tip.ide.views" data-icon="chevron-down"></button>
+    </nav>
+    <aside id="side">
+      <section data-panel="files">
+        <div class="view-title"><span data-i18n="ide.explorer"></span></div>
+        <div class="pane open" data-pane="tree">
+          <div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span id="tree-title" class="pane-name"></span><span class="grow"></span>
+            <span class="pane-acts"><button class="ib" id="new-file" data-tip="tip.ide.new_file" data-icon="new-file"></button><button class="ib" id="new-dir" data-tip="tip.ide.new_dir" data-icon="new-folder"></button><button class="ib" id="refresh" data-tip="tip.ide.refresh" data-icon="refresh"></button><button class="ib" id="collapse-all" data-tip="tip.ide.collapse" data-icon="collapse"></button></span></div>
+          <div class="pane-body"><ul id="tree" class="tree" role="tree"></ul></div>
+        </div>
+        <div class="pane" data-pane="outline">
+          <div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.outline"></span></div>
+          <div class="pane-body"><ul id="outline" class="list"></ul></div>
+        </div>
+        <div class="pane" data-pane="history">
+          <div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.history"></span></div>
+          <div class="pane-body"><p class="muted small pad" data-i18n="ide.history.hint"></p><ul id="history" class="list"></ul></div>
+        </div>
+      </section>
+      <section data-panel="search" hidden>
+        <div class="view-title"><span data-i18n="ide.search"></span></div>
+        <div class="pad">
+          <div class="field"><input type="text" id="search-q" data-i18n-placeholder="ide.search.placeholder"><label class="opt" data-tip="tip.ide.search.case"><input type="checkbox" id="search-case"><span>Aa</span></label><label class="opt" data-tip="tip.ide.search.regex"><input type="checkbox" id="search-regex"><span>.*</span></label></div>
+          <div id="search-info" class="muted small"></div>
+        </div>
+        <ul id="search-results" class="list"></ul>
+      </section>
+      <section data-panel="git" hidden>
+        <div class="view-title"><span data-i18n="ide.git"></span><span class="grow"></span><button class="ib" id="git-refresh" data-tip="tip.ide.refresh" data-icon="refresh"></button></div>
+        <div class="pad">
+          <div id="git-branch" class="muted small"></div>
+          <textarea id="git-message" rows="2" data-i18n-placeholder="ide.git.message"></textarea>
+          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
+        </div>
+        <div class="sub-head" data-i18n="ide.git.staged"></div>
+        <ul id="git-staged" class="list"></ul>
+        <div class="sub-head" data-i18n="ide.git.changes"></div>
+        <ul id="git-changes" class="list"></ul>
+        <div id="git-msg" class="muted small pad"></div>
+      </section>
+      <section data-panel="extensions" hidden>
+        <div class="view-title"><span data-i18n="ide.extensions"></span></div>
+        <div class="pad ext-top">
+          <div class="field"><span class="codicon">&#xea6d;</span><input type="text" id="ext-q" data-i18n-placeholder="ide.ext.search"></div>
+          <div class="seg" role="tablist">
+            <button class="on" data-ext-tab="market" data-i18n="ide.ext.market" data-tip="tip.ide.ext.market"></button>
+            <button data-ext-tab="mcp" data-i18n="ide.ext.mcp" data-tip="tip.ide.ext.mcp"></button>
+            <button data-ext-tab="installed" data-i18n="ide.ext.installed" data-tip="tip.ide.ext.installed"></button>
+          </div>
+        </div>
+        <div id="ext-info" class="muted small pad"></div>
+        <ul id="ext-list" class="list ext-list"></ul>
+      </section>
+      <section data-panel="debug" hidden>
+        <div class="view-title"><span data-i18n="ide.debug"></span></div>
+        <div class="pad debug-top">
+          <div class="row"><button class="primary" id="debug-start" data-tip="tip.ide.debug.start"><span class="codicon">&#xead3;</span></button><select id="debug-config" class="grow" data-tip="tip.ide.debug.config"></select><button class="ib" id="debug-run" data-tip="tip.ide.debug.run"><span class="codicon">&#xeb2c;</span></button><button class="ib" id="debug-launch" data-tip="tip.ide.debug.launch"><span class="codicon">&#xeaf8;</span></button></div>
+          <p id="debug-msg" class="muted small"></p>
+        </div>
+        <div class="pane open" data-pane="dbg-vars"><div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.debug.variables"></span></div><div class="pane-body"><ul id="dbg-vars" class="tree dbg-tree"></ul></div></div>
+        <div class="pane open" data-pane="dbg-watch"><div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.debug.watch"></span><span class="grow"></span><span class="pane-acts"><button class="ib" id="dbg-watch-add" data-tip="tip.ide.debug.watch"><span class="codicon">&#xea60;</span></button></span></div><div class="pane-body"><ul id="dbg-watch" class="tree dbg-tree"></ul></div></div>
+        <div class="pane open" data-pane="dbg-stack"><div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.debug.stack"></span></div><div class="pane-body"><ul id="dbg-stack" class="list"></ul></div></div>
+        <div class="pane open" data-pane="dbg-bps"><div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span class="pane-name" data-i18n="ide.debug.breakpoints"></span></div><div class="pane-body"><ul id="dbg-bps" class="list"></ul></div></div>
+      </section>
+      <section data-panel="outline" hidden>
+        <div class="view-title"><span data-i18n="ide.outline"></span></div>
+        <ul id="outline-view" class="list"></ul>
+      </section>
+      <section data-panel="history" hidden>
+        <div class="view-title"><span data-i18n="ide.history"></span></div>
+        <ul id="history-view" class="list"></ul>
+      </section>
+    </aside>
+    <div class="sash" data-split="side" data-tip="tip.ide.resize"></div>
+    <main id="editor-area">
+      <div id="dbg-bar" hidden>
+        <span class="grip"></span>
+        <button class="ib" data-dbg="continue" data-tip="tip.ide.debug.continue"><span class="codicon">&#xeacf;</span></button>
+        <button class="ib" data-dbg="pause" data-tip="tip.ide.debug.pause" hidden><span class="codicon">&#xead1;</span></button>
+        <button class="ib" data-dbg="next" data-tip="tip.ide.debug.next"><span class="codicon">&#xead6;</span></button>
+        <button class="ib" data-dbg="stepIn" data-tip="tip.ide.debug.stepin"><span class="codicon">&#xead4;</span></button>
+        <button class="ib" data-dbg="stepOut" data-tip="tip.ide.debug.stepout"><span class="codicon">&#xead5;</span></button>
+        <button class="ib" data-dbg="restart" data-tip="tip.ide.debug.restart"><span class="codicon">&#xead2;</span></button>
+        <button class="ib stop" data-dbg="stop" data-tip="tip.ide.debug.stop"><span class="codicon">&#xead7;</span></button>
+      </div>
+      <div id="tabs-row"><div id="tabs" role="tablist"></div><div class="tabs-acts"><button class="ib" id="split-editor" data-tip="tip.ide.split" data-icon="split"></button><button class="ib" id="editor-more" data-tip="tip.ide.more" data-icon="more"></button></div></div>
+      <div id="crumbs" class="muted"></div>
+      <div id="review" hidden>
+        <span id="review-title"></span><span class="grow"></span>
+        <span id="review-hunks"></span>
+        <button class="primary" id="review-accept" data-tip="tip.ide.review.accept"></button>
+        <button class="ghost" id="review-reject" data-tip="tip.ide.review.reject"></button>
+        <button class="ghost" id="review-close" data-i18n="ide.close" data-tip="tip.ide.close"></button>
+      </div>
+      <div id="editor-wrap">
+        <div id="editor" dir="ltr"></div>
+        <div id="editor2" dir="ltr" hidden></div>
+        <div id="diff" dir="ltr" hidden></div>
+        <div id="preview-sash" class="sash v" data-tip="tip.ide.pv.resize" role="separator" aria-orientation="vertical" tabindex="0" hidden></div>
+        <section id="preview-pane" hidden>
+          <div class="pv-bar">
+            <button class="ib" id="pv-back" data-tip="tip.ide.pv.back" data-icon="back"></button>
+            <button class="ib" id="pv-reload" data-tip="tip.ide.pv.reload" data-icon="refresh"></button>
+            <div class="field grow"><input type="text" id="pv-url" spellcheck="false" data-i18n-placeholder="ide.pv.url"></div>
+            <div class="seg pv-devices" role="group">
+              <button data-device="desktop" class="on" data-tip="tip.ide.pv.desktop" data-icon="desktop"></button>
+              <button data-device="tablet" data-tip="tip.ide.pv.tablet" data-icon="tablet"></button>
+              <button data-device="phone" data-tip="tip.ide.pv.phone" data-icon="phone"></button>
+            </div>
+            <button class="ib" id="pv-external" data-tip="tip.ide.pv.external" data-icon="external"></button>
+            <button class="ib" id="pv-close" data-tip="tip.ide.pv.close" data-icon="close"></button>
+          </div>
+          <div id="pv-servers" class="pv-servers small" hidden></div>
+          <div class="pv-stage"><iframe id="pv-frame" title="Preview" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer" hidden></iframe>
+            <div id="pv-empty" class="pv-empty">
+              <h3 data-i18n="ide.pv.empty.title"></h3>
+              <p class="muted" data-i18n="ide.pv.empty.text"></p>
+              <div class="row"><div class="field grow"><input type="text" id="pv-command" spellcheck="false" value="npm run dev"></div><button class="primary" id="pv-start" data-i18n="ide.pv.start" data-tip="tip.ide.pv.start"></button></div>
+              <p id="pv-msg" class="muted small"></p>
+            </div>
+          </div>
+          <div id="pv-console" class="pv-console small" hidden></div>
+        </section>
+        <div id="welcome"><div class="welcome-box"><div class="logo" data-icon="logo"></div><div id="welcome-nofolder" hidden><h2 data-i18n="ide.nofolder.title"></h2><p class="muted" data-i18n="ide.nofolder.text"></p><ol class="muted nofolder-ways"><li data-i18n="ide.nofolder.drag"></li><li data-i18n="ide.nofolder.pick"></li><li data-i18n="ide.nofolder.panel"></li></ol><button id="nofolder-panel" data-i18n="ide.nofolder.open" data-tip="tip.ide.nofolder.open"></button></div><div id="welcome-folder"><h2 data-i18n="ide.welcome"></h2><p class="muted" data-i18n="ide.welcome.text"></p></div><table id="keys" class="keys"></table></div></div>
+      </div>
+    </main>
+    <div class="sash" data-split="panel" data-tip="tip.ide.resize"></div>
+    <section id="panel">
+      <div class="panel-head">
+        <div class="ptabs"><button data-bottom="problems" class="on" data-tip="tip.ide.problems"><span data-icon="problems" class="pic"></span><span data-i18n="ide.problems"></span><span id="problems-count" class="count" hidden></span></button><button data-bottom="output" data-tip="tip.ide.output"><span data-icon="output" class="pic"></span><span data-i18n="ide.output"></span></button><button data-bottom="terminal" data-tip="tip.ide.terminal"><span data-icon="terminal" class="pic"></span><span data-i18n="pj.tab.terminal"></span></button><button data-bottom="ports" data-tip="tip.ide.ports" hidden><span data-icon="ports" class="pic"></span><span data-i18n="ide.ports"></span><span id="ports-count" class="count" hidden></span></button><button data-bottom="debug" data-tip="tip.ide.debug.console" hidden><span class="pic codicon">&#xeb9b;</span><span data-i18n="ide.debug.console"></span></button><button class="ib" id="panel-more" data-tip="tip.ide.panel.more" data-icon="more"></button></div>
+        <span class="grow"></span>
+        <div class="pacts"><button class="ib" id="problems-run" data-tip="tip.ide.problems.run" data-icon="play"></button><button class="ib" id="panel-max" data-tip="tip.ide.panel.max" data-icon="maximize"></button><button class="ib" id="bottom-close" data-tip="tip.ide.close" data-icon="close"></button></div>
+      </div>
+      <div class="panel-body">
+        <div data-bpanel="problems"><ul id="problems" class="list"></ul></div>
+        <div data-bpanel="output" hidden><pre id="output"></pre></div>
+        <div data-bpanel="terminal" hidden><div id="terminal-host"></div></div>
+        <div data-bpanel="debug" hidden><pre id="dbg-console"></pre><div class="dbg-input"><span class="codicon">&#xeab6;</span><input type="text" id="dbg-input" data-i18n-placeholder="ide.debug.evaluate"></div></div>
+        <div data-bpanel="ports" hidden><table id="ports" class="grid"><thead><tr><th data-i18n="ide.ports.port"></th><th data-i18n="ide.ports.address"></th><th data-i18n="ide.ports.process"></th><th></th></tr></thead><tbody></tbody></table><p id="ports-empty" class="muted small pad" data-i18n="ide.ports.none"></p></div>
+      </div>
+    </section>
+    <div class="sash" data-split="agent" data-tip="tip.ide.resize"></div>
+    <aside id="agent">
+      <div class="agent-top">
+        <div class="agent-head"><div class="field"><span data-icon="search"></span><input type="text" id="agents-q" data-i18n-placeholder="ide.agents.search"></div><button class="ib" id="agent-hide" data-tip="tip.ide.agent.hide" data-icon="close"></button></div>
+        <button class="ghost wide" id="agent-new" data-tip="tip.ide.agent.new"><span data-icon="plus"></span><span data-i18n="ide.agent.new"></span></button>
+        <ul id="agents-list" class="list agents"></ul>
+      </div>
+      <div class="agent-title"><span id="agents-toggle" class="muted small"></span></div>
+      <div id="agent-log"></div>
+      <div id="agent-pending" hidden></div>
+      <div id="agent-limit" hidden><strong data-i18n="ide.limit.title"></strong><p id="agent-limit-text" class="small"></p>
+        <div class="row"><button class="primary" id="limit-go" data-i18n="ide.limit.go" data-tip="tip.pj.continue"></button><button class="ghost" id="limit-stop" data-i18n="ide.limit.stop" data-tip="tip.pj.stop"></button><button class="ghost" id="limit-edit" data-i18n="ide.limit.edit" data-tip="tip.pj.limits"></button></div></div>
+      <div id="agent-changes" class="small"></div>
+      <div id="agent-status" class="muted small"></div>
+      <div id="composer">
+        <ul id="mention" class="list popup" hidden></ul>
+        <textarea id="prompt" rows="3" data-i18n-placeholder="ide.prompt.placeholder"></textarea>
+        <div class="composer-bar">
+          <select id="model" data-tip="tip.pj.model"></select>
+          <select id="mode" data-tip="tip.ide.mode"><option value="ask" data-i18n="pj.mode.ask"></option><option value="edits" data-i18n="pj.mode.edits"></option><option value="auto" data-i18n="pj.mode.auto"></option></select>
+          <span class="grow"></span>
+          <button class="ib" id="agent-undo" data-tip="tip.pj.undo" data-icon="undo" hidden></button>
+          <button class="ib danger" id="agent-stop" data-tip="tip.pj.stop" data-icon="stop" hidden></button>
+          <button class="send" id="agent-send" data-tip="tip.pj.send" data-icon="send"></button>
+        </div>
+        <div id="qc-line" class="muted small" aria-live="polite"></div>
+        <div id="mode-hint" class="muted small"></div>
+      </div>
+    </aside>
+  </div>
+  <footer id="statusbar">
+    <button class="sb" id="sb-branch" data-tip="tip.ide.git" hidden><span data-icon="git"></span><span></span></button>
+    <button class="sb" id="sb-problems" data-tip="tip.ide.problems"><span data-icon="error"></span><span id="sb-errors">0</span><span data-icon="warning"></span><span id="sb-warnings">0</span></button>
+    <span class="grow"></span>
+    <span class="sb" id="sb-pos" hidden></span>
+    <span class="sb" id="sb-lang" hidden></span>
+    <span class="sb" id="sb-enc" hidden>UTF-8</span>
+    <button class="sb" id="sb-model" data-tip="tip.pj.model"></button>
+    <button class="sb" id="sb-mode" data-tip="tip.ide.mode"></button>
+    <button class="sb" id="sb-phone" data-tip="tip.ide.phone" hidden><span aria-hidden="true">📱</span><span id="sb-phone-text"></span></button>
+  </footer>
+</div>
+<div id="menu" class="menu" hidden></div>
+<div id="modal" hidden><div class="box"><h3 id="modal-title"></h3><div id="modal-body"></div><div class="row end" id="modal-buttons"></div></div></div>
+<div id="tip" role="tooltip" hidden></div>
+</body>
+</html>

@@ -1,0 +1,577 @@
+import { downloadFile, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { cpus, platform, tmpdir, totalmem } from "node:os";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { decryptJson, encryptJson, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
+import { aiLimitReached, recordAiUsage, runAiTask, type AiJob } from "./aitasks.js";
+import type { Capacity, ClaimedJob } from "./client.js";
+import { bitpullHome, type LendingRules } from "./config.js";
+import { preventSleep } from "./awake.js";
+import { lemonade } from "./lemonade.js";
+import { dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import type { AgentContext } from "./tools.js";
+
+const exec = promisify(execFile);
+const MAX_STREAM_BYTES = 1_000_000;
+const MAX_OUTPUT_BYTES = 5_000_000;
+const DISK_CHECK_MS = 10_000;
+/** How long a node waits for the requester to hand over the job key. */
+export const KEY_WAIT_MS = 120_000;
+
+/** Kilobytes used in a folder of a job's Docker volume, measured by a helper with no network. */
+async function volumeKb(volume: string, folder: string): Promise<number | null> {
+  try {
+    const { stdout } = await exec("docker", ["run", "--rm", "--network", "none", "--cap-drop", "ALL", "-v", `${volume}:/work:ro`, PROBE_IMAGE, "du", "-sk", folder], { timeout: 30_000, windowsHide: true });
+    return Number.parseInt(stdout, 10) || 0;
+  } catch {
+    return null;
+  }
+}
+
+/** Stops a running job when the disk is about to fill up. A job may use as much as the disk can spare. */
+export function diskWatchdog(stop: () => void, everyMs = DISK_CHECK_MS, free = freeDiskBytes) {
+  const state = { exceeded: false };
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy || state.exceeded) return;
+    busy = true;
+    const left = await free();
+    busy = false;
+    if (left !== null && left < MIN_FREE_DISK_BYTES / 2) {
+      state.exceeded = true;
+      stop();
+    }
+  }, everyMs);
+  return { state, end: () => clearInterval(timer) };
+}
+
+// ---- lending rules -------------------------------------------------------------
+
+/** Seconds since the last keyboard or mouse input (macOS); null when unknown. */
+export async function idleSeconds(): Promise<number | null> {
+  if (platform() !== "darwin") return null;
+  try {
+    const { stdout } = await exec("ioreg", ["-c", "IOHIDSystem"]);
+    const m = /"HIDIdleTime" = (\d+)/.exec(stdout);
+    return m ? Number(m[1]) / 1e9 : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True on mains power; null when unknown (desktops, Linux without upower, Windows). */
+export async function onAcPower(): Promise<boolean | null> {
+  try {
+    if (platform() === "darwin") return (await exec("pmset", ["-g", "batt"])).stdout.includes("AC Power");
+    if (platform() === "linux") {
+      const dir = "/sys/class/power_supply";
+      for (const e of await readdir(dir)) {
+        if (/^(AC|ADP)/.test(e)) return (await readFile(join(dir, e, "online"), "utf8")).trim() === "1";
+      }
+    }
+  } catch {
+    /* unknown */
+  }
+  return null;
+}
+
+export function withinHours(hours: [number, number] | null, now: Date): boolean {
+  if (!hours) return true;
+  const [from, to] = hours;
+  const h = now.getHours();
+  return from <= to ? h >= from && h < to : h >= from || h < to;
+}
+
+/** Whether the user's rules allow lending right now, and why not. */
+export async function lendingAllowed(rules: LendingRules, now = new Date()): Promise<{ ok: boolean; reason?: string }> {
+  if (!rules.enabled) return { ok: false, reason: "lending_off" };
+  if (rules.paused) return { ok: false, reason: "paused" };
+  const free = await freeDiskBytes();
+  if (free !== null && free < MIN_FREE_DISK_BYTES) return { ok: false, reason: "low_disk" };
+  if (!withinHours(rules.hours, now)) return { ok: false, reason: "outside_hours" };
+  if (rules.onlyOnAc && (await onAcPower()) === false) return { ok: false, reason: "on_battery" };
+  if (rules.idleMinutes > 0) {
+    const idle = await idleSeconds();
+    if (idle !== null && idle < rules.idleMinutes * 60) return { ok: false, reason: "computer_in_use" };
+  }
+  return { ok: true };
+}
+
+// ---- capacity ------------------------------------------------------------------
+
+export async function ollamaModels(ollamaUrl: string): Promise<string[]> {
+  try {
+    const res = await fetch(new URL("/api/tags", ollamaUrl), { signal: AbortSignal.timeout(3000) });
+    const data = (await res.json()) as { models?: { name: string }[] };
+    return (data.models ?? []).map((m) => m.name);
+  } catch {
+    return [];
+  }
+}
+
+export async function detectCapacity(rules: LendingRules, ollamaUrl: string, sandbox: Sandbox | null): Promise<Capacity> {
+  // Models are offered only while the lender's daily/weekly/monthly AI limits are not reached,
+  // and only if their licence allows serving them to others.
+  const serving = rules.serveModels && !(await aiLimitReached(rules.aiLimits));
+  const installed = serving ? [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models())].filter(isShareable) : [];
+  const free = await freeDiskBytes();
+  const room = free === null ? 0 : Math.max(0, Math.floor((free - MIN_FREE_DISK_BYTES) / 1024 / 1024));
+  return {
+    cpus: Math.min(rules.maxCpus, cpus().length),
+    memoryMb: Math.min(rules.maxMemoryMb, Math.floor(totalmem() / 1024 / 1024 / 2)),
+    diskMb: Math.min((rules.maxDiskGb ?? 20) * 1024, room),
+    gpu: rules.gpu,
+    models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
+    containers: rules.containers && !!sandbox,
+    isolation: sandbox?.isolation ?? "container",
+  };
+}
+
+// ---- running jobs ----------------------------------------------------------------
+
+export interface JobOutcome {
+  ok: boolean;
+  result?: unknown;
+  usage: { seconds?: number; promptTokens?: number; completionTokens?: number; units?: number };
+  error?: string;
+}
+
+function capped() {
+  let buf = Buffer.alloc(0);
+  let truncated = false;
+  return {
+    push(chunk: Buffer) {
+      if (buf.length >= MAX_STREAM_BYTES) return void (truncated = true);
+      buf = Buffer.concat([buf, chunk.subarray(0, MAX_STREAM_BYTES - buf.length)]);
+    },
+    text: () => buf.toString("utf8") + (truncated ? "\n[output truncated]" : ""),
+  };
+}
+
+/** Results up to this size travel inside the encrypted result; larger ones as large files. */
+const INLINE_FILE_BYTES = 1_000_000;
+
+/**
+ * The job's results: small files inside the result, large ones uploaded encrypted with `large` when
+ * the job can store them. What can go neither way is listed, so the requester knows it is missing.
+ */
+async function collectOutputs(dir: string, large?: ContainerJob["largeOutput"]) {
+  const out: Record<string, string> = {};
+  const files: JobFileRef[] = [];
+  const skipped: string[] = [];
+  let total = 0;
+  async function walk(d: string, rel: string) {
+    for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(join(d, e.name), p);
+      else if (e.isFile()) {
+        const s = await stat(join(d, e.name));
+        if (s.size <= INLINE_FILE_BYTES && total + s.size <= MAX_OUTPUT_BYTES) {
+          total += s.size;
+          out[p] = (await readFile(join(d, e.name))).toString("base64");
+          continue;
+        }
+        const sent = large ? await large(p, join(d, e.name), s.size).catch(() => null) : null;
+        if (sent) files.push(sent);
+        else skipped.push(p);
+      }
+    }
+  }
+  await walk(dir, "");
+  return { outputs: out, ...(files.length ? { files } : {}), ...(skipped.length ? { skipped } : {}) };
+}
+
+const GPU_ORDER = ["none", "consumer", "high", "datacenter"];
+
+/** The large files the requester listed, each with a download link from the coordinator. */
+function largeFilesFrom(raw: unknown, links: Record<string, string[]>): JobFileRef[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 1000) throw new Error("bad_job: invalid large files");
+  return raw.map((f: Record<string, unknown>) => {
+    const path = normalizeRepoPath(String(f?.path ?? ""));
+    const ok = path && !path.startsWith("out/") && typeof f.id === "string" && links[f.id] && Number.isInteger(f.bytes) && (f.bytes as number) >= 0 && Number.isInteger(f.partBytes) && (f.partBytes as number) > 0;
+    if (!ok) throw new Error("bad_job: invalid large file");
+    return { path: path!, id: f.id as string, bytes: f.bytes as number, partBytes: f.partBytes as number, ...(typeof f.sha256 === "string" ? { sha256: f.sha256 } : {}) };
+  });
+}
+
+/**
+ * Builds the job this computer will really run. The requester's encrypted part supplies only image,
+ * command and input files, all checked here; resources and time come from the coordinator, which
+ * bills them, and never exceed what the owner of this computer decided to lend.
+ */
+export function containerJobFrom(job: Pick<ClaimedJob, "spec" | "timeoutSec"> & Partial<Pick<ClaimedJob, "files">>, secret: Record<string, unknown>, rules: LendingRules): ContainerJob {
+  const { image, command, inputs } = secret;
+  if (!isSafeImage(image)) throw new Error("bad_job: image name not allowed");
+  const okCommand = Array.isArray(command) && command.length > 0 && command.length <= 1000 && command.every((c) => typeof c === "string" && !c.includes("\0"));
+  if (!okCommand) throw new Error("bad_job: invalid command");
+  const files = inputs ?? {};
+  if (typeof files !== "object" || Array.isArray(files) || Object.values(files).some((v) => typeof v !== "string")) throw new Error("bad_job: invalid input files");
+  const gpu = String(job.spec?.gpu ?? "none");
+  const large = largeFilesFrom(secret.files, job.files ?? {});
+  return {
+    image,
+    command: command as string[],
+    inputs: files as Record<string, string>,
+    ...(large.length ? { largeFiles: large } : {}),
+    cpus: Math.min(Number(job.spec?.cpus) || 1, rules.maxCpus),
+    memoryMb: Math.min(Number(job.spec?.memoryMb) || 512, rules.maxMemoryMb),
+    gpu: GPU_ORDER.indexOf(gpu) > 0 && GPU_ORDER.indexOf(gpu) <= GPU_ORDER.indexOf(rules.gpu) ? gpu : "none",
+    timeoutSec: Math.min(Number(job.spec?.timeoutSec) || job.timeoutSec, job.timeoutSec),
+  };
+}
+
+export interface ContainerJob {
+  image: string;
+  command: string[];
+  inputs?: Record<string, string>;
+  cpus: number;
+  memoryMb: number;
+  gpu: string;
+  timeoutSec: number;
+  /** Large input files of the job, fetched into the sandbox's folder by `fetchLarge`. */
+  largeFiles?: JobFileRef[];
+  fetchLarge?: (dir: string) => Promise<void>;
+  /** Stores a large result encrypted and says where; null when it cannot be stored. */
+  largeOutput?: (path: string, file: string, bytes: number) => Promise<JobFileRef | null>;
+}
+
+/** Runs a container job in a throwaway sandbox; everything is deleted afterwards. */
+export async function runContainer(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
+  return usesVolumes(sandbox) ? runDockerJob(spec, sandbox, signal) : runFolderJob(spec, sandbox, signal);
+}
+
+/** Checks the job's input paths; null when one is not allowed. */
+function inputFiles(spec: ContainerJob): { path: string; data: Buffer }[] | null {
+  const files: { path: string; data: Buffer }[] = [];
+  for (const [path, b64] of Object.entries(spec.inputs ?? {})) {
+    const rel = normalizeRepoPath(path);
+    if (!rel || rel.startsWith("out/")) return null;
+    files.push({ path: rel, data: Buffer.from(b64, "base64") });
+  }
+  return files;
+}
+
+/** Runs a command, feeding stdin; resolves with its exit code. */
+function runWithInput(cmd: string, args: string[], input: Buffer): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+    let stderr = "";
+    child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code: code ?? -1, stderr }));
+    child.stdin.end(input);
+  });
+}
+
+/**
+ * Docker (also Kata, gVisor): the job's files live in a Docker volume, copied in and out with
+ * "docker cp". No folder of this computer is shared with Docker, so Docker Desktop never asks for
+ * file-sharing permission, and the job cannot see anything on the lender's disk.
+ */
+/** Where the files of jobs for others live while they run, apart from everything else on this computer. */
+async function jobRoot(): Promise<string> {
+  const root = join(bitpullHome(), "jobs");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  return root;
+}
+
+const JOB_NAME = /^bitpull-[0-9a-f]{12}(-work)?$/;
+
+/**
+ * Removes what jobs for others may have left if the app or the computer stopped in the middle of one:
+ * their files, containers and Docker volumes. Runs before this computer takes any job, so nothing of
+ * an earlier job ever stays.
+ */
+export async function clearJobLeftovers(docker = true): Promise<void> {
+  await rm(join(bitpullHome(), "jobs"), { recursive: true, force: true }).catch(() => undefined);
+  if (!docker) return;
+  const list = async (args: string[]) => {
+    try {
+      return (await exec("docker", args, { timeout: 30_000, windowsHide: true })).stdout.split("\n").map((l) => l.trim()).filter((n) => JOB_NAME.test(n));
+    } catch {
+      return [];
+    }
+  };
+  const containers = await list(["ps", "-a", "--format", "{{.Names}}"]);
+  if (containers.length) await exec("docker", ["rm", "-f", ...containers], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
+  const volumes = await list(["volume", "ls", "--format", "{{.Name}}"]);
+  if (volumes.length) await exec("docker", ["volume", "rm", "-f", ...volumes], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
+}
+
+/** A bad image is the requester's fault: it must not lower this computer's reputation. */
+const pullError = (error: string) => (error.startsWith("bad_job") ? error : `sandbox_error: ${error}`);
+
+async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
+  const files = inputFiles(spec);
+  if (!files) return { ok: false, usage: {}, error: "bad input path" };
+  const name = `bitpull-${randomBytes(6).toString("hex")}`;
+  const volume = `${name}-work`;
+  const docker = (args: string[], timeout = 120_000) => exec("docker", args, { timeout, windowsHide: true });
+  let outDir: string | null = null;
+  const guard: { dog?: ReturnType<typeof diskWatchdog> } = {};
+  try {
+    // Downloading the image is not part of the job: it is not billed to the requester.
+    for (const image of [spec.image, PROBE_IMAGE]) {
+      const pulled = await ensureImage(sandbox, image);
+      if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
+    }
+    await docker(["volume", "create", volume]);
+    await docker(dockerCreateArgs(sandbox, name, volume, spec));
+    const tar = tarArchive([{ path: "." }, { path: "out" }, ...[...new Set(files.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"))))].map((d) => ({ path: d })), ...files]);
+    const copied = await runWithInput("docker", ["cp", "-a", "-", `${name}:/work`], tar);
+    if (copied.code !== 0) return { ok: false, usage: {}, error: `sandbox_error: ${copied.stderr.trim().slice(0, 300)}` };
+    if (spec.fetchLarge && spec.largeFiles?.length) {
+      // Large files are fetched next to the job, copied into its volume, and removed from here at once.
+      const staging = await mkdtemp(join(await jobRoot(), "in-"));
+      try {
+        await spec.fetchLarge(staging);
+        await docker(["cp", `${staging}/.`, `${name}:/work`], 6 * 3600_000);
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+    }
+    // "docker cp" leaves /work owned by root: a throwaway helper (no network, only CHOWN) hands it
+    // to the job's unprivileged user, so the job can write anywhere in /work as before.
+    await docker(["run", "--rm", "--network", "none", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges", "-v", `${volume}:/work`, PROBE_IMAGE, "chown", "65534:65534", "/work"]);
+
+    const started = Date.now();
+    const stdout = capped();
+    const stderr = capped();
+    const exitCode = await new Promise<number>((resolve, reject) => {
+      const child = spawn("docker", ["start", "-a", name], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      child.stdout.on("data", (c: Buffer) => stdout.push(c));
+      child.stderr.on("data", (c: Buffer) => stderr.push(c));
+      const kill = () => spawn("docker", ["kill", name], { stdio: "ignore", windowsHide: true });
+      const timer = setTimeout(kill, spec.timeoutSec * 1000);
+      guard.dog = diskWatchdog(kill);
+      signal.addEventListener("abort", kill, { once: true });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        guard.dog?.end();
+        resolve(code ?? -1);
+      });
+    });
+    const seconds = (Date.now() - started) / 1000;
+    if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
+    if (guard.dog?.state.exceeded) return { ok: false, usage: { seconds }, error: "bad_job: the disk of this computer is almost full" };
+    // The output folder lands on this computer's real disk: it is copied only if the disk can spare it.
+    const [outKb, free] = await Promise.all([volumeKb(volume, "/work/out"), freeDiskBytes()]);
+    if (outKb === null || (free !== null && outKb * 1024 > free - MIN_FREE_DISK_BYTES)) {
+      return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), outputs: {} }, usage: { seconds } };
+    }
+    outDir = await mkdtemp(join(await jobRoot(), "out-"));
+    // The Docker command line writes the copy here itself: no folder is shared with the container.
+    await docker(["cp", `${name}:/work/out/.`, outDir]).catch(() => undefined);
+    return {
+      ok: true,
+      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(outDir, spec.largeOutput)) },
+      usage: { seconds },
+    };
+  } catch (err) {
+    return { ok: false, usage: {}, error: `sandbox_error: ${String((err as { stderr?: string }).stderr || (err as Error).message).trim().slice(0, 300)}` };
+  } finally {
+    guard.dog?.end();
+    await docker(["rm", "-f", name], 60_000).catch(() => undefined);
+    await docker(["volume", "rm", "-f", volume], 60_000).catch(() => undefined);
+    if (outDir) await rm(outDir, { recursive: true, force: true });
+  }
+}
+
+/** Apple Container: one lightweight VM per job, with the job's own temporary folder. */
+async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
+  const workdir = await mkdtemp(join(await jobRoot(), "job-"));
+  const name = `bitpull-${randomBytes(6).toString("hex")}`;
+  let started = Date.now();
+  const guard: { dog?: ReturnType<typeof diskWatchdog> } = {};
+  try {
+    for (const [path, b64] of Object.entries(spec.inputs ?? {})) {
+      const rel = normalizeRepoPath(path);
+      if (!rel || rel.startsWith("out/")) return { ok: false, usage: {}, error: `bad input path ${path}` };
+      await mkdir(dirname(join(workdir, rel)), { recursive: true });
+      await writeFile(join(workdir, rel), Buffer.from(b64, "base64"));
+    }
+    if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(workdir);
+    await mkdir(join(workdir, "out"), { recursive: true });
+    await chmod(workdir, 0o777);
+    await chmod(join(workdir, "out"), 0o777);
+
+    const pulled = await ensureImage(sandbox, spec.image);
+    if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
+    // Downloading the image is not part of the job: it is not billed to the requester.
+    started = Date.now();
+    const stdout = capped();
+    const stderr = capped();
+    const exitCode = await new Promise<number>((resolve, reject) => {
+      const child = spawn(sandbox.cli, sandboxArgs(sandbox, name, workdir, spec), { stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout.on("data", (c: Buffer) => stdout.push(c));
+      child.stderr.on("data", (c: Buffer) => stderr.push(c));
+      const kill = () => spawn(sandbox.cli, killArgs(sandbox, name), { stdio: "ignore" });
+      const timer = setTimeout(kill, spec.timeoutSec * 1000);
+      guard.dog = diskWatchdog(kill);
+      signal.addEventListener("abort", kill, { once: true });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        guard.dog?.end();
+        resolve(code ?? -1);
+      });
+    });
+    const seconds = (Date.now() - started) / 1000;
+    if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
+    if (guard.dog?.state.exceeded) return { ok: false, usage: { seconds }, error: "bad_job: the disk of this computer is almost full" };
+    // Exit code 125: the sandbox itself failed (image not found, bad options). Not a result.
+    if (exitCode === 125) return { ok: false, usage: { seconds }, error: `sandbox_error: ${stderr.text().slice(0, 500)}` };
+    return {
+      ok: true,
+      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(join(workdir, "out"), spec.largeOutput)) },
+      usage: { seconds },
+    };
+  } finally {
+    guard.dog?.end();
+    await rm(workdir, { recursive: true, force: true });
+  }
+}
+
+/** Waits for the requester to hand over the job key, sealed to this node's key. */
+async function waitForKey(ctx: AgentContext, jobId: string, signal: AbortSignal, waitMs = KEY_WAIT_MS): Promise<Buffer | null> {
+  const end = Date.now() + waitMs;
+  while (Date.now() < end && !signal.aborted) {
+    const { wrappedKey } = await ctx.client.fetchJobKey(jobId, ctx.config.nodeId);
+    if (wrappedKey) return openJobKey(wrappedKey, ctx.config.boxKeys);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
+}
+
+/** Runs one claimed job end to end: key, decryption, sandbox or model, encrypted result. */
+export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sandbox | null, signal: AbortSignal, keyWaitMs = KEY_WAIT_MS) {
+  const key = await waitForKey(ctx, job.jobId, signal, keyWaitMs);
+  if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: signal.aborted ? "stopped_by_owner" : "key_timeout" });
+  let outcome: JobOutcome;
+  // The job must not be cut by the computer going to sleep (it would be lost and counted against
+  // this computer's reliability): stay awake until it ends, if the owner allows it.
+  const release = ctx.config.lending.keepAwake !== false ? preventSleep() : () => {};
+  try {
+    const secret = decryptJson<Record<string, unknown>>(key, job.payload);
+    // What the coordinator checked and bills always wins over the requester's encrypted part.
+    const spec = { ...secret, ...job.spec };
+    if (job.kind === "container") {
+      const safe = containerJobFrom(job, secret, ctx.config.lending);
+      if (safe.largeFiles?.length) {
+        const need = safe.largeFiles.reduce((s, f) => s + f.bytes, 0);
+        const free = await freeDiskBytes();
+        if (free !== null && need > free - MIN_FREE_DISK_BYTES) throw new Error("bad_job: the disk of this computer is almost full");
+        safe.fetchLarge = async (dir) => {
+          for (const f of safe.largeFiles!) {
+            const dest = placeIn(dir, f.path);
+            if (!dest) throw new Error("bad_job: invalid large file");
+            await downloadFile(key, job.files![f.id]!, f, dest);
+          }
+        };
+      }
+      safe.largeOutput = async (path, file, bytes) => {
+        const created = await ctx.client.createOutputFile(job.jobId, ctx.config.nodeId, Math.max(1, bytes));
+        const sha256 = await uploadFile(key, file, created);
+        return { path, id: created.id, bytes, partBytes: created.partBytes, sha256 };
+      };
+      outcome = sandbox ? await runContainer(safe, sandbox, signal) : { ok: false, usage: {}, error: "no_sandbox" };
+    } else {
+      const limit = job.own ? null : await aiLimitReached(ctx.config.lending.aiLimits);
+      outcome = limit
+        ? { ok: false, usage: {}, error: `lender_limit_reached: ${limit}` }
+        : await runAiTask(spec as unknown as AiJob, job.timeoutSec, ctx.config.ollamaUrl, signal);
+      if (outcome.ok && !job.own) await recordAiUsage((outcome.usage.promptTokens ?? 0) + (outcome.usage.completionTokens ?? 0)).catch(() => undefined);
+    }
+  } catch (err) {
+    const message = (err as Error).message;
+    outcome = { ok: false, usage: {}, error: message.startsWith("bad_job") ? message : `bad_payload: ${message}` };
+  } finally {
+    release();
+  }
+  if (!outcome.ok) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: outcome.error });
+  return ctx.client.reportJob(job.jobId, {
+    nodeId: ctx.config.nodeId,
+    ok: true,
+    result: encryptJson(key, outcome.result),
+    // Large results get a new id on each computer: replicas are compared on their contents.
+    commitment: resultCommitment(key, comparable(outcome.result)),
+    usage: outcome.usage,
+  });
+}
+
+function comparable(result: unknown): unknown {
+  const r = result as { files?: JobFileRef[] } | null;
+  if (!r || !Array.isArray(r.files)) return result;
+  return { ...r, files: r.files.map((f) => ({ path: f.path, bytes: f.bytes, sha256: f.sha256 })) };
+}
+
+export interface WorkerStatus {
+  state: "off" | "waiting" | "working";
+  reason?: string;
+  sandbox?: string;
+  currentJob?: { id: string; kind: string; since: string };
+  completed: number;
+}
+
+/**
+ * Lends this computer: while the rules allow it, asks the coordinator for jobs,
+ * runs them one at a time and reports the result.
+ */
+export function startWorker(
+  ctx: AgentContext,
+  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string }>; sandbox?: () => Promise<Sandbox | null> } = {},
+) {
+  const status: WorkerStatus = { state: "off", completed: 0 };
+  let stopped = false;
+  let current: AbortController | null = null;
+  const pollMs = opts.pollMs ?? 5000;
+  const checkRules = opts.rules ?? (() => lendingAllowed(ctx.config.lending));
+  const getSandbox = opts.sandbox ?? (async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null));
+
+  const loop = async () => {
+    let cleared = false;
+    while (!stopped) {
+      try {
+        const allowed = await checkRules();
+        if (!allowed.ok) {
+          Object.assign(status, { state: allowed.reason === "lending_off" ? "off" : "waiting", reason: allowed.reason, currentJob: undefined });
+        } else {
+          const sandbox = await getSandbox();
+          if (!cleared) {
+            await clearJobLeftovers(sandbox?.cli === "docker");
+            cleared = true;
+          }
+          Object.assign(status, { state: "waiting", reason: "no_jobs", currentJob: undefined, sandbox: sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none" });
+          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey);
+          if (job) {
+            current = new AbortController();
+            Object.assign(status, { state: "working", reason: undefined, currentJob: { id: job.jobId, kind: job.kind, since: new Date().toISOString() } });
+            await executeJob(ctx, job, sandbox, current.signal);
+            current = null;
+            status.completed++;
+            continue; // look for the next job right away
+          }
+        }
+      } catch (err) {
+        Object.assign(status, { state: "waiting", reason: `error: ${(err as Error).message}` });
+      }
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
+  };
+  void loop();
+
+  return {
+    status,
+    /** Stops the running job at once (used by the pause button). */
+    abortCurrent: () => current?.abort(),
+    stop: () => {
+      stopped = true;
+      current?.abort();
+    },
+  };
+}

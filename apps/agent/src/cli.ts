@@ -1,0 +1,645 @@
+#!/usr/bin/env -S npx tsx
+import { countUse, startUsageReports } from "./usage.js";
+import { spawn } from "node:child_process";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { arch, platform } from "node:os";
+import { join } from "node:path";
+import { createRequire } from "node:module";
+import { createInterface } from "node:readline";
+import { MANIFEST_FILE } from "@bitpull/core";
+import { ApiError, CoordinatorClient } from "./client.js";
+import { bitpullHome, loadConfig, localApiKey, saveConfig, type Config } from "./config.js";
+import { startControlServer } from "./control.js";
+import { runMcpStdio } from "./mcp.js";
+import { startNode } from "./node.js";
+import { catalogModel, requirementsFor, type Os } from "@bitpull/core";
+import { logoutComputer, restartRunningAgent, startDeviceLogin, waitDeviceLogin } from "./devicelogin.js";
+import { doctor } from "./doctor.js";
+import { connectAider, connectTool, IntegrationError, openaiEnv, toolStatus } from "./integrations.js";
+import { runChat, termModels, pickModel, modelLine } from "./termchat.js";
+import { runCode } from "./termcode.js";
+import { installLemonade, lemonade } from "./lemonade.js";
+import { extendPath, pullModel, listTasks } from "./setup.js";
+import { askOpenModel, DRAFT_INSTRUCTIONS, myNetwork, prepareDraft, publishRepo, runJob, setInNetwork, type AgentContext } from "./tools.js";
+import { gbText } from "./jobfiles.js";
+import { SCHEDULE_HELP, scheduleCommand } from "./schedulecli.js";
+import { selfUpdate } from "./selfupdate.js";
+import { resolve as resolvePath } from "node:path";
+
+const HELP = `BitPull agent
+
+Account
+  bitpull login --device          log in by approving a code on the website (no password typed here)
+  bitpull register <email>        create an account
+  bitpull login --device --via github|google   the same, going straight to GitHub or Google
+  bitpull login <email>           log in with email and password
+  bitpull logout                  log this computer out (to log in again with another account)
+  bitpull balance                 credits, plan and recent movements
+
+Shared knowledge
+  bitpull allow <folder>          authorise BitPull to read a folder
+  bitpull folders                 authorised folders and published repos
+  bitpull draft <folder>          write a bitpull.json draft to complete
+  bitpull publish <folder>        publish a folder with its bitpull.json
+  bitpull unpublish <repo-id>     withdraw a published repo
+
+Set up this computer (works with or without the app open; add --json for machine-readable output)
+  bitpull doctor                  what is installed, required vs optional, and the next commands to run
+  bitpull status                  login, lending state and what this computer offers now
+  bitpull install <component>     lemonade (images/speech/music engine, installed inside BitPull);
+                                  docker, ollama, apple-container: prints the official commands, --run runs them
+  bitpull pull <model>            download an open model to lend (see "bitpull doctor" for the catalogue)
+  bitpull set <rule>=<value>…     lending rules: enabled, maxCpus, maxMemoryMb, gpu, containers, serveModels,
+                                  idleMinutes, onlyOnAc, hours (e.g. hours=22-8 or hours=any), keepAwake, cacheMax,
+                                  waitMinutes (how long to wait for AI answers, default 10)
+  bitpull limits <p>.<k>=<n>…     AI work for others, p = day|week|month, k = requests|tokens, n or "none"
+  bitpull connect <tool>|--list   connect an AI tool (claude-code, codex, cursor, windsurf, gemini, vscode, claude-desktop)
+  bitpull version                 version of this BitPull
+
+This computer on the network
+  bitpull start                   share repos, keep cache copies, lend resources, dashboard
+  bitpull ui                      open the dashboard (needs "bitpull start" running)
+  bitpull lend on|off             turn lending on or off (details in the dashboard)
+
+AI in the terminal (the BitPull app or "bitpull start" not needed, except for env and aider)
+  bitpull chat [model]            talk to a model: your own computers first, then the network's;
+                                  "bitpull chat kimi", -p "question" for one answer, --mine for your computers only,
+                                  or pipe text in: cat log.txt | bitpull chat -p "what went wrong?"
+  bitpull code [request]          the agent of Projects on the folder you are in (--model <name>,
+                                  --mode ask|edits|auto); it asks you before changing files or running commands
+  bitpull models                  the models you can use now
+  bitpull env                     variables for programs that speak the OpenAI API: eval "$(bitpull env)"
+  bitpull connect aider [model]   set up aider (a coding assistant for the terminal) with BitPull's models
+
+Shared compute
+  bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
+                                  (--mine: only on the computers of your network)
+  bitpull network                 your computers; add/remove <computer> changes your network
+  bitpull ask "<prompt>"          ask an open model on the network
+
+Scheduled tasks (reminders, and prompts a model answers at a time; they run while the app is open)
+  bitpull schedule                list them; add, edit, on, off, run, rm: see "bitpull schedule help"
+
+Tools
+  bitpull mcp                     MCP server for Claude Code, Cursor and others
+
+Password: read from BITPULL_PASSWORD, otherwise asked.`;
+
+function askPassword(): Promise<string> {
+  if (process.env.BITPULL_PASSWORD) return Promise.resolve(process.env.BITPULL_PASSWORD);
+  const rl = createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+  const rlAny = rl as unknown as { _writeToOutput: (s: string) => void };
+  return new Promise((resolve) => {
+    rl.question("Password: ", (pw) => {
+      rl.close();
+      process.stderr.write("\n");
+      resolve(pw);
+    });
+    rlAny._writeToOutput = () => {}; // hide typed characters
+  });
+}
+
+function context(cfg: Config): AgentContext {
+  return { config: cfg, client: new CoordinatorClient(cfg.coordinatorUrl, cfg.token), save: () => saveConfig(cfg) };
+}
+
+function requireLogin(cfg: Config): void {
+  if (!cfg.token) throw new Error('Not logged in on this computer. Run "bitpull login --device" and approve the code on the website (or open the BitPull app and log in there).');
+}
+
+function openBrowser(url: string) {
+  const cmd = platform() === "darwin" ? "open" : platform() === "win32" ? "cmd" : "xdg-open";
+  const args = platform() === "win32" ? ["/c", "start", "", url] : [url];
+  spawn(cmd, args, { stdio: "ignore", detached: true }).unref();
+}
+
+declare const __BITPULL_VERSION__: string | undefined;
+const agentVersion = () => (typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev");
+
+const dashboardUrl = (cfg: Config) => `http://127.0.0.1:${cfg.controlPort}/#token=${cfg.controlToken}`;
+
+// ---- talking to the BitPull app when it is open, so changes apply immediately -----------------
+class AppNotRunning extends Error {}
+
+async function appApi(cfg: Config, path: string, body?: unknown): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch(`http://127.0.0.1:${cfg.controlPort}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", "x-bitpull-token": cfg.controlToken },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new AppNotRunning();
+  }
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `error ${res.status}`);
+  return data;
+}
+
+const flag = (args: string[], name: string) => args.includes(name);
+const print = (value: unknown, json: boolean, human: () => void) => (json ? console.log(JSON.stringify(value, null, 2)) : human());
+
+/** Lending rules from "key=value" words, checked like the dashboard does. */
+function parseRules(words: string[]) {
+  const lending: Record<string, unknown> = {};
+  let cacheMax: number | undefined;
+  let waitMinutes: number | undefined;
+  for (const w of words) {
+    const [k, v] = w.split("=", 2);
+    if (!k || v === undefined) throw new Error(`Expected key=value, got "${w}"`);
+    const bool = () => {
+      if (!/^(true|false|on|off|yes|no|1|0)$/i.test(v)) throw new Error(`${k} must be on or off`);
+      return /^(true|on|yes|1)$/i.test(v);
+    };
+    const num = () => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < 0) throw new Error(`${k} must be a number`);
+      return n;
+    };
+    switch (k) {
+      case "enabled": case "containers": case "serveModels": case "onlyOnAc": case "paused": case "keepAwake":
+        lending[k] = bool(); break;
+      case "maxCpus": case "maxMemoryMb": case "idleMinutes":
+        lending[k] = num(); break;
+      case "gpu":
+        if (!["none", "consumer", "high", "datacenter"].includes(v)) throw new Error("gpu must be none, consumer, high or datacenter");
+        lending.gpu = v; break;
+      case "hours": {
+        if (/^(any|none|always)$/i.test(v)) { lending.hours = null; break; }
+        const m = /^(\d{1,2})-(\d{1,2})$/.exec(v);
+        if (!m) throw new Error("hours must look like 22-8, or any");
+        lending.hours = [Number(m[1]), Number(m[2])]; break;
+      }
+      case "cacheMax":
+        cacheMax = num(); break;
+      case "waitMinutes":
+        waitMinutes = Math.min(120, Math.max(1, Math.round(num()))); break;
+      default:
+        throw new Error(`Unknown rule "${k}". Rules: enabled, maxCpus, maxMemoryMb, gpu, containers, serveModels, idleMinutes, onlyOnAc, hours, keepAwake, cacheMax, waitMinutes`);
+    }
+  }
+  return { lending, cacheMax, waitMinutes };
+}
+
+/** Waits for a download started in this process, printing its progress. */
+async function waitTask(id: string) {
+  let last = "";
+  for (;;) {
+    const task = listTasks().find((x) => x.id === id);
+    if (!task) throw new Error("task lost");
+    const line = `${task.label}: ${task.progress ?? 0}% ${task.detail ?? ""}`;
+    if (line !== last) console.error(line);
+    last = line;
+    if (task.state === "done") return;
+    if (task.state === "failed") throw new Error(task.detail ?? "failed");
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** Login without a password on this computer: the person approves a code on the website. */
+async function deviceLogin(cfg: Config, via?: string) {
+  const start = await startDeviceLogin(cfg, via === "github" || via === "google" ? via : undefined);
+  console.log(`To log in, open this link and approve the code ${start.userCode}:\n  ${start.verificationUrl}`);
+  console.log("(If an AI assistant is running this: show the link to the person; only they can approve it.)");
+  if (!process.env.BITPULL_NO_BROWSER) openBrowser(start.verificationUrl);
+  cfg.token = await waitDeviceLogin(cfg, start);
+  await saveConfig(cfg);
+  await restartRunningAgent();
+  console.log("Logged in. If the BitPull app is open it picks up the login within 30 seconds.");
+}
+
+async function main(argv: string[]): Promise<void> {
+  extendPath();
+  const [first, arg, ...rest] = argv;
+  // The usual spellings of other programs: --version, -v, --help, -h.
+  const alias: Record<string, string> = { "--version": "version", "-v": "version", "-V": "version", "--help": "help", "-h": "help", model: "models", "--models": "models" };
+  let cmd = (first && alias[first]) || first;
+  const cfg = await loadConfig();
+  // "bitpull" alone in a terminal, logged in: the conversation starts, as "claude" does. Scripts and AI
+  // assistants (no terminal) still get the list of commands.
+  if (cmd === undefined && process.stdin.isTTY && process.stdout.isTTY && cfg.token) cmd = "chat";
+  const ctx = context(cfg);
+  // The npm command keeps itself up to date: only in the commands that stay open, so a quick one
+  // ("bitpull version", "bitpull status") never waits for npm.
+  if (["chat", "code", "start", "serve", "mcp"].includes(String(cmd))) void selfUpdate(agentVersion()).catch(() => {});
+  // Opened from the Dock, a menu or by an AI app, the PATH lacks what the person's shell adds (Homebrew,
+  // nvm, Volta…): it is asked once, in the background, before any command of the person runs.
+  if (["code", "start", "serve", "mcp"].includes(String(cmd))) void import("./toolpath.js").then((m) => m.ensureUserPath()).catch(() => {});
+
+  if (typeof cmd === "string" && /^[a-z-]{1,30}$/.test(cmd)) countUse(ctx, `cli:${cmd}`);
+  if (["chat", "code"].includes(String(cmd))) startUsageReports(ctx);
+  switch (cmd) {
+    case "version": {
+      console.log(agentVersion());
+      return;
+    }
+    case "terminal-check": {
+      // Opens a real shell, types into it and waits for the answer: the terminal works, or where it stops.
+      const { terminalSelfTest } = await import("./terminal.js");
+      const r = await terminalSelfTest();
+      console.log(JSON.stringify(r, null, 2));
+      if (!r.ok) process.exitCode = 1;
+      return;
+    }
+    case "doctor": {
+      const json = flag(argv, "--json");
+      // The open app knows what is running (engine, models); otherwise check from here.
+      const d = (await appApi(cfg, "/api/doctor").catch(() => null)) ?? (await doctor(cfg));
+      print(d, json, () => {
+        console.log(`BitPull ${agentVersion()} · ${d.computer.os} ${d.computer.arch} · ${d.computer.ramGb} GB RAM`);
+        for (const i of d.items) {
+          const mark = i.status === "ok" ? "✓" : i.status === "not_available" ? "–" : i.level === "required" ? "✗" : "○";
+          console.log(`${mark} ${i.name} [${i.level}] ${i.status === "ok" ? "" : i.status.replace("_", " ")}`);
+          if (i.status !== "ok" && i.status !== "not_available") {
+            console.log(`    enables: ${i.enables}`);
+            if (i.problem) console.log(`    problem: ${i.problem}`);
+            for (const c of i.install) console.log(`    $ ${c}`);
+          }
+        }
+        console.log(`\nLending: ${d.lending.enabled ? (d.lending.paused ? "paused" : "on") : "off"} · models installed: ${[...d.installedModels.ollama, ...d.installedModels.lemonade].join(", ") || "none"}`);
+        console.log(d.ready ? "Ready. Optional parts above add more ways to lend." : "Not ready: run the required steps above.");
+      });
+      return;
+    }
+    case "status": {
+      const json = flag(argv, "--json");
+      let app: any = null;
+      try {
+        app = await appApi(cfg, "/api/status");
+      } catch (err) {
+        if (!(err instanceof AppNotRunning)) throw err;
+      }
+      const out = app
+        ? { loggedIn: !!app.me, email: app.me?.email ?? null, balance: app.me?.balance ?? null, appRunning: true, online: app.node.online, lending: app.lending, lendingNow: app.lendingNow, offers: app.capacity }
+        : { loggedIn: !!cfg.token, appRunning: false, lending: cfg.lending };
+      print(out, json, () => {
+        console.log(out.loggedIn ? `Logged in${app?.me ? ` as ${app.me.email} · ${app.me.balance} credits` : ""}` : 'Not logged in: run "bitpull login --device"');
+        if (!app) return console.log('The BitPull app is not running: open it, or run "bitpull start".');
+        console.log(`Network: ${app.node.online ? "online" : "offline"} · lending ${app.lending.enabled ? (app.lendingNow.ok ? "active" : `waiting (${app.lendingNow.reason})`) : "off"}`);
+        console.log(`Offers: ${app.capacity.cpus} CPU, ${(app.capacity.memoryMb / 1024).toFixed(1)} GB, models: ${app.capacity.models.join(", ") || "none"}, containers: ${app.capacity.containers ? "yes" : "no"}`);
+      });
+      return;
+    }
+    case "install": {
+      const what = arg;
+      if (what === "lemonade") {
+        try {
+          await appApi(cfg, "/api/setup/download", { id: "lemonade" });
+          console.log("Installing in the BitPull app; follow the progress in the dashboard or with \"bitpull doctor\".");
+        } catch (err) {
+          if (!(err instanceof AppNotRunning)) throw err;
+          await installLemonade((p) => console.error(`Lemonade: ${p.progress ?? ""}${p.progress !== undefined ? "% " : ""}${p.detail ?? ""}`));
+          console.log(`Installed. It starts with BitPull. ${(await lemonade.start()) ? "Engine check: OK." : `Engine check failed: ${lemonade.lastError ?? "unknown"}`}`);
+          lemonade.stop();
+        }
+        return;
+      }
+      const req = requirementsFor(platform() as Os, arch() === "arm64" ? "arm64" : "x64").find((r) => r.id === what);
+      if (!req || !["docker", "ollama", "apple-container", "nvidia-driver"].includes(req.id)) throw new Error("Usage: bitpull install lemonade|docker|ollama|apple-container|nvidia-driver");
+      console.log(`${req.name} (${req.level}): ${req.enables}\nTerms: ${req.terms}${req.needsAdmin ? "\nNeeds administrator rights: the system will ask for confirmation." : ""}${req.notes ? `\nNote: ${req.notes}` : ""}\nOfficial guide: ${req.docs}\n`);
+      for (const c of req.install) console.log(`$ ${c}`);
+      if (flag(argv, "--run")) {
+        for (const c of req.install.filter((c) => !c.startsWith("#"))) {
+          console.error(`\n> ${c}`);
+          const code = await new Promise<number>((resolve) => {
+            const p = spawn(c, { shell: true, stdio: "inherit" });
+            p.on("exit", (n) => resolve(n ?? 1));
+            p.on("error", () => resolve(1));
+          });
+          if (code !== 0) throw new Error(`"${c}" failed (exit ${code}). See ${req.docs}`);
+        }
+        console.log('\nDone. Check with "bitpull doctor".');
+        await appApi(cfg, "/api/setup/recheck", {}).catch(() => undefined);
+      } else console.log('\nAdd --run to run these commands now.');
+      return;
+    }
+    case "pull": {
+      if (!arg) throw new Error('Usage: bitpull pull <model>   (catalogue: "bitpull doctor")');
+      const entry = catalogModel(arg);
+      try {
+        await appApi(cfg, "/api/setup/pull", { model: arg });
+        console.log(`Downloading ${arg} in the BitPull app; it is offered to the network when done.`);
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 2000));
+          const st = await appApi(cfg, "/api/setup");
+          const task = (st.tasks as { id: string; state: string; progress?: number; detail?: string }[]).find((x) => x.id === `model-${arg}`);
+          if (!task) break;
+          console.error(`${task.progress ?? 0}% ${task.detail ?? ""}`);
+          if (task.state === "done") return console.log("Done.");
+          if (task.state === "failed") throw new Error(task.detail ?? "download failed");
+        }
+      } catch (err) {
+        if (!(err instanceof AppNotRunning)) throw err;
+        if (entry?.runtime === "lemonade") {
+          if (!(await lemonade.start())) throw new Error('Install the engine first: "bitpull install lemonade"');
+          await lemonade.pull(arg, (p) => console.error(`${p.progress ?? ""}${p.progress !== undefined ? "% " : ""}${p.detail ?? ""}`));
+          lemonade.stop();
+        } else {
+          await waitTask(pullModel(cfg.ollamaUrl, arg).id);
+        }
+        console.log("Done.");
+      }
+      return;
+    }
+    case "set": {
+      const { lending, cacheMax, waitMinutes } = parseRules([arg, ...rest].filter(Boolean) as string[]);
+      try {
+        const r = await appApi(cfg, "/api/settings", { ...(Object.keys(lending).length ? { lending } : {}), ...(cacheMax !== undefined ? { cacheMax } : {}), ...(waitMinutes !== undefined ? { answerWaitMinutes: waitMinutes } : {}) });
+        console.log(JSON.stringify({ ...r.lending, answerWaitMinutes: r.answerWaitMinutes }, null, 2));
+      } catch (err) {
+        if (!(err instanceof AppNotRunning)) throw err;
+        cfg.lending = { ...cfg.lending, ...(lending as Partial<Config["lending"]>) };
+        if (cacheMax !== undefined) cfg.cacheMax = cacheMax;
+        if (waitMinutes !== undefined) cfg.answerWaitMinutes = waitMinutes;
+        await saveConfig(cfg);
+        console.log("Saved. The app applies it when it starts.");
+      }
+      return;
+    }
+    case "limits": {
+      const limits = structuredClone(cfg.lending.aiLimits);
+      for (const w of [arg, ...rest].filter(Boolean) as string[]) {
+        const m = /^(day|week|month)\.(requests|tokens)=(none|\d+)$/.exec(w);
+        if (!m) throw new Error("Usage: bitpull limits day.requests=50 week.tokens=none …");
+        limits[m[1] as "day"][m[2] as "requests"] = m[3] === "none" ? null : Number(m[3]);
+      }
+      try {
+        await appApi(cfg, "/api/settings", { lending: { aiLimits: limits } });
+      } catch (err) {
+        if (!(err instanceof AppNotRunning)) throw err;
+        cfg.lending.aiLimits = limits;
+        await saveConfig(cfg);
+      }
+      console.log(JSON.stringify(limits, null, 2));
+      return;
+    }
+    case "connect": {
+      if (!arg || arg === "--list") {
+        for (const t of await toolStatus()) console.log(`${t.connected ? "✓" : t.installed ? "○" : "–"} ${t.id.padEnd(15)} ${t.name}${t.installed ? (t.connected ? " (connected)" : " (installed)") : " (not found)"}`);
+        console.log(`  ${"aider".padEnd(15)} aider, with BitPull's models (bitpull connect aider)`);
+        return;
+      }
+      if (arg === "aider") {
+        // aider talks to the models, not to BitPull's tools: it uses the app's OpenAI-compatible address.
+        requireLogin(cfg);
+        const chosen = pickModel(await termModels(ctx), rest.find((x) => !x.startsWith("-")));
+        if (!chosen) throw new Error("No model you can use right now. Install one in the app, start a group, or add credits.");
+        try {
+          const r = await connectAider(cfg.controlPort, localApiKey(cfg), chosen.model);
+          console.log(`aider now uses ${chosen.name} through BitPull (${r.file}). Keep the BitPull app open, then run: aider`);
+        } catch (err) {
+          if (err instanceof IntegrationError) throw new Error(err.message);
+          throw err;
+        }
+        return;
+      }
+      const r = await connectTool(arg);
+      console.log(`Connected ${arg}.${r.restart ? " Restart it to load BitPull." : ""}`);
+      return;
+    }
+    case "env": {
+      // For any program that speaks the OpenAI API: eval "$(bitpull env)" (PowerShell: bitpull env | iex).
+      console.log(openaiEnv(cfg.controlPort, localApiKey(cfg)));
+      if (process.stdout.isTTY) console.error(`\nUse them with: ${platform() === "win32" ? "bitpull env | Invoke-Expression" : 'eval "$(bitpull env)"'}  (the BitPull app must be open)`);
+      return;
+    }
+    case "chat": {
+      requireLogin(cfg);
+      // bitpull chat [model…] [-p "question"] [--mine]: the words before the options name the model.
+      const words = [arg, ...rest].filter((x): x is string => x !== undefined);
+      const p = words.indexOf("-p");
+      const promptText = p >= 0 ? words.slice(p + 1).filter((x) => x !== "--mine").join(" ") : undefined;
+      const modelWords = (p >= 0 ? words.slice(0, p) : words).filter((x) => !x.startsWith("--")).join(" ");
+      await runChat(ctx, { model: modelWords || undefined, mine: words.includes("--mine"), prompt: promptText });
+      process.exit(0);
+    }
+    case "code": {
+      requireLogin(cfg);
+      const words = [arg, ...rest].filter((x): x is string => x !== undefined);
+      const opt = (n: string) => ((i) => (i >= 0 ? words[i + 1] : undefined))(words.indexOf(n));
+      const used = new Set<number>();
+      for (const n of ["--model", "--mode"]) {
+        const i = words.indexOf(n);
+        if (i >= 0) used.add(i).add(i + 1);
+      }
+      const promptText = words.filter((_, i) => !used.has(i)).join(" ").trim();
+      await runCode(cfg, ctx, { model: opt("--model"), mode: opt("--mode"), prompt: promptText || undefined });
+      process.exit(0);
+    }
+    case "register":
+    case "login": {
+      if (cmd === "login" && (!arg || arg === "--device")) return deviceLogin(cfg, rest[0] === "--via" ? rest[1] : undefined);
+      if (!arg) throw new Error(`Usage: bitpull ${cmd} <email>`);
+      const pw = await askPassword();
+      const { token } = cmd === "register" ? await ctx.client.register(arg, pw) : await ctx.client.login(arg, pw);
+      cfg.token = token;
+      await saveConfig(cfg);
+      console.log(cmd === "register" ? "Account created, logged in. You received 10 welcome credits." : "Logged in.");
+      return;
+    }
+    case "logout": {
+      const { wasLoggedIn } = await logoutComputer(cfg);
+      // The background agent stops; the app shows its login page and does not restart it.
+      await restartRunningAgent();
+      console.log(wasLoggedIn ? "Logged out. Lending on this computer stops until you log in again (bitpull login --device)." : "This computer was not logged in.");
+      return;
+    }
+    case "balance": {
+      requireLogin(cfg);
+      const me = await ctx.client.me();
+      console.log(`${me.email} · plan ${me.plan} · balance ${me.balance} credits`);
+      for (const e of (await ctx.client.ledger()).entries.slice(0, 10)) {
+        console.log(`  ${new Date(e.created_at).toLocaleString()}  ${e.delta > 0 ? "+" : ""}${e.delta}  ${e.reason}`);
+      }
+      return;
+    }
+    case "allow": {
+      if (!arg) throw new Error("Usage: bitpull allow <folder>");
+      const real = await realpath(arg);
+      if (!(await stat(real)).isDirectory()) throw new Error(`${arg} is not a folder`);
+      if (!cfg.folders.includes(real)) cfg.folders.push(real);
+      await saveConfig(cfg);
+      console.log(`Authorised: ${real}`);
+      return;
+    }
+    case "folders": {
+      console.log("Authorised folders:");
+      for (const f of cfg.folders) console.log(`  ${f}`);
+      console.log("Published repos:");
+      for (const r of cfg.repos) console.log(`  ${r.name}  ${r.id}  ${r.path}`);
+      return;
+    }
+    case "draft": {
+      if (!arg) throw new Error("Usage: bitpull draft <folder>");
+      const draft = await prepareDraft(ctx, arg);
+      const out = join(await realpath(arg), MANIFEST_FILE);
+      try {
+        await writeFile(out, JSON.stringify(draft, null, 2) + "\n", { flag: "wx" });
+        console.log(`Draft written to ${out}\n\n${DRAFT_INSTRUCTIONS.replace(/call publish_repo.*/, 'run "bitpull publish <folder>".')}`);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${out} already exists; edit it or delete it first.`);
+        throw err;
+      }
+      return;
+    }
+    case "publish": {
+      if (!arg) throw new Error("Usage: bitpull publish <folder>");
+      requireLogin(cfg);
+      const manifest = JSON.parse(await readFile(join(await realpath(arg), MANIFEST_FILE), "utf8"));
+      const r = await publishRepo(ctx, arg, manifest);
+      if (r.ok) {
+        console.log(`Published ${r.repo.name} (${r.repo.id}) with ${r.files} files. Keep "bitpull start" running to share it.`);
+        return;
+      }
+      for (const e of r.errors) console.error(`✗ ${e}`);
+      for (const s of r.secrets ?? []) console.error(`  ${s.file}:${s.line}  ${s.rule}  ${s.preview}`);
+      process.exitCode = 1;
+      return;
+    }
+    case "unpublish": {
+      if (!arg) throw new Error("Usage: bitpull unpublish <repo-id>");
+      requireLogin(cfg);
+      await ctx.client.deleteRepo(arg);
+      cfg.repos = cfg.repos.filter((r) => r.id !== arg);
+      await saveConfig(cfg);
+      console.log("Withdrawn.");
+      return;
+    }
+    case "start":
+    case "serve": {
+      requireLogin(cfg);
+      const node = await startNode(ctx, bitpullHome());
+      const control = await startControlServer(ctx, node, undefined, { onLogout: () => setTimeout(() => void stop(), 300) });
+      // Lets the desktop app tell whether the running agent matches its own version (after an update).
+      await writeFile(join(bitpullHome(), "agent.json"), JSON.stringify({ pid: process.pid, version: agentVersion() }));
+      console.log(`BitPull is running. Dashboard: ${dashboardUrl(cfg)}`);
+      console.log("Connecting to the network in the background (see the dashboard or \"bitpull status\").");
+      const stop = async () => {
+        control.close();
+        await node.stop();
+        process.exit(0);
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
+      return;
+    }
+    case "ui": {
+      openBrowser(dashboardUrl(cfg));
+      console.log(`Opening ${dashboardUrl(cfg)}`);
+      return;
+    }
+    case "lend": {
+      if (arg !== "on" && arg !== "off") throw new Error("Usage: bitpull lend on|off");
+      cfg.lending.enabled = arg === "on";
+      cfg.lending.paused = false;
+      await saveConfig(cfg);
+      console.log(`Lending ${arg}. Restart "bitpull start" if it is running, or change it from the dashboard.`);
+      return;
+    }
+    case "run": {
+      requireLogin(cfg);
+      const sep = rest.indexOf("--");
+      const command = sep >= 0 ? rest.slice(sep + 1) : rest;
+      if (!arg || !command.length) throw new Error("Usage: bitpull run <image> [--mine] [--file <job-path>=<local-file>]… [--out <folder>] -- <command…>");
+      const opts = sep >= 0 ? rest.slice(0, sep) : [];
+      const placement = flag(opts, "--mine") ? "mine" : "auto";
+      // Large files: --file data/video.mp4=/Users/me/video.mp4 (any size the computers online can hold).
+      const files: Record<string, string> = {};
+      opts.forEach((o, i) => {
+        if (o !== "--file") return;
+        const [path, ...local] = String(opts[i + 1] ?? "").split("=");
+        if (!path || !local.length) throw new Error("--file needs <job-path>=<local-file>");
+        files[path] = resolvePath(local.join("="));
+      });
+      const outAt = opts.indexOf("--out");
+      const outputFolder = outAt >= 0 && opts[outAt + 1] ? resolvePath(opts[outAt + 1]!) : undefined;
+      if (Object.keys(files).length) {
+        const limits = await ctx.client.fileLimits(placement);
+        console.error(`One job can carry up to ${gbText(limits.maxBytes)} right now. Tip: split big work into several jobs, the result is the same and they run in parallel.`);
+      }
+      console.error("Submitted, waiting for a computer…");
+      const job = await runJob(ctx, { image: arg, command, placement, ...(Object.keys(files).length ? { files } : {}), ...(outputFolder ? { outputFolder } : {}) }, Object.keys(files).length ? 6 * 3600_000 : 30 * 60_000);
+      const result = job.result as { exitCode?: number; stdout?: string; stderr?: string } | null;
+      if (result?.stdout) process.stdout.write(result.stdout);
+      if (result?.stderr) process.stderr.write(result.stderr);
+      console.error(`\nJob ${job.status} · ${job.cost ?? 0} credits${job.error ? ` · ${job.error}` : ""}`);
+      process.exitCode = job.status === "done" ? (result?.exitCode ?? 0) : 1;
+      return;
+    }
+    case "network": {
+      requireLogin(cfg);
+      const change = arg === "add" || arg === "remove";
+      if (arg && !change) throw new Error("Usage: bitpull network [add|remove <computer>]   (<computer>: this, a name or an id)");
+      if (change && !rest[0]) throw new Error(`Usage: bitpull network ${arg} <computer>   (<computer>: this, a name or an id)`);
+      const list = change ? await setInNetwork(ctx, rest[0]!, arg === "add") : await myNetwork(ctx);
+      for (const n of list) {
+        console.log(`${n.inNetwork ? "✓" : "·"} ${n.name ?? "computer"} ${n.id.slice(0, 8)}${n.thisComputer ? " (this computer)" : ""} · ${n.online ? "online" : "offline"}${n.canRun ? "" : " · nothing to offer"}`);
+      }
+      console.log('\n✓ = in your network: it runs your jobs first, for free. Add one with "bitpull network add <computer>".');
+      return;
+    }
+    case "ask": {
+      requireLogin(cfg);
+      if (!arg) throw new Error('Usage: bitpull ask "<prompt>"');
+      const r = await askOpenModel(ctx, { messages: [{ role: "user", content: arg }], placement: flag(rest, "--mine") ? "mine" : "auto" });
+      console.log(r.content);
+      console.error(`\n— ${r.model} · ${r.cost} credits`);
+      return;
+    }
+    case "models": {
+      requireLogin(cfg);
+      // Every model this person can talk to now, numbered as "bitpull chat" and /model take them.
+      const list = await termModels(ctx);
+      if (!list.length) console.log("No model you can use right now. Install one in the app (Control panel › Models), start a group, or add credits to use the network's.");
+      list.forEach((m, i) => console.log(modelLine(m, i)));
+      if (list.length) console.log('\nTalk to one: bitpull chat <name or number>   ·   work on this folder: bitpull code --model <name>');
+      return;
+    }
+    case "schedule": {
+      if (arg === "help" || arg === "--help") return console.log(SCHEDULE_HELP);
+      await scheduleCommand(cfg, [arg, ...rest].filter((x) => x !== undefined) as string[]);
+      return;
+    }
+    case "mcp": {
+      // Starts even before login: the AI can then log in with the bitpull_login tool.
+      await runMcpStdio(ctx);
+      return;
+    }
+    case undefined:
+    case "help":
+      console.log(HELP);
+      return;
+    default: {
+      // A typing mistake: the nearest commands, not the whole list.
+      const near = COMMANDS.filter((c) => c.startsWith(cmd.slice(0, 2)) || editDistance(c, cmd) <= 2);
+      console.error(`Unknown command: ${cmd}.${near.length ? ` Did you mean: ${near.map((c) => `bitpull ${c}`).join(", ")}?` : ""}\nAll commands: bitpull help`);
+      process.exitCode = 1;
+    }
+  }
+}
+
+const COMMANDS = ["allow", "ask", "balance", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version"];
+
+function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0]![j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i]![j] = Math.min(d[i - 1]![j]! + 1, d[i]![j - 1]! + 1, d[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length]![b.length]!;
+}
+
+// On Windows the terminal component asks a helper, started with fork(), which programs run in a shell,
+// so that closing a terminal ends them too. In the packaged app fork() starts this program again: the
+// helper is run here instead of the command line.
+const ptyHelper = process.argv.findIndex((a, i) => i > 0 && /[\\/]conpty_console_list_agent(\.js)?$/.test(a));
+if (ptyHelper > 0) {
+  const script = process.argv[ptyHelper]!;
+  process.argv = [process.argv[0]!, script, ...process.argv.slice(ptyHelper + 1)];
+  createRequire(script)(script);
+} else {
+  main(process.argv.slice(2)).catch((err) => {
+    console.error(err instanceof ApiError || err instanceof Error ? `Error: ${err.message}` : err);
+    process.exit(1);
+  });
+}

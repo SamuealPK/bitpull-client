@@ -1,0 +1,488 @@
+import { spawn } from "node:child_process";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { authorisedFolder, saveConfig, type Config } from "./config.js";
+import { ProjectManager, type ProjectEvent } from "./projects.js";
+import { openInBrowser } from "./setup.js";
+import { expandSkill, listSkills, SkillTrustError, trustSkill } from "./quick.js";
+import { dim, loadHistory, modelLine, pickModel, saveHistory, spinner, termModels, type TermModel } from "./termchat.js";
+import { box, bullet, c, changeSummary, renderDiff, renderMarkdown, renderPlainDiff, result, TIPS, took, userBlock } from "./termrender.js";
+import type { AgentContext } from "./tools.js";
+import { Tui, type TuiCommand } from "./tui.js";
+
+/**
+ * The agent of Projects in the terminal, on the folder the person is in: "bitpull code".
+ * The same agent, modes, approvals, limits and undo as in the app; approvals are chosen here by the
+ * person, so it runs only in a real terminal, never from a script or another program.
+ */
+
+const PROMPTS: Record<string, string> = {
+  review: "Review the changes in this project that are not committed yet (git diff), or the files I name. List real problems first: bugs, security, missing error handling, then smaller things. Do not change files.",
+  "security-review": "Do a security review of the changes not committed yet (git diff): injection, secrets in code, unsafe input handling, permissions, dependencies. Explain each problem and how to fix it. Do not change files.",
+  simplify: "Look at the recently changed code for duplication, needless complexity and dead code, and simplify it without changing what it does. Then run the tests.",
+  verify: "Check that the work done so far really works: build it, run the tests and, where possible, run the program. Report what passed and what failed.",
+  debug: "Help me find the cause of a problem. Reproduce it first, read the relevant code and logs, form a hypothesis, check it, then fix it.",
+  init: "Create (or improve, if it exists) an instruction file for this project named BITPULL.md in the project's root: what the project is, how to install, build, test and run it, the layout of the folders, and the rules for the code style that you can see. Keep it short and exact.",
+};
+
+const BUILTIN: TuiCommand[] = [
+  { name: "mode", args: "[ask|edits|auto]", desc: "what the agent may do without asking (also Shift+Tab)", immediate: true },
+  { name: "model", desc: "the model of this conversation (another one: /clear then choose)", immediate: true },
+  { name: "review", args: "[focus]", desc: "review the changes for bugs and problems" },
+  { name: "security-review", desc: "look for security problems in the changes" },
+  { name: "simplify", args: "[target]", desc: "simplify the recently changed code" },
+  { name: "verify", desc: "check that the work really works: build, tests, run" },
+  { name: "debug", args: "[problem]", desc: "find the cause of a problem step by step" },
+  { name: "init", desc: "write an instruction file for this project (BITPULL.md)" },
+  { name: "plan", args: "[description]", desc: "plan first, without changing files" },
+  { name: "compact", args: "[focus]", desc: "summarise the conversation to make room" },
+  { name: "btw", args: "<question>", desc: "a side question, kept out of the conversation", immediate: true },
+  { name: "recap", desc: "what was done and what is left", immediate: true },
+  { name: "context", desc: "how full the conversation is", immediate: true },
+  { name: "undo", desc: "put the project back as it was before the agent's changes" },
+  { name: "diff", desc: "the changes not committed (git diff)", immediate: true },
+  { name: "clear", desc: "a new conversation (the model can be chosen again)" },
+  { name: "skills", desc: "your custom commands", immediate: true },
+  { name: "status", desc: "model, mode, limits and use", immediate: true },
+  { name: "help", desc: "commands and keys", immediate: true },
+  { name: "exit", desc: "leave (also Ctrl+C twice)", immediate: true },
+];
+
+const NOTES: Record<string, string> = {
+  command_ended: "exit code {code}",
+  command_timeout: "the command took too long and was stopped",
+  undone: "the project is back as it was",
+  refused: "refused",
+  limit_steps: "limit of steps reached",
+  limit_minutes: "limit of minutes reached",
+  limit_credits: "limit of credits reached",
+  compacted: "conversation summarised",
+  format_retry: "the model answered in words: asked again for an action",
+  access_reminder: "reminded the model that it works on this computer",
+};
+
+const VERBS: Record<string, string> = { list_dir: "List", read_file: "Read", search: "Search", write_file: "Write", edit_file: "Update", run: "Run", serve: "Serve", look: "Look", click: "Click", type: "Type", scroll: "Scroll", screenshot: "Screenshot" };
+const MODES = ["ask", "edits", "auto"] as const;
+type Mode = (typeof MODES)[number];
+const MODE_LINE: Record<Mode, string> = { ask: "⏵ ask before every change", edits: "⏵⏵ accept edits on", auto: "⏵⏵ auto mode on" };
+const BUSY = new Set(["running", "waiting", "paused", "limit"]);
+
+const SHORTCUTS = [
+  `${c.accent("/")} for commands            ${c.accent("!")} for a command run here     ${c.accent("\\")} then Enter for a new line`,
+  `${c.accent("shift+tab")} changes the mode   ${c.accent("esc")} stops the agent         ${c.accent("esc esc")} clears the text`,
+  `${c.accent("↑ ↓")} earlier messages        ${c.accent("ctrl+c ctrl+c")} exits            ${c.accent("ctrl+l")} clears the screen`,
+].join("\n");
+
+interface CodeOptions {
+  model?: string;
+  mode?: string;
+  prompt?: string;
+}
+
+type View = {
+  status: string;
+  events: ProjectEvent[];
+  total: number;
+  pending: { id: string; type: string; path?: string; diff?: string; before?: string; after?: string; command?: string; cwd?: string; risk?: string } | null;
+  used: { steps: number; minutes: number; credits: number };
+  limits: { steps: number; minutes: number; credits: number };
+  changes: { path: string; diff: string }[];
+};
+
+export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): Promise<void> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('"bitpull code" asks you to approve changes: run it yourself in a terminal (not from a script or another program).');
+  let mode: Mode = (o.mode ?? "ask") as Mode;
+  if (!MODES.includes(mode)) throw new Error("--mode is ask, edits or auto");
+
+  const stop = spinner("Looking for models…");
+  let list: TermModel[];
+  let me: { email: string; balance: number } | null = null;
+  try {
+    [list, me] = await Promise.all([termModels(ctx), ctx.client.me().catch(() => null)]);
+  } finally {
+    stop();
+  }
+  let model = pickModel(list, o.model);
+  if (!model) throw new Error(list.length ? `No model matches "${o.model}". Run "bitpull models".` : "No model you can use right now. Install one in the app (Control panel › Models), start a group, or add credits to use the network's.");
+
+  const here = await realpath(process.cwd());
+  let folder = await authorisedFolder(cfg, here);
+  let finish: () => void = () => {};
+  const ended = new Promise<void>((r) => (finish = r));
+  // "!" runs in this terminal anyway: here it does not depend on the dashboard's terminal switch.
+  const local: AgentContext = { ...ctx, config: { ...cfg, terminal: { enabled: true } } };
+  // The preview of a site opens in the system browser, where the AI still sees, clicks and types.
+  const pm = new ProjectManager(local, { openPreview: (url) => openInBrowser(url) });
+  let session: { id: string } | null = null;
+  let remoteConfirmed = false;
+  let cursor = 0;
+  let following = false;
+  let started = 0;
+  const shownDiffs = new Map<string, string>();
+  let skillCommands: TuiCommand[] = [];
+
+  const tui: Tui = new Tui({
+    history: await loadHistory("code"),
+    onHistory: (h) => saveHistory("code", h),
+    bang: true,
+    commands: () => [...BUILTIN, ...skillCommands],
+    status: () => `${(mode === "auto" ? c.orange : mode === "edits" ? c.accent : c.gray)(MODE_LINE[mode])} ${c.gray("(shift+tab to cycle)")}${tui?.isBusy ? c.gray(" · esc to interrupt") : c.gray(" · ? for shortcuts")}`,
+    tips: TIPS,
+    shortcuts: SHORTCUTS,
+    onExit: () => finish(),
+    onInterrupt: () => {
+      if (session) pm.stopRun({ id: session.id });
+      tui.print(c.gray("  (stopping)"));
+    },
+    onCycle: () => void setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!),
+    onSubmit: (text) => handle(text),
+  });
+
+  async function setMode(next: Mode) {
+    if (session) pm.setMode({ id: session.id, mode: next, remoteConfirmed });
+    mode = next;
+  }
+
+  /** The conversation with the agent, opened with the person's yes when the model is not on their computers. */
+  async function open(): Promise<boolean> {
+    remoteConfirmed = false;
+    if (!model!.own) {
+      tui.print(c.yellow(`${model!.name} runs ${model!.paid ? "at the platform's provider" : "on other people's computers"}: the files and output the agent reads leave this computer (files with keys never do).`));
+      remoteConfirmed = await tui.confirm("Continue with this model?", "Yes, continue", "No");
+      if (!remoteConfirmed) return false;
+    }
+    session = (await pm.open({ folder, model: model!.model, modelName: model!.name, paid: model!.paid, placement: model!.own ? "mine" : "auto", mode, remoteConfirmed })) as { id: string };
+    cursor = 0;
+    shownDiffs.clear();
+    return true;
+  }
+
+  let output = "";
+  let running: string | null = null;
+  /** What a step did, in a few words under it ("Read 42 lines", "Listed 12 paths"). */
+  const summary = async (action: string, path: string): Promise<string> => {
+    try {
+      const abs = join(folder!, path);
+      if (action === "read_file") {
+        const st = await stat(abs);
+        if (st.size > 2_000_000) return `Read ${Math.round(st.size / 1000)} KB`;
+        const n = (await readFile(abs, "utf8")).split("\n").length;
+        return `Read ${c.bold(String(n))} lines`;
+      }
+      if (action === "list_dir") return `Listed ${c.bold(String((await readdir(abs)).length))} paths`;
+    } catch {
+      /* the step tells its own problem */
+    }
+    return "";
+  };
+  const print = async (e: ProjectEvent, v: View) => {
+    if (e.kind === "user") return;
+    if (e.kind === "assistant") return tui.print(`\n${bullet(renderMarkdown(e.text ?? ""), c.accent)}`);
+    if (e.kind === "output") {
+      output += e.text ?? "";
+      return;
+    }
+    if (e.kind === "action") {
+      const verb = VERBS[e.action ?? ""] ?? e.action ?? "";
+      const what = e.action === "run" || e.action === "serve" ? (e.text ?? "") : e.action === "search" ? `pattern: "${e.text ?? ""}"` : (e.path ?? e.text ?? "");
+      tui.print(`\n${bullet(`${c.bold(verb)}(${what})`, e.action === "run" ? c.orange : e.action === "write_file" || e.action === "edit_file" ? c.green : c.blue)}`);
+      if (e.action === "run") {
+        running = e.text ?? "";
+        output = "";
+        tui.busy(`Running ${running.slice(0, 40)}…`);
+        return;
+      }
+      // A change made without asking (accept edits, auto): its summary and its colours.
+      if ((e.action === "write_file" || e.action === "edit_file") && e.path) {
+        const ch = v.changes.find((x) => x.path === e.path);
+        if (ch && shownDiffs.get(e.path) !== ch.diff) {
+          shownDiffs.set(e.path, ch.diff);
+          tui.print(result(changeSummary(ch.diff, e.path, !ch.diff.split("\n").some((l) => l.startsWith("- ") || l.startsWith("  ")))));
+          tui.print(renderPlainDiff(ch.diff));
+        }
+        return;
+      }
+      const s = e.path ? await summary(e.action ?? "", e.path) : "";
+      if (s) tui.print(result(s));
+      return;
+    }
+    if (e.kind === "preview") return tui.print(`\n${bullet(`${c.bold("Preview")}(${e.text ?? ""})`, c.blue)}\n${result(`open in the browser: ${e.url ?? ""}`)}`);
+    if (e.kind === "image") return tui.print(result("picture of the page taken (see it in the browser's preview)"));
+    if (e.kind === "error") return tui.print(result(c.red(`${e.code ?? ""}${e.text ? ` ${e.text}` : ""}`)));
+    if ((e.code === "command_ended" || e.code === "command_timeout") && running !== null) {
+      // The output of a command, short: its first lines and how many more.
+      const lines = output.replace(/\s+$/, "").split("\n").filter((l, i, all) => l || i < all.length - 1);
+      const head = lines.slice(0, 6).join("\n") || "(no output)";
+      tui.print(result(`${head}${lines.length > 6 ? `\n… +${lines.length - 6} lines` : ""}${e.code === "command_timeout" ? "\nthe command took too long and was stopped" : e.text && e.text !== "0" ? `\nexit code ${e.text}` : ""}`, 8));
+      running = null;
+      output = "";
+      tui.busy("Working…");
+      return;
+    }
+    const note = NOTES[e.code ?? ""];
+    tui.print(result(note ? note.replace("{code}", e.text ?? "") : (e.code ?? "")));
+  };
+
+  /** Follows the agent until it stops: shows what it does, and asks each approval here. */
+  async function follow() {
+    if (!session || following) return;
+    following = true;
+    started = Date.now();
+    tui.busy("Working…");
+    try {
+      for (;;) {
+        const v = (await pm.state({ id: session.id, after: cursor, wait: 15_000 })) as View;
+        for (const e of v.events) await print(e, v);
+        cursor = v.total;
+        if (v.status === "waiting" && v.pending) {
+          const p = v.pending;
+          if (p.type === "write") {
+            const created = p.before === undefined || p.before === "";
+            tui.print(`\n${box([c.bold(created ? "Create file" : "Edit file"), c.gray(p.path ?? "")], c.yellow)}`);
+            tui.print(p.before !== undefined && p.after !== undefined ? renderDiff(p.before, p.after, renderPlainDiff(p.diff ?? "")) : renderPlainDiff(p.diff ?? ""));
+            const choice = await tui.pick(`Do you want to ${created ? "create" : "make this edit to"} ${(p.path ?? "").split("/").pop()}?`, [
+              { label: "Yes", value: "yes" },
+              { label: "Yes, allow all edits during this session", hint: "shift+tab", value: "edits" },
+              { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
+            ], { footer: "Enter to choose · 1-3 · Esc for no" });
+            if (choice === "edits") await setMode("edits");
+            pm.approve({ id: session.id, action: p.id, approved: choice === "yes" || choice === "edits" });
+            if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
+          } else if (p.type === "tool") {
+            tui.print(`\n${box([c.bold("Use tool"), "", `  ${(p as { tool?: string }).tool ?? ""}`, c.gray(`  ${((p as { args?: string }).args ?? "{}").slice(0, 300)}`)], c.yellow)}`);
+            const yes = await tui.confirm("Do you want to use this tool?", "Yes", "No, and tell the agent what to do differently");
+            pm.approve({ id: session.id, action: p.id, approved: yes });
+          } else {
+            tui.print(`\n${box([c.bold("Run command"), "", `  ${p.command}`, c.gray(`  in ${p.cwd} · on this computer`), ...(p.risk ? [c.yellow(`  ${p.risk}`)] : [])], c.yellow)}`);
+            const choice = await tui.pick("Do you want to proceed?", [
+              { label: "Yes", value: "yes" },
+              { label: "Yes, and run commands by themselves during this session", hint: "auto mode", value: "auto" },
+              { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
+            ], { footer: "Enter to choose · 1-3 · Esc for no" });
+            if (choice === "auto") await setMode("auto");
+            pm.approve({ id: session.id, action: p.id, approved: choice === "yes" || choice === "auto" });
+            if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
+          }
+          continue;
+        }
+        if (v.status === "limit") {
+          tui.print(c.yellow(`Limit reached: ${v.used.steps} steps, ${v.used.minutes} min, ${Math.round(v.used.credits * 100) / 100} credits used.`));
+          if (await tui.confirm("Continue anyway?", "Continue", "Stop")) pm.proceed({ id: session.id });
+          else pm.stopRun({ id: session.id });
+          continue;
+        }
+        if (!BUSY.has(v.status)) {
+          if (v.status === "error" || v.status === "stopped") tui.print(result(v.status));
+          tui.print(`${took(Date.now() - started)}\n`);
+          return;
+        }
+      }
+    } finally {
+      following = false;
+      tui.busy(null);
+    }
+  }
+
+  async function send(text: string) {
+    if (!session && !(await open())) return;
+    try {
+      await pm.send({ id: session!.id, text });
+      await follow();
+    } catch (err) {
+      tui.print(c.red((err as Error).message));
+    }
+  }
+
+  async function handle(line: string): Promise<void> {
+    tui.print(`\n${userBlock(line)}\n`);
+    try {
+      if (line.startsWith("!")) {
+        const command = line.slice(1).trim();
+        if (!command) return;
+        if (!session && !(await open())) return;
+        void pm.shell({ id: session!.id, command, reply: true }).catch((err: Error) => tui.print(c.red(err.message)));
+        await new Promise((r) => setTimeout(r, 50));
+        return follow();
+      }
+      if (!line.startsWith("/")) return send(line);
+      const [, name = "", rest = ""] = /^\/(\S+)\s*([\s\S]*)$/.exec(line) ?? [];
+      const arg = rest.trim();
+      switch (name.toLowerCase()) {
+        case "exit":
+        case "quit":
+          return finish();
+        case "help":
+        case "?":
+          return tui.print(
+            `${[...BUILTIN, ...skillCommands].map((x) => `  ${c.accent(`/${x.name}${x.args ? ` ${x.args}` : ""}`.padEnd(26))} ${c.gray(x.desc)}`).join("\n")}\n` +
+              c.gray("Keys: Enter sends · Shift+Enter, Alt+Enter, Ctrl+J or \\ then Enter a new line · ↑↓ earlier messages · Shift+Tab mode · Esc stops · Ctrl+C twice leaves\n! at the start runs a command here; the agent then answers about it"),
+          );
+        case "mode":
+        case "permissions": {
+          const next = MODES.includes(arg as Mode)
+            ? (arg as Mode)
+            : await tui.pick(
+                "What may the agent do without asking?",
+                [
+                  { label: "Ask before every change", hint: "ask", value: "ask" as Mode },
+                  { label: "Change files by itself, ask before commands", hint: "edits", value: "edits" as Mode },
+                  { label: "Change files and run commands by itself, within limits", hint: "auto", value: "auto" as Mode },
+                ],
+                { current: mode, subtitle: "Shift+Tab changes it at any time." },
+              );
+          if (next) await setMode(next);
+          return tui.print(result(`mode: ${mode}`));
+        }
+        case "model": {
+          if (session) return tui.print(result(`${model!.name} — to use another model: /clear, then /model.`));
+          const next = await tui.pick("Select model", list.map((m) => ({ label: m.name, hint: m.own ? "Your computers · free, nothing leaves them" : m.paid ? "Paid, through BitPull" : "Network · paid in credits", value: m })), { current: model!, subtitle: "Your own computers come first, then the network, then paid models. The choice is for this conversation." });
+          if (next) model = next;
+          return tui.print(result(`model: ${model!.name}`));
+        }
+        case "plan":
+          await setMode("ask");
+          if (arg) return send(`Make a plan, step by step, before changing anything: ${arg}`);
+          return tui.print(result("mode: ask. The agent asks before every change."));
+        case "review":
+        case "security-review":
+        case "simplify":
+        case "verify":
+        case "debug":
+        case "init":
+          return send(`${PROMPTS[name.toLowerCase()]}${arg ? ` ${name === "debug" ? "The problem" : "Focus on"}: ${arg}` : ""}`);
+        case "compact": {
+          if (!session) return tui.print(result("nothing to summarise yet"));
+          tui.busy("Summarising…");
+          try {
+            await pm.compact({ id: session.id, instructions: arg });
+            tui.print(result("conversation summarised"));
+          } finally {
+            tui.busy(null);
+          }
+          return;
+        }
+        case "btw":
+        case "recap": {
+          const q = name === "recap" ? "In a few lines: what have we done so far, and what is left to do?" : arg;
+          if (!q) return tui.print(result("write the question after /btw"));
+          if (!session) return tui.print(result("ask the agent something first"));
+          const wasBusy = tui.isBusy;
+          if (!wasBusy) tui.busy("Thinking…");
+          try {
+            const r = await pm.aside({ id: session.id, question: q });
+            tui.print(bullet(`${c.gray("(aside)")} ${renderMarkdown(r.answer)}`, c.magenta));
+          } finally {
+            if (!wasBusy) tui.busy(null);
+          }
+          return;
+        }
+        case "context": {
+          if (!session) return tui.print(result("the conversation is empty"));
+          const x = pm.context({ id: session.id });
+          const pct = Math.min(100, Math.round((x.used / x.limit) * 100));
+          const bar = `${c.accent("█".repeat(Math.round(pct / 5)))}${c.gray("░".repeat(20 - Math.round(pct / 5)))}`;
+          return tui.print(`${bar} ${pct}% ${c.gray(`(${x.used} of ${x.limit} characters, ${x.messages} messages)`)}`);
+        }
+        case "undo":
+        case "rewind":
+          if (!session) return tui.print(result("nothing to put back"));
+          if (await tui.confirm("Put the project back as it was before the agent's changes?", "Yes, put it back", "No")) {
+            await pm.undo({ id: session.id });
+            await follow();
+          }
+          return;
+        case "diff": {
+          const out = await new Promise<string>((resolve) => {
+            let text = "";
+            const p = spawn("git", ["--no-pager", "diff"], { cwd: folder! });
+            p.stdout.on("data", (d: Buffer) => (text += d.toString()));
+            p.on("close", () => resolve(text));
+            p.on("error", () => resolve(""));
+          });
+          return tui.print(
+            out.trim()
+              ? out
+                  .split("\n")
+                  .map((l) => (l.startsWith("+") && !l.startsWith("+++") ? c.green(l) : l.startsWith("-") && !l.startsWith("---") ? c.red(l) : l.startsWith("@@") ? c.cyan(l) : c.gray(l)))
+                  .join("\n")
+              : result("no changes"),
+          );
+        }
+        case "clear":
+        case "new":
+          if (session) await pm.close({ id: session.id }).catch(() => {});
+          session = null;
+          return tui.print(result("new conversation"));
+        case "status": {
+          const v = session ? ((await pm.state({ id: session.id, after: cursor })) as View) : null;
+          return tui.print(
+            `${modelLine(model!)}\nmode ${mode}${v ? ` · used ${v.used.steps} steps, ${v.used.minutes} min, ${Math.round(v.used.credits * 100) / 100} credits · limits ${v.limits.steps} steps, ${v.limits.minutes} min, ${v.limits.credits || "—"} credits` : ""}${me ? `\nAccount ${me.email}` : ""}\nFolder ${folder}`,
+          );
+        }
+        case "skills": {
+          await loadSkills();
+          if (!skillCommands.length) return tui.print(result("no custom commands: write one in .bitpull/skills/<name>/SKILL.md or ~/.bitpull/skills/<name>/SKILL.md"));
+          return tui.print(skillCommands.map((x) => `  ${c.accent(`/${x.name}`)} ${c.gray(x.desc)}`).join("\n"));
+        }
+        default: {
+          // A custom command (skill), with the person's yes the first time it runs commands.
+          let r: { prompt: string };
+          try {
+            r = await expandSkill(cfg, { folder: folder!, name, args: arg, sessionId: session?.id });
+          } catch (err) {
+            if (err instanceof SkillTrustError) {
+              tui.print(bullet(`/${err.skill} came with the project and runs these commands on this computer:`, c.yellow));
+              tui.print(result(err.commands.join("\n")));
+              if (!(await tui.confirm("Run them? (asked again if the file changes)", "Yes, run them", "No"))) return;
+              await trustSkill(cfg, { folder: folder!, name });
+              r = await expandSkill(cfg, { folder: folder!, name, args: arg, sessionId: session?.id });
+            } else if ((err as Error).message === "unknown_command") {
+              return tui.print(c.red(`Unknown command: /${name}. Type / to see them.`));
+            } else throw err;
+          }
+          return send(r.prompt);
+        }
+      }
+    } catch (err) {
+      tui.print(c.red((err as Error).message));
+    }
+  }
+
+  async function loadSkills() {
+    const skills = await listSkills(cfg, folder!).catch(() => []);
+    skillCommands = skills.map((s) => ({ name: s.name, args: s.argumentHint, desc: s.description || "custom command" }));
+  }
+
+  console.log(
+    box([
+      `${c.accent("✻")} ${c.bold("Welcome to BitPull code")}`,
+      "",
+      c.gray("/help for help, /model to choose the model, ! to run a command"),
+      "",
+      c.gray(`cwd: ${here}`),
+      c.gray(`model: ${model.name} · ${model.own ? "your computers, free" : model.paid ? "paid, through BitPull" : "network"}`),
+      ...(me ? [c.gray(`account: ${me.email} · ${Math.round(me.balance * 100) / 100} credits`)] : []),
+    ]),
+  );
+  console.log(c.gray(" Tips for getting started:\n  1. Ask for a change, a fix or an explanation in plain words\n  2. /init writes BITPULL.md, so the agent knows how to build and test this project\n  3. Shift+Tab: ask before every change → accept edits → auto\n"));
+  tui.start();
+
+  // The folder the person is in, authorised once with their yes, as in the app.
+  if (!folder) {
+    tui.print(c.yellow(`BitPull may work only in folders you authorise:\n  ${here}`));
+    if (!(await tui.confirm("Authorise this folder?", "Yes, authorise it", "No"))) {
+      tui.close();
+      return;
+    }
+    cfg.folders.push(here);
+    await saveConfig(cfg);
+    folder = here;
+  }
+  await loadSkills();
+  if (o.prompt) void handle(o.prompt);
+  await ended;
+  tui.close();
+  const last = session as { id: string } | null;
+  if (last) await pm.close({ id: last.id }).catch(() => {});
+  console.log(dim("Bye."));
+}

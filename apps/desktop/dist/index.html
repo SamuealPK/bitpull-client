@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='#4a6dff'/%3E%3Cstop offset='1' stop-color='#14a9cf'/%3E%3C/linearGradient%3E%3CradialGradient id='h' cx='.25' cy='.15' r='.9'%3E%3Cstop offset='0' stop-color='#fff' stop-opacity='.22'/%3E%3Cstop offset='.6' stop-color='#fff' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#t%29'/%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#h%29'/%3E%3Cg transform='translate%28-23 -15%29'%3E%3Crect x='266' y='150' width='128' height='128' rx='30' fill='#fff' opacity='.45'/%3E%3Crect x='266' y='300' width='128' height='128' rx='30' fill='#fff' opacity='.75'/%3E%3Cpath d='M330 512V840M330 512H560A164 164 0 0 1 560 840H330' fill='none' stroke='#fff' stroke-width='128' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E">
+<title>BitPull</title>
+<style>
+  :root { --bg:#fafaf7; --surface:#fff; --text:#1d1d1b; --muted:#6b6b66; --line:#e4e2dc; --accent:#2f5bd3; --accent-ink:#fff; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --surface:#1e1e1c; --text:#ecebe6; --muted:#a2a19b; --line:#33322f; --accent:#7c9cf2; --accent-ink:#10131c; --bad:#f2867c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; padding:16px; }
+  .card { width:100%; max-width:380px; background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:28px; }
+  h1 { margin:0 0 4px; font-size:22px; } p { color:var(--muted); margin:0 0 18px; }
+  form { display:grid; gap:12px; }
+  input[type=email], input[type=password] { padding:10px 12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+  label.check { display:flex; gap:8px; align-items:center; color:var(--muted); }
+  button { background:var(--accent); color:var(--accent-ink); border:0; border-radius:8px; padding:10px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  .msg { min-height:1.4em; font-size:14px; } .msg.error { color:var(--bad); }
+  [hidden] { display:none !important; }
+  .live { margin-top:18px; padding-top:14px; border-top:1px solid var(--line); font-size:13px; color:var(--muted); display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
+  .live strong { grid-column:1/-1; color:var(--text); }
+  .top { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); font:inherit; }
+  .social { display:grid; gap:8px; margin:14px 0 4px; }
+  .social button { display:flex; gap:8px; align-items:center; justify-content:center; background:transparent; color:var(--text); border:1px solid var(--line); }
+  .or { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:13px; margin:10px 0; }
+  .or::before, .or::after { content:""; flex:1; border-top:1px solid var(--line); }
+  .note { color:var(--muted); font-size:12.5px; margin:2px 0 0; }
+  #tip { position:fixed; z-index:50; max-width:300px; padding:8px 10px; border-radius:8px; background:var(--text); color:var(--bg); font-size:13px; line-height:1.45; pointer-events:none; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="top"><h1>BitPull</h1><select id="lang" aria-label="Language" data-tip="tip.lang"></select></div>
+  <p id="lead"></p>
+  <div id="social" hidden>
+    <div class="social">
+      <button type="button" data-via="github" data-tip="tip.github"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span data-i18n="github"></span></button>
+      <button type="button" data-via="google" data-tip="tip.google"><svg viewBox="0 0 48 48" width="16" height="16" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg><span data-i18n="google"></span></button>
+    </div>
+    <p class="note" data-i18n="social.note"></p>
+    <div class="or"><span data-i18n="or"></span></div>
+  </div>
+  <form id="form" hidden>
+    <input name="email" type="email" data-i18n-placeholder="email" required autocomplete="email">
+    <input name="password" type="password" data-i18n-placeholder="password" minlength="10" required>
+    <label class="check"><input type="checkbox" name="register"> <span data-i18n="new"></span></label>
+    <button type="submit" data-i18n="continue" data-tip="tip.continue"></button>
+  </form>
+  <div class="msg" id="msg"></div>
+  <div class="live" id="live" hidden></div>
+</div>
+<script>
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+const LANGS = { en: "English", zh: "中文", hi: "हिन्दी", es: "Español", ar: "العربية", fr: "Français", bn: "বাংলা", pt: "Português", ru: "Русский", id: "Bahasa Indonesia", de: "Deutsch", it: "Italiano" };
+let lang = "en", dict = {}, fallback = {}, leadKey = "starting";
+const t = (k, v = {}) => String(dict[k] ?? fallback[k] ?? k).replace(/\{(\w+)\}/g, (_, x) => v[x] ?? "");
+const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+// First language when the person has not chosen one: the device's language; if it is not one of ours, the
+// language of the place, guessed from the device's time zone (no permission, nothing sent anywhere);
+// then the device's other languages; otherwise English.
+const TZ_LANG = {
+  fr: "Europe/Paris Europe/Monaco Europe/Luxembourg Europe/Brussels Africa/Dakar Africa/Abidjan Africa/Kinshasa Africa/Douala Africa/Bamako Africa/Niamey Africa/Ouagadougou Africa/Conakry Africa/Lome Africa/Porto-Novo Africa/Libreville Africa/Brazzaville Africa/Bangui Africa/Ndjamena Indian/Antananarivo Indian/Reunion America/Guadeloupe America/Martinique America/Cayenne America/Port-au-Prince Pacific/Noumea Pacific/Tahiti",
+  it: "Europe/Rome Europe/San_Marino Europe/Vatican",
+  de: "Europe/Berlin Europe/Vienna Europe/Zurich Europe/Busingen Europe/Vaduz",
+  es: "Europe/Madrid Atlantic/Canary Africa/Ceuta Africa/Malabo America/Argentina/ America/Buenos_Aires America/Mexico_City America/Monterrey America/Cancun America/Merida America/Chihuahua America/Tijuana America/Hermosillo America/Mazatlan America/Bogota America/Lima America/Santiago America/Caracas America/Guayaquil America/La_Paz America/Asuncion America/Montevideo America/Panama America/Costa_Rica America/Managua America/Tegucigalpa America/El_Salvador America/Guatemala America/Havana America/Santo_Domingo America/Puerto_Rico",
+  pt: "Europe/Lisbon Atlantic/Azores Atlantic/Madeira Atlantic/Cape_Verde America/Sao_Paulo America/Bahia America/Fortaleza America/Recife America/Manaus America/Belem America/Cuiaba America/Campo_Grande America/Porto_Velho America/Boa_Vista America/Rio_Branco America/Maceio America/Araguaina America/Santarem America/Noronha Africa/Luanda Africa/Maputo Africa/Bissau Africa/Sao_Tome Asia/Dili",
+  ru: "Europe/Moscow Europe/Kaliningrad Europe/Samara Europe/Volgograd Europe/Saratov Europe/Ulyanovsk Europe/Astrakhan Europe/Kirov Europe/Minsk Asia/Yekaterinburg Asia/Omsk Asia/Novosibirsk Asia/Barnaul Asia/Tomsk Asia/Novokuznetsk Asia/Krasnoyarsk Asia/Irkutsk Asia/Chita Asia/Yakutsk Asia/Khandyga Asia/Vladivostok Asia/Ust-Nera Asia/Magadan Asia/Sakhalin Asia/Srednekolymsk Asia/Kamchatka Asia/Anadyr Asia/Bishkek",
+  zh: "Asia/Shanghai Asia/Urumqi Asia/Chongqing Asia/Harbin Asia/Hong_Kong Asia/Macau Asia/Taipei",
+  hi: "Asia/Kolkata Asia/Calcutta",
+  bn: "Asia/Dhaka",
+  id: "Asia/Jakarta Asia/Pontianak Asia/Makassar Asia/Jayapura",
+  ar: "Asia/Riyadh Asia/Dubai Asia/Qatar Asia/Bahrain Asia/Kuwait Asia/Muscat Asia/Aden Asia/Baghdad Asia/Amman Asia/Beirut Asia/Damascus Asia/Gaza Asia/Hebron Africa/Cairo Africa/Tripoli Africa/Tunis Africa/Algiers Africa/Casablanca Africa/El_Aaiun Africa/Khartoum Africa/Nouakchott Africa/Djibouti Africa/Mogadishu Indian/Comoro",
+};
+const firstLang = (has) => {
+  const device = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""]).map((l) => String(l).slice(0, 2).toLowerCase());
+  if (has(device[0])) return device[0];
+  let tz = "";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch {}
+  for (const [l, zones] of Object.entries(TZ_LANG)) if (has(l) && zones.split(" ").some((z) => (z.endsWith("/") ? tz.startsWith(z) : tz === z))) return l;
+  return device.find(has) || "en";
+};
+
+async function loadLang(l, save = false) {
+  lang = LANGS[l] ? l : "en";
+  if (save) store.set("bitpull_lang", lang);
+  if (!Object.keys(fallback).length) fallback = await (await fetch("i18n/en.json")).json();
+  dict = lang === "en" ? fallback : await fetch(`i18n/${lang}.json`).then((r) => (r.ok ? r.json() : fallback)).catch(() => fallback);
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  document.querySelectorAll("[data-i18n]").forEach((e) => (e.textContent = t(e.dataset.i18n)));
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((e) => (e.placeholder = t(e.dataset.i18nPlaceholder)));
+  $("lead").textContent = t(leadKey);
+  $("lang").value = lang;
+  showNetwork();
+}
+$("lang").innerHTML = Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+$("lang").addEventListener("change", (e) => loadLang(e.target.value, true));
+
+function setLead(key) { leadKey = key; $("lead").textContent = t(key); }
+
+function explain(err) {
+  const m = String(err);
+  if (/wrong_email_or_password/.test(m)) return t("err.wrong");
+  if (/email_taken/.test(m)) return t("err.taken");
+  if (/invalid_credentials|Invalid email/.test(m)) return t("err.invalid");
+  if (/account_suspended/.test(m)) return t("err.suspended");
+  if (/use_social_login/.test(m)) return t("err.use_social");
+  if (/denied on the website/.test(m)) return t("err.denied");
+  if (/code expired/.test(m)) return t("err.expired");
+  if (/too_many_attempts/.test(m)) return t("err.too_many");
+  if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|unreachable/i.test(m)) return t("err.network");
+  return t("err.generic", { msg: m });
+}
+
+async function open() {
+  setLead("starting_agent");
+  $("form").hidden = true;
+  $("social").hidden = true;
+  try {
+    const url = await invoke("start_agent");
+    // The dashboard opens in the same language.
+    // The dashboard opens in the same language, and comes back here after "Log out".
+    location.replace(`${url}&lang=${lang}&back=${encodeURIComponent(location.origin)}`);
+  } catch (err) {
+    $("msg").className = "msg error";
+    $("msg").textContent = explain(err);
+  }
+}
+
+async function init() {
+  await loadLang(store.get("bitpull_lang") || firstLang((l) => !!LANGS[l]));
+  const s = await invoke("status");
+  if (s.loggedIn) return open();
+  setLead(new URLSearchParams(location.search).has("loggedout") ? "loggedout" : "lead");
+  $("form").hidden = false;
+  $("social").hidden = false;
+}
+
+// GitHub or Google: the browser opens on the website; the person signs in there and approves.
+document.querySelectorAll("[data-via]").forEach((b) => b.addEventListener("click", async () => {
+  const buttons = document.querySelectorAll("#social button, #form button");
+  buttons.forEach((x) => (x.disabled = true));
+  $("msg").className = "msg"; $("msg").textContent = t("browser_wait");
+  try {
+    await invoke("login_browser", { via: b.dataset.via });
+    $("msg").textContent = "";
+    await open();
+  } catch (err) {
+    $("msg").className = "msg error";
+    $("msg").textContent = explain(err);
+  } finally {
+    buttons.forEach((x) => (x.disabled = false));
+  }
+}));
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const btn = e.target.querySelector("button");
+  btn.disabled = true;
+  $("msg").className = "msg"; $("msg").textContent = t("wait");
+  try {
+    await invoke("login", { email: f.email.value, password: f.password.value, register: f.register.checked });
+    $("msg").textContent = "";
+    await open();
+  } catch (err) {
+    $("msg").className = "msg error";
+    $("msg").textContent = explain(err);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Live resources of the community network, shown before logging in too.
+async function showNetwork() {
+  try {
+    const base = await invoke("coordinator_url");
+    const n = await (await fetch(new URL("/public/network", base))).json();
+    const f = (v) => Number(v).toLocaleString(lang, { maximumFractionDigits: 1 });
+    $("live").innerHTML = `<strong>${t("net.title")}</strong>` +
+      [["net.online", n.computersOnline], ["net.lending", n.computersLending], ["net.cpu", n.cpus], ["net.ram", n.memoryGb], ["net.gpu", n.gpus.total], ["net.models", n.models.length]]
+        .map(([k, v]) => `<span>${t(k, { n: f(v) })}</span>`).join("");
+    $("live").hidden = false;
+  } catch {}
+}
+setInterval(showNetwork, 15000);
+
+// Explanations after a short pause over a control.
+const tip = document.createElement("div");
+tip.id = "tip"; tip.hidden = true; document.body.appendChild(tip);
+let timer = null;
+document.addEventListener("mouseover", (e) => {
+  const el = e.target.closest && e.target.closest("[data-tip]");
+  if (!el) return;
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    tip.textContent = t(el.dataset.tip);
+    tip.hidden = false;
+    const r = el.getBoundingClientRect();
+    tip.style.left = `${Math.min(Math.max(8, r.left), window.innerWidth - tip.offsetWidth - 8)}px`;
+    tip.style.top = `${r.bottom + 8}px`;
+  }, 800);
+});
+document.addEventListener("mouseout", (e) => { if (e.target.closest && e.target.closest("[data-tip]")) { clearTimeout(timer); tip.hidden = true; } });
+document.addEventListener("mousedown", () => { clearTimeout(timer); tip.hidden = true; });
+
+init();
+</script>
+</body>
+</html>
