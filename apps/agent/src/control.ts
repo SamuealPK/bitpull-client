@@ -24,7 +24,8 @@ import { runCommand } from "./computer.js";
 import { createProject } from "./projectkit.js";
 import { countUse, setUsageStats, startUsageReports, usageOn } from "./usage.js";
 import { machineInfo } from "./hardware.js";
-import { RemoteControl } from "./remote.js";
+import { qrSvg, RemoteControl } from "./remote.js";
+import { localAddresses } from "./tunnel.js";
 import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
 import { previewHub } from "./preview.js";
@@ -58,6 +59,7 @@ import { z } from "zod";
 import { ApiError } from "./client.js";
 import { autoJob, startAuto } from "./siteauto.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
+import { stats } from "./stats.js";
 import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
 import { addIntegration, integrations, publicView, searchRegistry, testIntegration, updateIntegration } from "./mcpintegrations.js";
 import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
@@ -190,6 +192,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   const workspace = new Workspace(ctx);
   const pcFiles = new PcFiles(ctx);
   const preview = previewHub();
+  preview.language = () => ctx.config.language;
   const debug = new DebugManager(() => ctx.config);
   const projects = new ProjectManager(ctx, { remember: (root, rel, text, why) => workspace.remember(root, rel, text, why), persist: process.env.BITPULL_NO_PERSIST !== "1", ...hooks.projects });
   // The agents of before a restart come back (background ones that were working go on).
@@ -774,6 +777,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/projects/restore-points": async (b) => projects.restorePoints(b),
     "POST /api/projects/restore": async (b) => projects.restoreTo(b),
     "POST /api/projects/commit-message": async (b) => projects.commitMessage(b as never),
+    "POST /api/projects/pr-description": async (b) => projects.prDescription(b),
     "POST /api/projects/resolve-conflict": async (b) => projects.resolveConflict(b as never),
     "POST /api/projects/mode": async (b) => projects.setMode(b),
     "POST /api/projects/limits": async (b) => projects.setLimits(b),
@@ -784,6 +788,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // Quick commands of the composer: "!" and the session commands.
     "POST /api/projects/shell": async (b) => projects.shell(b),
     "POST /api/projects/compact": async (b) => projects.compact(b),
+    "POST /api/projects/export": async (b) => projects.exportMarkdown(b),
+    "POST /api/terminal/suggest": async (b) => projects.shellCommand(b),
+    "POST /api/projects/best-of": async (b) => projects.bestOf(b),
+    "POST /api/projects/best-of/list": async (b) => projects.bestOfList(b),
+    "POST /api/projects/best-of/pick": async (b) => projects.bestOfPick(b),
+    // The person's own statistics (kept on this computer only): what the AI wrote, with which models, for how much.
+    "POST /api/stats": async (b) => stats.summary(Math.min(365, Math.max(1, Math.round(Number(b.days) || 30)))),
     "POST /api/projects/aside": async (b) => projects.aside(b),
     "POST /api/projects/rename": async (b) => projects.rename(b),
     "POST /api/projects/context": async (b) => projects.context(b),
@@ -875,6 +886,21 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // The preview of a local site: the app's page shows it, the AI looks, clicks and types in it.
     "GET /api/preview/state": async () => preview.state(),
     "POST /api/preview/open": async (b) => preview.open(String(b.url ?? "")),
+    // A phone app (Expo): the address Expo Go opens on the person's phone, on the same Wi-Fi, as a QR code.
+    "POST /api/preview/phone": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const pkg = await readFile(join(folder, "package.json"), "utf8").then((t) => JSON.parse(t) as { dependencies?: Record<string, string> }, () => null);
+      if (!pkg?.dependencies?.expo) return { expo: false };
+      const server = (preview.state().servers as { cwd: string; command: string; url: string | null; running: boolean }[]).find((s) => s.running && s.cwd === folder && /expo/.test(s.command));
+      const port = server?.url ? Number(new URL(server.url).port) || 8081 : Number(/--port\s+(\d+)/.exec(server?.command ?? "")?.[1] ?? 8081);
+      const ip = localAddresses()[0];
+      if (!ip) return { expo: true, running: !!server, url: null };
+      const url = `exp://${ip}:${port}`;
+      return { expo: true, running: !!server, url, svg: qrSvg(url) };
+    },
+    // Whether the site last shown with a project still answers (after a restart): it is opened, not started twice.
+    "POST /api/preview/alive": async (b) => ({ alive: await preview.alive(String(b.url ?? "")) }),
     "POST /api/preview/command": async (b) => {
       const cmd = String(b.cmd ?? "");
       if (!["look", "click", "type", "scroll", "screenshot", "navigate", "back", "reload"].includes(cmd)) throw new ToolError("preview_bad_command");
@@ -948,7 +974,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return p;
     },
     "POST /api/sites/new": async (b) => {
-      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" || b.template === "app" ? b.template : "static" });
+      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" || b.template === "app" || b.template === "mobile" ? b.template : "static" });
       await addFolder(site.folder);
       return site;
     },
@@ -1132,6 +1158,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     })();
   };
   const browser = new BrowserBridge({ config: () => ctx.config, save: () => ctx.save() });
+  // The Projects agent may use the person's browser too, with the same rules as the chat.
+  projects.useBrowser(browser as never);
   const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort() });
   // What the app's chat changes in the schedule is marked as the chat's.
   const assistant = new Assistant(ctx, (route, body) => routes[route]!(route.startsWith("POST /api/schedule/save") ? { ...(body as object), by: "chat" } : (body ?? {})), hooks.assistant);

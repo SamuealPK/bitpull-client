@@ -77,7 +77,9 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
                                   --pr <n> reviews a GitHub pull request (needs "gh"), --post comments on it with
                                   your GitHub account (comments on the lines), --security looks for security
                                   problems, --base <branch>; --init-ci writes a GitHub Actions workflow that
-                                  reviews every pull request (needs a robot token, BITPULL_TOKEN)
+                                  reviews every pull request (needs a robot token, BITPULL_TOKEN); --fix proposes
+                                  a fix for each finding, applied and committed after a yes (--no-commit);
+                                  --describe writes the pull request's title and description, --create opens it
   bitpull agent list|new|run      agents written as files of the project (.bitpull/agents/<name>.md): list them,
                                   write a first one, or run one here (--model <name>); webhooks that start them
                                   on this computer are added in Projects
@@ -521,7 +523,7 @@ async function main(argv: string[]): Promise<void> {
         console.log(`Written ${file}.\nThen: a robot token on https://bitpull.cloud/account (Robots) as the secret BITPULL_TOKEN of the repository, commit and push.`);
         return;
       }
-      await runReview(ctx, { pr: opt("--pr"), base: opt("--base"), model: opt("--model"), security: words.includes("--security"), post: words.includes("--post"), yes: words.includes("--yes") });
+      await runReview(ctx, { pr: opt("--pr"), base: opt("--base"), model: opt("--model"), security: words.includes("--security"), post: words.includes("--post"), yes: words.includes("--yes"), fix: words.includes("--fix"), commit: !words.includes("--no-commit"), describe: words.includes("--describe") || words.includes("--create"), create: words.includes("--create") });
       process.exit(0);
     }
     case "register":

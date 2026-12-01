@@ -75,7 +75,8 @@ describe.each([
     // The stand-in then repeats the last message, which is no action; asked again with the format, it echoes an
     // example action, so it may also go on until the step limit. On a busy machine the group may be reconnecting.
     const end = state.events.filter((e: any) => e.kind === "error" || e.code === "limit_steps").at(-1);
-    expect(["bad_reply", "model_failed", "limit_steps"]).toContain(end?.code);
+    // Words are the agent's answer now (as Cursor's agents): the echo ends the request as done, or as before.
+    expect(state.status === "done" || ["bad_reply", "model_failed", "limit_steps"].includes(end?.code)).toBe(true);
     // Empty values are accepted. The group may still be reconnecting after the project's last reply, as a
     // person would see, so the same request is sent again until it answers; what it said is kept for the report.
     let last: any = null;

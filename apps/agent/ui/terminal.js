@@ -109,7 +109,7 @@ function keptName() {
  * Mounts the terminal in `el`. `cwd` must be a folder the person authorised; `t` translates.
  * Returns the controls the page and the Projects view use.
  */
-export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, keep = false, watch = false, onPhone } = {}) {
+export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, keep = false, watch = false, onPhone, onAsk } = {}) {
   const ended = (code) => String(t("term.exited", { code })).replace("{code}", String(code));
   addCss();
   el.replaceChildren();
@@ -217,6 +217,12 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
       return;
     }
     term.attachCustomKeyEventHandler((ev) => {
+      // Cmd+K (Ctrl+K elsewhere), as Cursor: a sentence becomes a command, written on the line for the person to run.
+      const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+      if (onAsk && !term.options.disableStdin && (ev.key === "k" || ev.key === "K") && !ev.altKey && !ev.shiftKey && (mac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey)) {
+        if (ev.type === "keydown") onAsk();
+        return false;
+      }
       if (ev.key !== "Enter" || !(ev.shiftKey || ev.altKey) || ev.ctrlKey || ev.metaKey || ev.isComposing) return true;
       if (ev.type !== "keydown") return false;
       if (ev.shiftKey && !ev.altKey && modes.length && modes[modes.length - 1] & 1) term.input("\x1b[13;2u", true);

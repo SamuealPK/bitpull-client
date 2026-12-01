@@ -69,3 +69,20 @@ describe("agents written as files", () => {
     expect((await api("/api/hooks/remove", { id: "h1" })).hooks).toEqual([]);
   });
 });
+
+describe("agents started from Linear and Jira", () => {
+  it("say the ticket in plain words, and how to answer on it, before the raw call", async () => {
+    const { ticketSummary } = await import("../src/agentfiles.js");
+    const linear = ticketSummary("linear:Issue", JSON.stringify({ type: "Issue", action: "create", url: "https://linear.app/acme/issue/ENG-7", data: { identifier: "ENG-7", title: "Login breaks", description: "On Safari" } }));
+    expect(linear).toContain("Linear Issue (create): ENG-7 Login breaks");
+    expect(linear).toContain("Link: https://linear.app/acme/issue/ENG-7");
+    expect(linear).toContain("Description: On Safari");
+    expect(linear).toContain("Linear integration");
+    const jira = ticketSummary("jira", JSON.stringify({ webhookEvent: "comment_created", issue: { key: "OPS-3", self: "https://acme.atlassian.net/rest/api/2/issue/1", fields: { summary: "Slow page" } }, comment: { body: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "please fix" }] }] } } }));
+    expect(jira).toContain("Jira comment_created: OPS-3 Slow page");
+    expect(jira).toContain("Link: https://acme.atlassian.net/browse/OPS-3");
+    expect(jira).toContain("Comment:");
+    expect(jira).toContain("please fix");
+    expect(ticketSummary("webhook", "{}")).toBe("");
+  });
+});

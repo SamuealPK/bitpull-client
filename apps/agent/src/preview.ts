@@ -44,6 +44,33 @@ interface Proxy {
   port: number;
   key: string;
   wss: WebSocketServer;
+  /** The site's server stopped answering (said once in the log, until it answers again). */
+  down?: boolean;
+}
+
+/**
+ * The page shown in the preview while the site's server does not answer (it stopped, or BitPull restarted
+ * and is starting it again): in the app's language, and it tries again by itself.
+ */
+const WAITING: Record<string, [string, string]> = {
+  en: ["The site is not answering yet", "BitPull tries again by itself every few seconds. If it stays like this, press “Start preview” in the app."],
+  it: ["Il sito non risponde ancora", "BitPull riprova da solo ogni pochi secondi. Se resta così, premi «Avvia anteprima» nell'app."],
+  es: ["El sitio todavía no responde", "BitPull vuelve a intentarlo solo cada pocos segundos. Si sigue así, pulsa «Iniciar vista previa» en la app."],
+  fr: ["Le site ne répond pas encore", "BitPull réessaie tout seul toutes les quelques secondes. Si rien ne change, appuyez sur « Lancer l'aperçu » dans l'app."],
+  de: ["Die Website antwortet noch nicht", "BitPull versucht es alle paar Sekunden selbst erneut. Wenn es so bleibt, drücke in der App auf „Vorschau starten“."],
+  pt: ["O site ainda não responde", "O BitPull tenta de novo sozinho a cada poucos segundos. Se continuar assim, toque em «Iniciar pré-visualização» no app."],
+  ru: ["Сайт пока не отвечает", "BitPull сам повторяет попытку каждые несколько секунд. Если ничего не меняется, нажмите «Запустить предпросмотр» в приложении."],
+  zh: ["网站还没有响应", "BitPull 每隔几秒会自动重试。如果一直这样，请在应用中点击“启动预览”。"],
+  hi: ["साइट अभी जवाब नहीं दे रही", "BitPull हर कुछ सेकंड में खुद फिर कोशिश करता है। अगर ऐसा ही रहे, तो ऐप में “प्रीव्यू शुरू करें” दबाएँ।"],
+  bn: ["সাইট এখনও সাড়া দিচ্ছে না", "BitPull কয়েক সেকেন্ড পরপর নিজেই আবার চেষ্টা করে। এমনই থাকলে অ্যাপে “প্রিভিউ শুরু করুন” চাপুন।"],
+  ar: ["الموقع لا يستجيب بعد", "يعيد BitPull المحاولة تلقائيًا كل بضع ثوانٍ. إذا بقي الأمر كذلك، اضغط «بدء المعاينة» في التطبيق."],
+  id: ["Situs belum merespons", "BitPull mencoba lagi sendiri setiap beberapa detik. Jika tetap begini, tekan “Mulai pratinjau” di aplikasi."],
+};
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+export function waitingPage(lang: string | undefined, origin: string): string {
+  const [title, text] = WAITING[lang ?? ""] ?? WAITING.en!;
+  const rtl = lang === "ar" ? ' dir="rtl"' : "";
+  return `<!doctype html><html${rtl}><meta charset="utf-8"><title>${esc(title)}</title><body style="font:15px system-ui;padding:32px;color:#555;background:#fff"><h3 style="margin:0 0 8px;color:#333">${esc(title)}</h3><p style="margin:0 0 6px">${esc(text)}</p><p style="margin:0;color:#999;font-size:13px">${esc(origin)}</p><script>setTimeout(function(){location.reload()},3000)</script></body></html>`;
 }
 
 interface Page {
@@ -130,6 +157,10 @@ export class PreviewHub {
   private watched = 0;
   /** How many times a preview was opened: a page sees that someone (the AI, an MCP tool) opened one. */
   opened = 0;
+  /** Changes when BitPull starts: a page still showing an old preview sees that it must open it again. */
+  readonly epoch = randomBytes(6).toString("hex");
+  /** The app's language, for the page shown while a site does not answer. */
+  language: () => string | undefined = () => undefined;
 
   /** Called when a preview opens, so that a page or a terminal can show it. */
   onEvent(fn: (e: { kind: "open"; url: string; target: string } | { kind: "page" }) => void) {
@@ -210,6 +241,10 @@ export class PreviewHub {
       delete out["content-security-policy"];
       delete out["content-security-policy-report-only"];
       if (typeof out.location === "string") out.location = out.location.replace(proxy.target.origin, `http://localhost:${proxy.port}`);
+      if (proxy.down) {
+        proxy.down = false;
+        this.log("info", `the site at ${proxy.target.origin} answers again`);
+      }
       if ((up.statusCode ?? 0) >= 400) this.log("network", `${up.statusCode} ${req.method} ${req.url}`);
       const html = String(up.headers["content-type"] ?? "").includes("text/html") && !up.headers["content-encoding"];
       if (!html) {
@@ -229,9 +264,18 @@ export class PreviewHub {
       });
     });
     upstream.on("error", (err) => {
-      this.log("network", `${req.method} ${req.url}: ${err.message}`);
-      if (!res.headersSent) res.writeHead(502, { "content-type": "text/html; charset=utf-8" });
-      res.end(`<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;padding:32px;color:#555">The site at ${proxy.target.origin} is not answering. Is its server running?</body>`);
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      // The server is not there (stopped, or BitPull restarted): said once, not once for every file.
+      if (/^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|EPIPE)$/.test(code)) {
+        if (!proxy.down) this.log("network", `the site's server at ${proxy.target.origin} is not answering (${code}): it is stopped or still starting`);
+        proxy.down = true;
+      } else this.log("network", `${req.method} ${req.url}: ${err.message}`);
+      if (res.headersSent) return void res.end();
+      // A page: one that says so and tries again by itself. Anything else (a script, an image): just the code.
+      if (String(req.headers.accept ?? "").includes("text/html")) {
+        res.writeHead(503, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        res.end(waitingPage(this.language(), proxy.target.origin));
+      } else res.writeHead(502, { "cache-control": "no-store" }).end();
     });
     req.pipe(upstream);
   }
@@ -358,9 +402,24 @@ export class PreviewHub {
     return m ? Number(m[1]) : null;
   }
 
+  /** Whether a site on this computer answers now (any answer counts), without opening it. */
+  async alive(value: string): Promise<boolean> {
+    const target = localTarget(value);
+    return new Promise((resolve) => {
+      const r = httpRequest({ host: target.hostname.replace(/^\[|\]$/g, ""), port: target.port || 80, method: "HEAD", path: "/", timeout: 1500 }, (res) => {
+        res.resume();
+        resolve(true);
+      });
+      r.on("timeout", () => r.destroy());
+      r.on("error", () => resolve(false));
+      r.end();
+    });
+  }
+
   state() {
     const page = this.newestPage();
     return {
+      epoch: this.epoch,
       current: this.current,
       opened: this.opened,
       page: page ? { url: page.url, title: page.title } : null,

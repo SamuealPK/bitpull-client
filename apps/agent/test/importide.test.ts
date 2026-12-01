@@ -69,6 +69,6 @@ describe("import from Cursor / VS Code", () => {
   });
 
   it("finds nothing on a computer without these editors", async () => {
-    expect(await findEditors(mkdtempSync(join(tmpdir(), "bp-import-empty-")))).toEqual([]);
+    expect(await findEditors(mkdtempSync(join(tmpdir(), "bp-import-empty-")), {})).toEqual([]);
   });
 });

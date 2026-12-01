@@ -78,6 +78,38 @@ describe("preview", () => {
     expect(hub.logsAfter(0).some((l) => l.level === "network" && l.text.includes("500"))).toBe(true);
   });
 
+  it("when the site's server is gone (stopped, BitPull restarted): a page in the app's language that tries again, said once in the log", async () => {
+    const port = await site();
+    const hub = new PreviewHub();
+    hub.language = () => "it";
+    closers.push(() => hub.close());
+    expect(await hub.alive(`http://localhost:${port}/`)).toBe(true);
+    const shown = await hub.open(`http://localhost:${port}/`);
+    // The site's server stops.
+    for (const c of closers.splice(0, 1)) c();
+    await new Promise((r) => setTimeout(r, 50));
+    const page = (path: string, accept: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const u = new URL(shown.url);
+        const req = request({ host: "127.0.0.1", port: u.port, path, headers: { host: u.host, accept } }, (res) => {
+          let body = "";
+          res.on("data", (c) => (body += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    const p1 = await page("/", "text/html,*/*");
+    expect(p1.status).toBe(503);
+    expect(p1.body).toContain("Il sito non risponde ancora");
+    expect(p1.body).toContain("location.reload()");
+    expect((await page("/app.js", "*/*")).status).toBe(502);
+    await page("/other", "text/html");
+    expect(hub.logsAfter(0).filter((l) => l.level === "network").length).toBe(1);
+    expect(await hub.alive(`http://localhost:${port}/`)).toBe(false);
+    expect(hub.state().epoch).toMatch(/^[0-9a-f]{12}$/);
+  });
+
   it("answers only to its own address (no DNS rebinding)", async () => {
     const port = await site();
     const hub = new PreviewHub();

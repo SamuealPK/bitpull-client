@@ -309,3 +309,20 @@ describe("services", () => {
     expect(bad.error).toContain("supabase_migration_failed: 0003_bad.sql");
   }, 40_000);
 });
+
+describe("a phone app (Expo)", () => {
+  it("is made with Expo choosing its own versions, a guide for the agent and a first request", async () => {
+    const { createSite } = await import("../src/sitekit.js");
+    const { mkdtempSync, readFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const parent = mkdtempSync(join(tmpdir(), "bitpull-mobile-"));
+    const r = await createSite({ name: "Shop list", description: "a shopping list", template: "mobile", parent });
+    const pkg = JSON.parse(readFileSync(join(r.folder, "package.json"), "utf8"));
+    expect(pkg.dependencies).toEqual({ expo: "latest" });
+    expect(pkg.main).toBe("index.js");
+    expect(readFileSync(join(r.folder, "App.js"), "utf8")).toContain("Shop list");
+    expect(readFileSync(join(r.folder, "BITPULL.md"), "utf8")).toContain("npx expo install");
+    expect(r.prompt).toContain("npx expo start --web --port 8081");
+  });
+});

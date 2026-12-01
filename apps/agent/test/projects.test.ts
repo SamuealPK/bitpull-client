@@ -84,6 +84,70 @@ describe("modes", () => {
     expect(existsSync(join(p.root, "made-by-command"))).toBe(true);
   });
 
+  it("the agent's list of steps is shown while it works, and a new request starts without it", async () => {
+    const todo = (done: boolean) => JSON.stringify({ action: "todo", items: [{ text: "Read", done: true }, { text: "Write", done }, { text: "Check" }] });
+    const p = await start([todo(false), todo(true)]);
+    const id = await p.open("edits");
+    await p.say(id);
+    const s = await p.until(id, ["done"]);
+    expect(s.todos).toEqual([{ text: "Read", done: true }, { text: "Write", done: true }, { text: "Check", done: false }]);
+    expect(s.events.filter((e: { kind: string }) => e.kind === "todo").at(-1).text).toBe("✓ Read\n✓ Write\n› Check");
+    await p.say(id, "something else");
+    expect((await p.until(id, ["done"])).todos).toEqual([]);
+  });
+
+  it("the conversation is exported as Markdown, with the commands' output in code blocks", async () => {
+    const p = await start([write("a.txt"), JSON.stringify({ action: "done", message: "Made **a.txt**" })]);
+    const id = await p.open("edits");
+    await p.say(id, "make a file");
+    await p.until(id, ["done"]);
+    const md = (await p.api("/api/projects/export", { id })).body;
+    expect(md.title).toBe("make a file");
+    expect(md.markdown).toMatch(/^# make a file\n/);
+    expect(md.markdown).toContain("## You\n\nmake a file");
+    expect(md.markdown).toContain("- write_file `a.txt`");
+    expect(md.markdown).toContain("## Agent\n\nMade **a.txt**");
+  });
+
+  it("the person's own statistics count the agent's requests, the lines it wrote and the models", async () => {
+    const p = await start([write("s.txt", "one\ntwo\nthree")]);
+    const before = (await p.api("/api/stats", { days: 7 })).body;
+    const id = await p.open("edits");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    await new Promise((r) => setTimeout(r, 50));
+    const after = (await p.api("/api/stats", { days: 7 })).body;
+    expect(after.requests - before.requests).toBe(1);
+    expect(after.added - before.added).toBe(3);
+    expect(after.files - before.files).toBe(1);
+    expect(after.models.some((m: { name: string }) => m.name)).toBe(true);
+  });
+
+  it("Cmd+K in the terminal: a request becomes one command, only written, never run", async () => {
+    const p = await start(["```bash\nfind . -size +100M\n```"]);
+    const r = await p.api("/api/terminal/suggest", { folder: p.root, request: "big files", model: "m", placement: "mine" });
+    expect(r.body).toEqual({ command: "find . -size +100M", cost: 0 });
+    expect((await p.api("/api/terminal/suggest", { folder: "/not/allowed", request: "x", model: "m" })).status).toBe(400);
+  });
+
+  it("Jupyter notebooks: the agent reads cells, not JSON, and changes one cell at a time", async () => {
+    const nb = { cells: [{ cell_type: "markdown", metadata: {}, source: ["# Sales"] }, { cell_type: "code", metadata: {}, source: ["x = 1\n", "x"], outputs: [{ output_type: "execute_result", data: { "text/plain": ["1"] } }], execution_count: 1 }], metadata: { kernelspec: { display_name: "Python 3" } }, nbformat: 4, nbformat_minor: 5 };
+    const p = await start([read("a.ipynb"), JSON.stringify({ action: "notebook_edit", path: "a.ipynb", cell: 1, content: "x = 2\nx" }), JSON.stringify({ action: "notebook_edit", path: "a.ipynb", cell: 2, op: "insert", cell_type: "markdown", content: "Done" })]);
+    writeFileSync(join(p.root, "a.ipynb"), JSON.stringify(nb));
+    const id = await p.open("edits");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    const seen = p.seen[1]!.at(-1)!.content;
+    expect(seen).toContain("Jupyter notebook, 2 cells, kernel Python 3");
+    expect(seen).toContain("--- cell 1 (code) ---\nx = 1\nx");
+    expect(seen).toContain("[output]\n1");
+    const after = JSON.parse(readFileSync(join(p.root, "a.ipynb"), "utf8"));
+    expect(after.cells.map((c: { cell_type: string }) => c.cell_type)).toEqual(["markdown", "code", "markdown"]);
+    expect(after.cells[1].source.join("")).toBe("x = 2\nx");
+    expect(after.cells[1].outputs).toEqual([]);
+    expect(after.nbformat).toBe(4);
+  });
+
   it("Auto: commands run by themselves on this computer, in the project folder", async () => {
     const p = await start([run("touch made-alone")]);
     const id = await p.open("auto");
@@ -121,12 +185,22 @@ describe("modes", () => {
     expect((await p.until(id, ["error"])).events.at(-1)).toMatchObject({ kind: "error", code: "model_failed", text: "Model job failed: group_not_ready: waiting" });
   });
 
-  it("explains a model that does not follow the protocol, then stops", async () => {
-    const p = await start(["hello", "still prose", "no json here"]);
+  it("words are the agent's answer after one quiet reminder; a broken action is mended or asked again, then it stops", async () => {
+    // As Cursor's agents: words for the person are an answer, never an error line in the conversation.
+    const p = await start(["hello", "still prose"]);
     const id = await p.open();
     await p.say(id);
-    const s = await p.until(id, ["error"]);
-    expect(s.events.at(-1)).toMatchObject({ kind: "error", code: "bad_reply", text: "no json here" });
+    const s = await p.until(id, ["done"]);
+    expect(s.events.at(-1)).toMatchObject({ kind: "assistant", text: "still prose" });
+    expect(s.events.some((e: any) => e.code === "format_retry")).toBe(false);
+    // An action that never parses: asked again quietly, then the agent stops and says why.
+    const q = await start(['{"action":"format_disk"}', '{"action":"format_disk"}', '{"action":"format_disk"}']);
+    const id2 = await q.open();
+    await q.say(id2);
+    const s2 = await q.until(id2, ["error"]);
+    expect(s2.events.at(-1)).toMatchObject({ kind: "error", code: "bad_reply" });
+    // Code with raw new lines, tabs and backslashes inside the JSON is mended, not asked again.
+    expect(parseAction('{"action":"write_file","path":"a.js","content":"if (x) {\n\treturn /\\d+/.test(s);\n}",}'.replace(/\\n/g, "\n").replace(/\\t/g, "\t")).action).toMatchObject({ action: "write_file", path: "a.js" });
     expect(parseAction('```json\n{"action":"list_dir","path":"src"}\n```').action).toEqual({ action: "list_dir", path: "src" });
     expect(parseAction('thinking {not json} then {"action":"done","message":"a } b"}').action).toEqual({ action: "done", message: "a } b" });
     expect(parseAction('{"action":"format_disk"}').error).toContain("format_disk");
@@ -159,14 +233,14 @@ describe("modes", () => {
     expect(parseAction("<action>edit_file</action><path>index.html</path><find>abc").error).toContain("edit_file");
   });
 
-  it("an answer in words is never taken as finished: the model is asked for an action and goes on", async () => {
+  it("words before doing anything get one quiet reminder that the agent does the work itself, and it goes on", async () => {
     const p = await start(["Sure, run npm start in your terminal.", run("ls"), '{"action":"done","message":"ok"}'], { autoLimits: undefined } as never);
     const id = await p.open("auto");
     await p.say(id);
     const s = await p.until(id, ["done"]);
-    expect(s.events.some((e: any) => e.kind === "notice" && e.code === "format_retry")).toBe(true);
+    expect(s.events.some((e: any) => e.kind === "notice" && e.code === "format_retry")).toBe(false);
     expect(s.events.some((e: any) => e.kind === "action" && e.action === "run")).toBe(true);
-    expect(JSON.stringify(p.seen[1])).toContain('{\\"action\\":\\"run\\"');
+    expect(JSON.stringify(p.seen[1])).toContain("You work on this computer yourself");
   });
 
   it("a model that says it has no access to the computer is reminded once that it has, and acts", async () => {
@@ -571,6 +645,27 @@ describe("agents in parallel", () => {
     return g;
   };
 
+  it("Best of N: the same request to two models, each in its own copy; the one kept is merged, the other discarded", async () => {
+    // The scripted model answers in turn: the first agent writes best.txt, the second other.txt.
+    const p = await start([write("best.txt", "from A"), write("other.txt", "from B"), '{"action":"done","message":"A"}', '{"action":"done","message":"B"}']);
+    gitInit(p.root);
+    const models = [{ model: "a", modelName: "Model A" }, { model: "b", modelName: "Model B" }];
+    const r = (await p.api("/api/projects/best-of", { folder: p.root, text: "make it", models })).body;
+    expect(r.ids).toHaveLength(2);
+    for (const id of r.ids) await p.until(id, ["done"]);
+    const list = (await p.api("/api/projects/best-of/list", { group: r.group })).body.agents;
+    expect(list.map((a: { modelName: string }) => a.modelName).sort()).toEqual(["Model A", "Model B"]);
+    expect(list.every((a: { stat: { files: number } }) => a.stat.files === 1)).toBe(true);
+    // Nothing in the project until one is kept.
+    expect(existsSync(join(p.root, "best.txt")) || existsSync(join(p.root, "other.txt"))).toBe(false);
+    const keep = list.find((a: { stat: { stat: string } }) => a.stat.stat.includes("best.txt"));
+    const picked = (await p.api("/api/projects/best-of/pick", { id: keep.id })).body;
+    expect(picked).toEqual({ merged: true, discarded: 1 });
+    expect(readFileSync(join(p.root, "best.txt"), "utf8")).toBe("from A");
+    expect(existsSync(join(p.root, "other.txt"))).toBe(false);
+    expect((await p.api("/api/projects/best-of/list", { group: r.group })).body.agents).toHaveLength(0);
+  });
+
   it("a second agent works in its own copy while the first has changes, and its work is merged on request", async () => {
     // The first agent writes in the project; the second, opened meanwhile, writes in its own copy.
     const p = await start([write("one.txt", "first agent"), '{"action":"done","message":"ok"}', write("two.txt", "second agent"), '{"action":"done","message":"ok"}']);
@@ -625,5 +720,129 @@ describe("agents in parallel", () => {
     expect(g("branch", "--list", "bitpull/*").trim()).toBe("");
     expect(existsSync(join(p.root, "x.txt"))).toBe(false);
     expect((await p.api("/api/projects/state", { id })).status).not.toBe(200);
+  });
+});
+
+describe("the agent's browser (the person's own, through the extension)", () => {
+  it("asks once to allow a site, remembers it, then opens and reads it", async () => {
+    const { ProjectManager } = await import("../src/projects.js");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-browser-")));
+    const script = [JSON.stringify({ action: "browser", do: "open", url: "https://docs.example.com/api" }), JSON.stringify({ action: "browser", do: "read" }), '{"action":"done","message":"read"}'];
+    const seen: string[] = [];
+    const pm = new ProjectManager({ config: { folders: [root], lending: {} }, client: {} } as never, {
+      model: async (r) => { seen.push(String(r.messages.at(-1)?.content ?? "")); return { content: script.shift() ?? '{"action":"done"}' }; },
+      modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }),
+    });
+    const allowed: string[] = [];
+    const calls: string[] = [];
+    pm.useBrowser({
+      command: async (b) => {
+        calls.push(String(b.cmd));
+        if (b.cmd === "open" && !allowed.includes("https://docs.example.com")) throw new Error("browser_site_not_allowed: https://docs.example.com");
+        return b.cmd === "read" ? "API docs [1] Sign in" : { ok: true };
+      },
+      allowSite: async (b) => void allowed.push(b.site),
+    });
+    const id = ((await pm.open({ folder: root, model: "m", placement: "mine", mode: "edits" })) as { id: string }).id;
+    await pm.send({ id, text: "read the docs" });
+    let v: any;
+    for (let i = 0; i < 200; i++) {
+      v = await pm.state({ id });
+      if (v.pending || v.status === "done") break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(v.pending).toMatchObject({ type: "site", site: "https://docs.example.com" });
+    pm.approve({ id, action: v.pending.id, approved: true });
+    for (let i = 0; i < 200 && (await pm.state({ id })).status !== "done"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(allowed).toEqual(["https://docs.example.com"]);
+    expect(calls).toEqual(["open", "open", "read"]);
+    expect(seen.at(-1)).toContain("API docs [1] Sign in");
+  });
+});
+
+describe("one agent, several projects", () => {
+  it("writes in an authorised project by full path, and asks once or always for a folder outside", async () => {
+    const other = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-other-")));
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-outside-")));
+    const p = await start([write(join(other, "x.txt"), "in other"), write(join(outside, "y.txt"), "outside"), write(join(outside, "z.txt"), "again"), JSON.stringify({ action: "projects" })], { folders: [other] });
+    const id = await p.open("edits");
+    await p.say(id);
+    const s = await p.until(id, ["waiting"]);
+    expect(readFileSync(join(other, "x.txt"), "utf8")).toBe("in other");
+    expect(s.pending).toMatchObject({ type: "folder", folder: outside });
+    // Only this time: this agent may use it (the second file is not asked again), the person's projects stay as they were.
+    await p.api("/api/projects/approve", { id, action: s.pending.id, approved: true, scope: "once" });
+    await p.until(id, ["done"]);
+    expect(readFileSync(join(outside, "y.txt"), "utf8")).toBe("outside");
+    expect(readFileSync(join(outside, "z.txt"), "utf8")).toBe("again");
+    expect(p.seen.at(-1)!.at(-1)!.content).toContain(other);
+    expect((await p.api("/api/projects")).body.folders).not.toContain(outside);
+  });
+
+  it("'Always' adds the folder to the person's projects", async () => {
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-always-")));
+    const p = await start([write(join(outside, "a.txt"), "kept")]);
+    const id = await p.open("edits");
+    await p.say(id);
+    const s = await p.until(id, ["waiting"]);
+    await p.api("/api/projects/approve", { id, action: s.pending.id, approved: true, scope: "always" });
+    await p.until(id, ["done"]);
+    expect(readFileSync(join(outside, "a.txt"), "utf8")).toBe("kept");
+    expect((await p.api("/api/projects")).body.folders).toContain(outside);
+  });
+
+  it("finds folders by name in the usual places, exact names first", async () => {
+    const { findFolders } = await import("../src/projects.js");
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-home-")));
+    mkdirSync(join(home, "code", "shop"), { recursive: true });
+    mkdirSync(join(home, "code", "shop-old"), { recursive: true });
+    mkdirSync(join(home, "code", "node_modules", "shop"), { recursive: true });
+    expect(await findFolders("shop", home)).toEqual([join(home, "code", "shop"), join(home, "code", "shop-old")]);
+  });
+});
+
+describe("folders never offered to an agent", () => {
+  it("are the system's and the home folder's hidden ones", async () => {
+    const { sensitivePath } = await import("../src/projects.js");
+    const home = "/Users/ann";
+    expect(sensitivePath("/Users/ann/.ssh/id_rsa", home)).toBe(true);
+    expect(sensitivePath("/Users/ann/.aws", home)).toBe(true);
+    expect(sensitivePath("/Users/ann/.bitpull/config.json", home)).toBe(true);
+    expect(sensitivePath("/Users/ann/code/shop/src/a.ts", home)).toBe(false);
+    expect(sensitivePath("/Users/ann/code/shop/.env.example", home)).toBe(false);
+    if (process.platform !== "win32") {
+      expect(sensitivePath("/etc/passwd", home)).toBe(true);
+      expect(sensitivePath("/usr/local/bin/x", home)).toBe(true);
+      expect(sensitivePath("/Users/ann/Library/Keychains/login.keychain", home)).toBe(true);
+    }
+  });
+});
+
+describe("native tool calling (as Cursor's agents)", () => {
+  it("the model calls tools (several in one reply), and its words are the answer", async () => {
+    const { ProjectManager, AGENT_TOOLS } = await import("../src/projects.js");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-tools-")));
+    writeFileSync(join(root, "a.txt"), "alpha");
+    const seen: { system: string; tools?: unknown[]; last: string }[] = [];
+    const replies = [
+      { content: "Reading it first.", toolCalls: [{ name: "read_file", arguments: { path: "a.txt" } }, { name: "write_file", arguments: { path: "b.txt", content: "beta" } }, { name: "no_such_tool", arguments: {} }] },
+      { content: "I copied alpha and wrote b.txt." },
+    ];
+    const pm = new ProjectManager({ config: { folders: [root], lending: {} }, client: {} } as never, {
+      model: async (r) => { seen.push({ system: r.system, tools: r.tools, last: String(r.messages.at(-1)?.content ?? "") }); return replies.shift() ?? { content: "done" }; },
+      modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }),
+    });
+    const id = ((await pm.open({ folder: root, model: "m", placement: "mine", mode: "edits" })) as { id: string }).id;
+    await pm.send({ id, text: "copy a into b" });
+    let v: any;
+    for (let i = 0; i < 300; i++) { v = await pm.state({ id }); if (v.status === "done" || v.status === "error") break; await new Promise((r) => setTimeout(r, 10)); }
+    expect(v.status).toBe("done");
+    expect(readFileSync(join(root, "b.txt"), "utf8")).toBe("beta");
+    expect(seen[0]!.tools).toHaveLength(AGENT_TOOLS.length);
+    expect(seen[0]!.system).toContain("Act with the tools you are given");
+    expect(seen[1]!.last).toContain('<result action="read_file">\nalpha');
+    expect(seen[1]!.last).toContain('<result action="write_file">');
+    expect(seen[1]!.last).toContain("unknown tool or wrong arguments");
+    expect(v.events.filter((e: any) => e.kind === "assistant").map((e: any) => e.text)).toEqual(["Reading it first.", "I copied alpha and wrote b.txt."]);
   });
 });

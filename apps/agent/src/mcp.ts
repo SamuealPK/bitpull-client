@@ -400,13 +400,19 @@ export function createMcpServer(ctx: AgentContext): McpServer {
     {
       description:
         "Log this computer in to BitPull without a password: returns a link and a code. SHOW THEM TO THE PERSON; only they can approve it on the website, where they are logged in. " +
-        "Never approve it yourself or ask for their password. The login completes in the background; check with bitpull_status or my_balance.",
-      inputSchema: {},
+        "Never approve it yourself or ask for their password. The login completes in the background; check with bitpull_status or my_balance. " +
+        "To switch to ANOTHER account (only when the person asks), pass anotherAccount: true: the current account stays until the new code is approved. " +
+        "via: \"github\" or \"google\" goes straight to that login on the website.",
+      inputSchema: {
+        anotherAccount: z.boolean().optional().describe("Log in with another account even though this computer is logged in."),
+        via: z.enum(["github", "google"]).optional().describe("Go straight to GitHub or Google login on the website."),
+      },
     },
-    () =>
+    ({ anotherAccount, via }) =>
       run(async () => {
-        if (ctx.config.token && (await ctx.client.me().then(() => true).catch(() => false))) return { loggedIn: true, message: "Already logged in." };
-        const start = await startDeviceLogin(ctx.config);
+        const me = ctx.config.token ? await ctx.client.me().catch(() => null) : null;
+        if (me && !anotherAccount) return { loggedIn: true, account: me.email, message: "Already logged in. To use another account, call bitpull_login again with anotherAccount: true." };
+        const start = await startDeviceLogin(ctx.config, via);
         pendingLogin = waitDeviceLogin(ctx.config, start)
           .then(async (token) => {
             ctx.config.token = token;
@@ -421,9 +427,38 @@ export function createMcpServer(ctx: AgentContext): McpServer {
           link: start.verificationUrl,
           code: start.userCode,
           expiresInMinutes: Math.round(start.expiresIn / 60),
-          tellThePerson: `Open ${start.verificationUrl} and approve the code ${start.userCode} (log in to the BitPull website if asked).`,
+          tellThePerson:
+            `Open ${start.verificationUrl} and approve the code ${start.userCode} (log in to the BitPull website if asked).` +
+            (me ? ` To use another account than ${me.email}, log out of the website first (or open the link in a private window) and log in there with that account.` : ""),
         };
       }),
+  );
+
+  // "/" commands in MCP clients (Cursor, Claude Code, Windsurf…): MCP prompts that ask the AI to use the tools.
+  server.registerPrompt(
+    "login",
+    { title: "BitPull: log in", description: "Log this computer in to BitPull, also with another account (approve a code on the website).", argsSchema: { account: z.string().optional().describe('"another" to switch account; "github" or "google" to go straight there') } },
+    ({ account }) => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: {
+            type: "text" as const,
+            text: `Log me in to BitPull with the bitpull_login tool${/another|altro|other|switch/i.test(account ?? "") ? " (anotherAccount: true: I want to use another account)" : ""}${/github|google/i.test(account ?? "") ? ` (via: "${/github/i.test(account!) ? "github" : "google"}")` : ""}. Show me the link and the code; I approve it myself on the website. Never ask for my password.`,
+          },
+        },
+      ],
+    }),
+  );
+  server.registerPrompt(
+    "logout",
+    { title: "BitPull: log out", description: "Log this computer out of its BitPull account (lending stops until someone logs in again)." },
+    () => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: "Log this computer out of BitPull with the bitpull_logout tool, then tell me it is done and that /login logs in again, also with another account." } }] }),
+  );
+  server.registerPrompt(
+    "account",
+    { title: "BitPull: account and credits", description: "Which BitPull account this computer uses, its plan and its credits." },
+    () => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: "Which BitPull account is this computer using? Use bitpull_status and my_balance and tell me the account, the plan and the credits in a few words." } }] }),
   );
 
   server.registerTool(

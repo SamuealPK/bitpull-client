@@ -11,7 +11,13 @@ use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use std::sync::atomic::AtomicUsize;
+
+#[cfg(target_os = "macos")]
+mod dock;
+#[cfg(windows)]
+mod jumplist;
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -81,11 +87,212 @@ fn post_drop(paths: &[PathBuf]) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(json).ok().map(|v| v.to_string())
 }
 
-/// Runs a small call in the page, if it is there.
-fn page_call(app: &AppHandle, js: &str) {
-    if let Some(w) = app.get_webview_window("main") {
+/// Runs a small call in the page of a window (by its label), if it is there.
+fn page_call(app: &AppHandle, label: &str, js: &str) {
+    if let Some(w) = app.get_webview_window(label) {
         let _ = w.eval(js);
     }
+}
+
+/// A small GET to the agent's local API (HTTP/1.0, so the answer comes whole).
+fn agent_get(path: &str) -> Option<serde_json::Value> {
+    let cfg = read_config()?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.control_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    let request = format!("GET {} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nx-bitpull-token: {}\r\n\r\n", path, cfg.control_port, cfg.control_token);
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).ok()?;
+    let (head, json) = answer.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
+        return None;
+    }
+    serde_json::from_str(json).ok()
+}
+
+// ---- more windows, and the Dock and tray menus that open them (owner's request, 2026-12-01: "as Cursor") ----
+
+/// What a menu item opens.
+#[derive(Clone)]
+pub enum DockAction {
+    NewWindow,
+    Chat,
+    Projects,
+    Agent { folder: String, id: String },
+}
+
+/// The menus' words in the app's language (config.json "language"), English otherwise.
+struct Words {
+    new_window: &'static str,
+    new_chat: &'static str,
+    projects: &'static str,
+    recent: &'static str,
+    open: &'static str,
+    update: &'static str,
+    quit: &'static str,
+}
+
+fn words() -> Words {
+    #[derive(Deserialize)]
+    struct Lang {
+        language: Option<String>,
+    }
+    let lang = std::fs::read_to_string(bitpull_home().join("config.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Lang>(&t).ok())
+        .and_then(|l| l.language)
+        .unwrap_or_default();
+    let w = |a, b, c, d, e, f, g| Words { new_window: a, new_chat: b, projects: c, recent: d, open: e, update: f, quit: g };
+    match lang.as_str() {
+        "it" => w("Nuova finestra", "Nuova chat", "Progetti", "Agenti recenti", "Apri BitPull", "Cerca aggiornamenti", "Esci da BitPull (il prestito si ferma fino al prossimo avvio)"),
+        "es" => w("Nueva ventana", "Nuevo chat", "Proyectos", "Agentes recientes", "Abrir BitPull", "Buscar actualizaciones", "Salir de BitPull (el préstamo se detiene hasta el próximo inicio)"),
+        "fr" => w("Nouvelle fenêtre", "Nouvelle discussion", "Projets", "Agents récents", "Ouvrir BitPull", "Rechercher des mises à jour", "Quitter BitPull (le prêt s'arrête jusqu'au prochain démarrage)"),
+        "de" => w("Neues Fenster", "Neuer Chat", "Projekte", "Letzte Agenten", "BitPull öffnen", "Nach Updates suchen", "BitPull beenden (das Verleihen stoppt bis zum nächsten Start)"),
+        "pt" => w("Nova janela", "Novo chat", "Projetos", "Agentes recentes", "Abrir o BitPull", "Procurar atualizações", "Sair do BitPull (o empréstimo para até o próximo início)"),
+        "ru" => w("Новое окно", "Новый чат", "Проекты", "Недавние агенты", "Открыть BitPull", "Проверить обновления", "Выйти из BitPull (раздача остановится до следующего запуска)"),
+        "zh" => w("新建窗口", "新建聊天", "项目", "最近的智能体", "打开 BitPull", "检查更新", "退出 BitPull（出借将停止，直到下次启动）"),
+        "hi" => w("नई विंडो", "नई चैट", "प्रोजेक्ट", "हाल के एजेंट", "BitPull खोलें", "अपडेट देखें", "BitPull बंद करें (अगली शुरुआत तक उधार देना रुक जाएगा)"),
+        "bn" => w("নতুন উইন্ডো", "নতুন চ্যাট", "প্রজেক্ট", "সাম্প্রতিক এজেন্ট", "BitPull খুলুন", "আপডেট খুঁজুন", "BitPull বন্ধ করুন (পরের বার চালু না হওয়া পর্যন্ত ধার দেওয়া বন্ধ থাকবে)"),
+        "ar" => w("نافذة جديدة", "محادثة جديدة", "المشاريع", "الوكلاء الأخيرون", "افتح BitPull", "التحقق من التحديثات", "إنهاء BitPull (تتوقف الإعارة حتى التشغيل التالي)"),
+        "id" => w("Jendela baru", "Obrolan baru", "Proyek", "Agen terbaru", "Buka BitPull", "Periksa pembaruan", "Keluar dari BitPull (peminjaman berhenti sampai dibuka lagi)"),
+        _ => w("New Window", "New Chat", "Projects", "Recent agents", "Open BitPull", "Check for updates", "Quit BitPull (lending stops until next start)"),
+    }
+}
+
+/// The latest agents of Projects (title, folder, id, working now), read every 20 seconds for the Dock menu,
+/// which must open at once.
+static RECENT: Mutex<Vec<(String, String, String, bool)>> = Mutex::new(Vec::new());
+static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+
+fn refresh_recent() {
+    let Some(v) = agent_get("/api/projects") else { return };
+    let mut list: Vec<(f64, String, String, String, bool)> = v["sessions"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|s| s.get("parent").is_none())
+                .filter_map(|s| {
+                    Some((s["updated"].as_f64().unwrap_or(0.0), s["title"].as_str().unwrap_or("").to_string(), s["folder"].as_str()?.to_string(), s["id"].as_str()?.to_string(), s["status"].as_str() == Some("running")))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let recent: Vec<(String, String, String, bool)> = list.into_iter().take(5).map(|(_, t, f, i, r)| (t, f, i, r)).collect();
+    let changed = *RECENT.lock().unwrap() != recent;
+    *RECENT.lock().unwrap() = recent;
+    #[cfg(windows)]
+    {
+        static WRITTEN: AtomicBool = AtomicBool::new(false);
+        if changed || !WRITTEN.swap(true, Ordering::SeqCst) {
+            write_jump_list();
+        }
+    }
+    let _ = changed;
+}
+
+/// An agent's line in a menu: its title and project, ● while it works.
+fn agent_line(title: &str, folder: &str, running: bool) -> String {
+    let mut t: String = if title.trim().is_empty() { folder_name(folder) } else { format!("{} — {}", title.trim(), folder_name(folder)) };
+    if t.chars().count() > 60 {
+        t = t.chars().take(59).collect::<String>() + "…";
+    }
+    if running { format!("● {t}") } else { t }
+}
+
+/// What a start with `--bitpull-open=...` asks for (the Windows taskbar menu, a Linux launcher action).
+fn action_from_args<I: IntoIterator<Item = String>>(args: I) -> Option<DockAction> {
+    let arg = args.into_iter().find_map(|a| a.strip_prefix("--bitpull-open=").map(str::to_string))?;
+    match arg.as_str() {
+        "new-window" => Some(DockAction::NewWindow),
+        "chat" => Some(DockAction::Chat),
+        "projects" => Some(DockAction::Projects),
+        other => {
+            let id = other.strip_prefix("agent:")?.to_string();
+            let known = RECENT.lock().unwrap().iter().find(|r| r.2 == id).map(|r| r.1.clone());
+            let folder = known.or_else(|| {
+                agent_get("/api/projects")?["sessions"].as_array()?.iter().find(|s| s["id"].as_str() == Some(id.as_str()))?["folder"].as_str().map(str::to_string)
+            })?;
+            Some(DockAction::Agent { folder, id })
+        }
+    }
+}
+
+#[cfg(windows)]
+fn write_jump_list() {
+    let w = words();
+    let tasks = vec![
+        (w.new_window.to_string(), "--bitpull-open=new-window".to_string()),
+        (w.new_chat.to_string(), "--bitpull-open=chat".to_string()),
+        (w.projects.to_string(), "--bitpull-open=projects".to_string()),
+    ];
+    let recent: Vec<(String, String)> = RECENT.lock().unwrap().iter().map(|(t, f, i, r)| (agent_line(t, f, *r), format!("--bitpull-open=agent:{i}"))).collect();
+    // COM wants its own thread; a failure only leaves the menu as it was.
+    std::thread::spawn(move || {
+        if let Err(e) = jumplist::set(&tasks, w.recent, &recent) {
+            eprintln!("BitPull jump list: {e}");
+        }
+    });
+}
+
+fn folder_name(folder: &str) -> String {
+    folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(folder).to_string()
+}
+
+#[cfg(target_os = "macos")]
+fn dock_items() -> Vec<dock::Item<DockAction>> {
+    use dock::Item;
+    let w = words();
+    let mut items = vec![Item::Action(w.new_window.into(), DockAction::NewWindow), Item::Action(w.new_chat.into(), DockAction::Chat), Item::Action(w.projects.into(), DockAction::Projects)];
+    let recent = RECENT.lock().unwrap().clone();
+    if !recent.is_empty() {
+        items.push(Item::Separator);
+        items.push(Item::Heading(w.recent.into()));
+        for (title, folder, id, running) in recent {
+            items.push(Item::Action(agent_line(&title, &folder, running), DockAction::Agent { folder, id }));
+        }
+    }
+    items
+}
+
+fn enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Opens what a menu item asks for. Each project opened from an agent has one window, found again later.
+fn open_action(app: &AppHandle, action: DockAction) {
+    let Some(cfg) = read_config().filter(|c| c.token.is_some()) else { return show_window(app) };
+    let base = format!("http://127.0.0.1:{}", cfg.control_port);
+    let token = enc(&cfg.control_token);
+    let (label, url) = match &action {
+        DockAction::NewWindow => (format!("w{}", WINDOWS.fetch_add(1, Ordering::SeqCst)), format!("{base}/#token={token}")),
+        DockAction::Chat => (format!("w{}", WINDOWS.fetch_add(1, Ordering::SeqCst)), format!("{base}/#token={token}&view=chat")),
+        DockAction::Projects => (format!("w{}", WINDOWS.fetch_add(1, Ordering::SeqCst)), format!("{base}/ide#token={token}")),
+        DockAction::Agent { folder, id } => {
+            let key: u64 = folder.bytes().fold(1469598103934665603u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+            (format!("p{key:x}"), format!("{base}/ide#token={token}&folder={}&agent={}", enc(folder), enc(id)))
+        }
+    };
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    let Ok(parsed) = url.parse() else { return };
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(parsed)).title("BitPull").inner_size(1100.0, 780.0).min_inner_size(380.0, 500.0);
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    let _ = builder.build();
 }
 
 fn port_open(port: u16) -> bool {
@@ -417,7 +624,8 @@ fn apply_window_theme(app: &AppHandle, text: &str) {
     }
     let Ok(rgb) = u32::from_str_radix(hex, 16) else { return };
     let color = tauri::window::Color(((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8, 255);
-    if let Some(w) = app.get_webview_window("main") {
+    // Every window of BitPull, the ones opened from the menus too.
+    for w in app.webview_windows().values() {
         let _ = w.set_theme(Some(if theme.dark { tauri::Theme::Dark } else { tauri::Theme::Light }));
         let _ = w.set_background_color(Some(color));
     }
@@ -433,6 +641,11 @@ fn show_window(app: &AppHandle) {
 
 fn main() {
     let app = tauri::Builder::default()
+        // First: a second start hands its request to this app (taskbar menu, launcher action) and ends.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| match action_from_args(argv) {
+            Some(action) => open_action(app, action),
+            None => show_window(app),
+        }))
         // State first: the watchdog started in setup() uses it.
         .manage(Agent(Mutex::new(None)))
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -451,16 +664,49 @@ fn main() {
             }
 
             // Menu-bar / system-tray icon: BitPull keeps running when the window is closed.
-            let open = MenuItem::with_id(app, "open", "Open BitPull", true, None::<&str>)?;
-            let check = MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit BitPull (lending stops until next start)", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &check, &quit])?;
+            let w = words();
+            let open = MenuItem::with_id(app, "open", w.open, true, None::<&str>)?;
+            let new_window = MenuItem::with_id(app, "new-window", w.new_window, true, None::<&str>)?;
+            let check = MenuItem::with_id(app, "update", w.update, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", w.quit, true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &new_window, &check, &quit])?;
+
+            // macOS: the Dock icon's menu (right click), with the latest agents read in the background.
+            #[cfg(target_os = "macos")]
+            {
+                let h = handle.clone();
+                dock::install(Box::new(dock_items), Box::new(move |action| open_action(&h, action)));
+            }
+            // Started by a taskbar or launcher item while BitPull was closed: that window opens once the agent answers.
+            if std::env::args().any(|a| a.starts_with("--bitpull-open=")) {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..60 {
+                        if agent_get("/api/projects").is_some() {
+                            if let Some(action) = action_from_args(std::env::args()) {
+                                let h2 = h.clone();
+                                let _ = h.run_on_main_thread(move || open_action(&h2, action));
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                });
+            }
+            std::thread::spawn(|| loop {
+                if QUITTING.load(Ordering::SeqCst) {
+                    break;
+                }
+                refresh_recent();
+                std::thread::sleep(Duration::from_secs(20));
+            });
             TrayIconBuilder::with_id("bitpull")
                 .icon(app.default_window_icon().cloned().expect("app icon"))
                 .tooltip("BitPull")
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_window(app),
+                    "new-window" => open_action(app, DockAction::NewWindow),
                     "update" => {
                         let h = app.clone();
                         tauri::async_runtime::spawn(async move { update_if_available(&h, true).await });
@@ -545,29 +791,31 @@ fn main() {
         })
         // Closing the window hides it: BitPull stays in the menu bar / system tray.
         .on_window_event(|window, event| match event {
+            // The other windows (opened from the menus) close for real.
             WindowEvent::CloseRequested { api, .. } => {
-                if !QUITTING.load(Ordering::SeqCst) {
+                if window.label() == "main" && !QUITTING.load(Ordering::SeqCst) {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
             // Something dragged over the window: the page shows where it can go.
-            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => page_call(window.app_handle(), "window.bitpullDragging && window.bitpullDragging(true)"),
-            WindowEvent::DragDrop(DragDropEvent::Leave) => page_call(window.app_handle(), "window.bitpullDragging && window.bitpullDragging(false)"),
+            WindowEvent::DragDrop(DragDropEvent::Enter { .. }) => page_call(window.app_handle(), window.label(), "window.bitpullDragging && window.bitpullDragging(true)"),
+            WindowEvent::DragDrop(DragDropEvent::Leave) => page_call(window.app_handle(), window.label(), "window.bitpullDragging && window.bitpullDragging(false)"),
             // Dropped: a folder to work on, or files for the chat. The page asks the person what to do.
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
                 let app = window.app_handle().clone();
+                let label = window.label().to_string();
                 let paths = paths.clone();
                 let scale = window.scale_factor().unwrap_or(1.0);
                 let (x, y) = (position.x / scale, position.y / scale);
                 // Said at once, so the page does not also take the same drop as an ordinary web drop.
-                page_call(&app, "window.__bpNativeDropAt = Date.now(); window.bitpullDragging && window.bitpullDragging(false)");
+                page_call(&app, &label, "window.__bpNativeDropAt = Date.now(); window.bitpullDragging && window.bitpullDragging(false)");
                 std::thread::spawn(move || {
                     let js = match post_drop(&paths) {
                         Some(json) => format!("window.bitpullDropped && window.bitpullDropped({json}, {x}, {y})"),
                         None => "window.bitpullDropped && window.bitpullDropped(null, 0, 0)".to_string(),
                     };
-                    page_call(&app, &js);
+                    page_call(&app, &label, &js);
                 });
             }
             _ => {}

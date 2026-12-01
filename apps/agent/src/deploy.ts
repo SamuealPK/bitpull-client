@@ -669,6 +669,13 @@ async function supabaseService(folder: string, say: (line: string) => void) {
   const secret = keys.find((k) => k.type === "secret") ?? keys.find((k) => k.name === "service_role");
   if (!pub) throw new ToolError("supabase_no_keys");
   const url = `https://${p.ref}.supabase.co`;
+  // Sign-in links (email, Google, GitHub) may come back to the preview on this computer; the published
+  // site's address is added after the first publication. Best effort: the app works without it.
+  await call(`${SUPABASE}/v1/projects/${p.ref}/config/auth`, {
+    method: "PATCH",
+    headers: bearer(a.token, { "content-type": "application/json" }),
+    body: JSON.stringify({ site_url: "http://localhost:5173", uri_allow_list: "http://localhost:*/**,http://127.0.0.1:*/**" }),
+  }).catch(() => say("Supabase: add the preview's address in Authentication › URL Configuration if sign-in links do not come back."));
   // The project's own tables (an app made with "New app" has them): every file of supabase/migrations, in order.
   const applied = await applySupabaseMigrations(folder, async (query) => {
     await call(`${SUPABASE}/v1/projects/${p.ref}/database/query`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ query }) });

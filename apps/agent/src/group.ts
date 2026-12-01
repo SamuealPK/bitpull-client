@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { readToolCalls, type ToolDef } from "./aitasks.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -549,20 +550,31 @@ export class GroupManager {
   }
 
   /** Answers a job for a group model; only this computer's own worker calls it. */
-  async chat(spec: { model: string; messages?: unknown[]; maxTokens?: number; temperature?: number }, signal: AbortSignal) {
+  async chat(spec: { model: string; messages?: unknown[]; maxTokens?: number; temperature?: number; tools?: ToolDef[] }, signal: AbortSignal) {
     const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
     if (!r) throw new Error(this.notReady(spec.model));
-    const body = JSON.stringify({ messages: spec.messages ?? [], max_tokens: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
-    const res = await postLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal).catch((err: Error) => {
-      // The engine went away during the answer: say what the group is doing now, if it has changed.
-      if (this.running.get(r.order.id) !== r) throw new Error(this.notReady(spec.model));
-      throw err;
-    });
+    const ask = async (withTools: boolean) => {
+      const body = JSON.stringify({
+        messages: spec.messages ?? [],
+        max_tokens: spec.maxTokens ?? 1024,
+        ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}),
+        ...(withTools ? { tools: spec.tools!.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+      });
+      return postLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal).catch((err: Error) => {
+        // The engine went away during the answer: say what the group is doing now, if it has changed.
+        if (this.running.get(r.order.id) !== r) throw new Error(this.notReady(spec.model));
+        throw err;
+      });
+    };
+    let res = await ask(!!spec.tools?.length);
+    // An engine or model without tools (llama.cpp without its chat template's tools): answered in words instead.
+    if (spec.tools?.length && res.status >= 400 && res.status < 500 && /tool|jinja/i.test(res.text)) res = await ask(false);
     if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
     if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
-    const d = JSON.parse(res.text) as { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
+    const d = JSON.parse(res.text) as { choices?: { message?: { content?: string; tool_calls?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
     this.lastSpeed = d.timings?.predicted_per_second ?? this.lastSpeed;
-    return { content: d.choices?.[0]?.message?.content ?? "", promptTokens: d.usage?.prompt_tokens ?? 0, completionTokens: d.usage?.completion_tokens ?? 0, tokensPerSecond: d.timings?.predicted_per_second };
+    const toolCalls = readToolCalls(d.choices?.[0]?.message?.tool_calls);
+    return { content: d.choices?.[0]?.message?.content ?? "", promptTokens: d.usage?.prompt_tokens ?? 0, completionTokens: d.usage?.completion_tokens ?? 0, tokensPerSecond: d.timings?.predicted_per_second, ...(toolCalls.length ? { toolCalls } : {}) };
   }
 
   /** Tokens per second of the last answer, as the engine measured it. */

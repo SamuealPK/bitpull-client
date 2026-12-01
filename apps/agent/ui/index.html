@@ -3168,7 +3168,8 @@ $("chat-input").addEventListener("keydown", (e) => { if (!quick && e.key === "En
 // ---- quick commands in the chat: "/", ":", "?" and the keys of the box (see quick.js) ----------------------
 const chatSay = (text, kind) => { const line = $("qc-chat-line"); line.textContent = text || ""; line.classList.toggle("warn", kind === "warn"); };
 const openPanelAt = (section) => { showView("panel"); setTimeout(() => openSection(section), 120); };
-const chatText = () => (chat ? chat.messages : []).filter((m) => m.content).map((m) => `${m.role === "user" ? "> " : ""}${m.content}`).join("\n\n");
+// Markdown, as other AI apps export a conversation.
+const chatText = () => [`# ${(chat && chat.title) || "BitPull chat"}`, "", ...(chat ? chat.messages : []).filter((m) => m.content).map((m) => `## ${m.role === "user" ? "You" : (chat && chat.model) || "AI"}\n\n${m.content}\n`)].join("\n");
 const CHAT_COMMANDS = {
   clear: (name) => { startChat(); if (name) { chat = newChat(); chat.title = name.slice(0, 60); } },
   rename: async (name) => {
@@ -3178,7 +3179,7 @@ const CHAT_COMMANDS = {
     await saveCurrentChat();
     chatSay(t("qc.renamed"));
   },
-  export: (file) => window.BitPullQuick.download(file || `${(chat && chat.title) || "bitpull-chat"}.txt`.replace(/[\\/:*?"<>|]/g, "_"), chatText()),
+  export: (file) => window.BitPullQuick.download(file || `${(chat && chat.title) || "bitpull-chat"}.md`.replace(/[\\/:*?"<>|]/g, "_"), chatText()),
   copy: async (n) => {
     const list = (chat ? chat.messages : []).filter((m) => m.role === "assistant" && !m.error && m.content);
     const m = list[list.length - Math.max(1, Number(n) || 1)];
@@ -3200,7 +3201,8 @@ const CHAT_COMMANDS = {
   bug: () => api("/api/open", { url: "https://bitpull.cloud/help" }).catch(() => window.open("https://bitpull.cloud/help")),
   feedback: () => api("/api/open", { url: "https://bitpull.cloud/help" }).catch(() => window.open("https://bitpull.cloud/help")),
   login: () => openPanelAt("credits.title"),
-  logout: () => openPanelAt("credits.title"),
+  // Straight to "Log out?" (then the login page, also for another account).
+  logout: () => { openPanelAt("credits.title"); setTimeout(() => $("logout").click(), 0); },
   plans: () => { openPanelAt("credits.title"); setTimeout(() => { plansAsked = true; $("plan-cards").hidden = false; }, 200); },
   topup: () => openPanelAt("credits.title"),
   phone: () => openPanelAt("remote.title"),

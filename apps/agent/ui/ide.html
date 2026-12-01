@@ -11,7 +11,7 @@
 // for a cookie that opens its own files (the editor), then loads them.
 (function () {
   var p = new URLSearchParams(location.hash.slice(1));
-  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", preview: p.get("preview") === "1" };
+  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", agent: p.get("agent") || "", preview: p.get("preview") === "1" };
   fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
     if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
     // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.
@@ -88,7 +88,7 @@
         <div class="pad">
           <div id="git-branch" class="muted small"></div>
           <textarea id="git-message" rows="2" data-i18n-placeholder="ide.git.message"></textarea>
-          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-ai-message" data-i18n="ide.git.ai" data-tip="tip.ide.git.ai"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
+          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-ai-message" data-i18n="ide.git.ai" data-tip="tip.ide.git.ai"></button><button class="ghost" id="git-ai-pr" data-i18n="ide.git.pr" data-tip="tip.ide.git.pr"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
         </div>
         <div class="sub-head" data-i18n="ide.git.staged"></div>
         <ul id="git-staged" class="list"></ul>
@@ -144,7 +144,9 @@
       <div id="tabs-row"><div id="tabs" role="tablist"></div><div class="tabs-acts"><button class="ib" id="split-editor" data-tip="tip.ide.split" data-icon="split"></button><button class="ib" id="editor-more" data-tip="tip.ide.more" data-icon="more"></button></div></div>
       <div id="crumbs" class="muted"></div>
       <div id="review" hidden>
-        <span id="review-title"></span><span class="grow"></span>
+        <span id="review-title"></span>
+        <span id="review-files" hidden><button class="ib" id="review-prev" data-tip="tip.ide.review.prev" data-icon="back"></button><span id="review-pos" class="muted small"></span><button class="ib" id="review-next" data-tip="tip.ide.review.next" data-icon="chevron-right"></button><button class="ghost" id="review-keep-all" data-i18n="ide.review.keepall" data-tip="tip.ide.review.keepall"></button><button class="ghost" id="review-undo-all" data-i18n="ide.review.undoall" data-tip="tip.ide.review.undoall"></button></span>
+        <span class="grow"></span>
         <span id="review-hunks"></span>
         <button class="primary" id="review-accept" data-tip="tip.ide.review.accept"></button>
         <button class="ghost" id="review-reject" data-tip="tip.ide.review.reject"></button>
@@ -163,6 +165,7 @@
             <button class="ib" id="pv-reload" data-tip="tip.ide.pv.reload" data-icon="refresh"></button>
             <button class="ib pv-edit-btn" id="pv-edit" data-tip="tip.ide.pv.edit" data-icon="pointer"><span data-i18n="ide.pv.edit.label"></span></button>
             <button class="ib pv-edit-btn" id="pv-draw" data-tip="tip.ide.pv.draw" data-icon="pen"><span data-i18n="ide.pv.draw.label"></span></button>
+            <button class="ib pv-edit-btn" id="pv-phone" data-tip="tip.ide.pv.phone" data-icon="phone" hidden><span data-i18n="ide.pv.phone.label"></span></button>
             <div class="field grow"><input type="text" id="pv-url" spellcheck="false" data-i18n-placeholder="ide.pv.url"></div>
             <div class="seg pv-devices" role="group">
               <button data-device="desktop" class="on" data-tip="tip.ide.pv.desktop" data-icon="desktop"></button>
@@ -221,6 +224,7 @@
       </div>
       <div class="agent-title"><span id="agents-toggle" class="muted small"></span></div>
       <div id="agent-worktree" class="agent-worktree small" hidden></div>
+      <div id="agent-todos" class="agent-todos small" hidden><div class="agent-todos-head"><span data-i18n="ide.todos.title"></span><span id="agent-todos-count" class="muted"></span></div><ol id="agent-todos-list"></ol></div>
       <div id="agent-log"></div>
       <div id="agent-pending" hidden></div>
       <div id="agent-limit" hidden><strong data-i18n="ide.limit.title"></strong><p id="agent-limit-text" class="small"></p>

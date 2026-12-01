@@ -35,6 +35,7 @@
     ["verify", [], "code", ""],
     ["debug", [], "code", "[description]"],
     ["tasks", ["bashes"], "agents", "", true],
+    ["best-of", ["bestof", "compare"], "agents", "<request>", true],
     ["loop", ["proactive"], "agents", "[interval] [prompt] | stop", true],
     ["skills", [], "extensions", "", true],
     ["reload-skills", [], "extensions", "", true],
@@ -258,6 +259,35 @@
     let kind = null; // "slash" | "emoji" | "history"
     let emojiStart = -1;
     const queue = [];
+    // The messages waiting while the model works, shown above the box (as Cursor): each can be taken back.
+    const queued = document.createElement("div");
+    queued.className = "qc-queue";
+    queued.hidden = true;
+    host.appendChild(queued);
+    function drawQueue() {
+      queued.replaceChildren();
+      queued.hidden = !queue.length;
+      queue.forEach((text, i) => {
+        const row = document.createElement("div");
+        row.className = "qc-q";
+        const label = document.createElement("span");
+        label.textContent = text.length > 140 ? `${text.slice(0, 139)}…` : text;
+        const back = document.createElement("button");
+        back.type = "button";
+        back.textContent = "×";
+        back.dataset.tip = "tip.qc.unqueue";
+        back.title = t("tip.qc.unqueue");
+        // Taken back: out of the queue and into the box again, to change or send later.
+        back.addEventListener("click", () => {
+          queue.splice(i, 1);
+          if (!input.value.trim()) input.value = text;
+          drawQueue();
+          o.say(queue.length ? t("qc.queued", { n: queue.length }) : "", "info");
+        });
+        row.append(label, back);
+        queued.append(row);
+      });
+    }
     let pendingInvisible = null;
     let chord = null;
     let chordTimer = 0;
@@ -415,6 +445,7 @@
 
     function enqueue(text) {
       queue.push(text);
+      drawQueue();
       o.say(t("qc.queued", { n: queue.length }), "info");
     }
 
@@ -425,9 +456,11 @@
       o.say("", "info");
       while (queue.length && !o.busy()) {
         const next = queue.shift();
+        drawQueue();
         await dispatch(next);
         if (o.busy()) break;
       }
+      drawQueue();
       if (queue.length) o.say(t("qc.queued", { n: queue.length }), "info");
     }
 
@@ -609,7 +642,7 @@
         case "chat:cycleMode": return o.cycleMode && o.cycleMode();
         // Send now: what is in the box joins the queue, the model stops, and the queue goes at once.
         case "chat:sendNow":
-          if (v.trim()) { remember(v.trim()); queue.push(v.trim()); setValue(""); }
+          if (v.trim()) { remember(v.trim()); queue.push(v.trim()); drawQueue(); setValue(""); }
           if (o.busy()) { if (o.interrupt) o.interrupt(); return; }
           return void idle();
         case "edit:lineStart": return input.setSelectionRange(lineStart(v, c), lineStart(v, c));
@@ -662,6 +695,12 @@
   .qc-panel dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:8px 0 0; }
   .qc-panel dt { font-family:ui-monospace, Menlo, Consolas, monospace; }
   .qc-panel dd { margin:0; color:var(--muted, #a2a19b); }
+  .qc-queue { position:absolute; left:0; right:0; bottom:calc(100% + 6px); z-index:39; display:flex; flex-direction:column; gap:4px; }
+  .qc-q { display:flex; gap:8px; align-items:center; padding:5px 6px 5px 10px; border-radius:9px; font-size:12px; border:1px dashed var(--line, var(--border, #33363f));
+    background:var(--surface, var(--bg2, #1f2128)); color:var(--muted, #a2a19b); }
+  .qc-q span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .qc-q button { border:0; background:none; color:inherit; cursor:pointer; font-size:15px; line-height:1; padding:2px 6px; border-radius:6px; }
+  .qc-q button:hover { background:color-mix(in srgb, var(--accent, #7f95ff) 22%, transparent); }
   textarea.qc-shell { border-color:var(--warn, #e0a64b) !important; box-shadow:inset 3px 0 0 var(--warn, #e0a64b); font-family:ui-monospace, Menlo, Consolas, monospace; }
   @media (max-width:720px) { .qc-menu li { min-height:40px; } .qc-menu .qc-desc { white-space:normal; } }`;
   document.head.appendChild(css);

@@ -31,7 +31,7 @@ function register() {
       note.remove();
       note = null;
     }
-    term = mountTerminal(host, { cwd: opts.folder, token: opts.token, t: opts.t, fontSize: opts.phone ? 12 : 13, keep: true, watch: !opts.phone, onPhone: opts.onPhone });
+    term = mountTerminal(host, { cwd: opts.folder, token: opts.token, t: opts.t, fontSize: opts.phone ? 12 : 13, keep: true, watch: !opts.phone, onPhone: opts.onPhone, onAsk: opts.ask });
   };
   ide.terminal.register({
     mount(container, o) {

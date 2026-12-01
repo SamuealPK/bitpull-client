@@ -551,8 +551,8 @@ export class CoordinatorClient {
   setUnrestricted(body: { allowed: true; adult: true; acceptRules: true } | { allowed: false }) {
     return this.call<{ ok: true; allowed: boolean }>("POST", "/v1/rented/unrestricted", body);
   }
-  aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean }) {
-    return this.call<{ model: string; content: string; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
+  aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean; tools?: { name: string; description: string; parameters: Record<string, unknown> }[] }) {
+    return this.call<{ model: string; content: string; toolCalls?: { name: string; arguments: Record<string, unknown> }[]; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
       "POST", "/v1/ai/chat", body, 300_000);
   }
   aiImages(body: { model: string; prompt: string; size?: string }) {

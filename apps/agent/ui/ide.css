@@ -104,7 +104,7 @@ button.tb.search span.muted { overflow: hidden; text-overflow: ellipsis; white-s
 .pane-body { overflow: auto; min-height: 0; flex: 1; display: none; }
 .pane.open .pane-body { display: block; }
 .pane-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sub-head { padding: 6px 12px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
+.sub-head { display: flex; justify-content: space-between; gap: 8px; padding: 6px 12px 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); }
 
 /* ---- lists and the tree ---- */
 #ide ul.list, #ide ul.tree, #modal ul.list, #menu ul { list-style: none; margin: 0; padding: 0; }
@@ -618,3 +618,24 @@ body:has(#ide.vscode) #sb-pos, body:has(#ide.vscode) #sb-lang, body:has(#ide.vsc
 .ev.user { position: relative; }
 .ev.user .restore { position: absolute; top: 2px; right: 2px; opacity: 0; font-size: 12px; min-height: 18px; padding: 0 6px; }
 .ev.user:hover .restore, .ev.user .restore:focus { opacity: .8; }
+
+/* The agent's list of steps, above its log. */
+.agent-todos { margin: 6px 10px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); max-height: 30vh; overflow: auto; }
+.agent-todos-head { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
+.agent-todos ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.agent-todos li { display: flex; gap: 8px; align-items: baseline; color: var(--muted); }
+.agent-todos li.now { color: var(--text); font-weight: 600; }
+.agent-todos li.done span:last-child { text-decoration: line-through; }
+.agent-todos .tick { width: 14px; flex: 0 0 auto; text-align: center; color: var(--accent); }
+
+/* /usage: the person's own statistics. */
+.stat-row { display: flex; justify-content: space-between; gap: 16px; padding: 3px 0; }
+.stat-bars { display: flex; align-items: flex-end; gap: 2px; height: 44px; margin: 10px 0; }
+.stat-bars span { flex: 1; background: var(--accent); border-radius: 2px 2px 0 0; opacity: .8; }
+.stat-models { margin-top: 8px; }
+.pr-text { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+#review-files { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+#review-files[hidden] { display: none; }
+.bo-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+.bo-row pre { max-height: 140px; overflow: auto; margin: 6px 0; }
+.phone-qr { display: block; width: 220px; height: 220px; margin: 8px auto; background: #fff; padding: 6px; border-radius: 10px; }

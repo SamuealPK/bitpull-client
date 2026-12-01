@@ -1,15 +1,19 @@
 import { appVersion, updateLine } from "./updatenote.js";
 import { spawn } from "node:child_process";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { authorisedFolder, saveConfig, type Config } from "./config.js";
+import { authorisedFolder, bitpullHome, saveConfig, type Config } from "./config.js";
 import { ProjectManager, type ProjectEvent } from "./projects.js";
 import { openInBrowser } from "./setup.js";
 import { expandSkill, listSkills, SkillTrustError, trustSkill } from "./quick.js";
-import { dim, loadHistory, modelLine, pickModel, saveHistory, spinner, termModels, type TermModel } from "./termchat.js";
+import { copyToClipboard, dim, loadHistory, modelLine, pickModel, saveHistory, spinner, termModels, type TermModel } from "./termchat.js";
 import { box, bullet, c, changeSummary, renderDiff, renderMarkdown, renderPlainDiff, result, TIPS, took, userBlock } from "./termrender.js";
 import type { AgentContext } from "./tools.js";
 import { Tui, type TuiCommand } from "./tui.js";
+import { termLogin, termLogout } from "./termlogin.js";
+import { stats } from "./stats.js";
 
 /**
  * The agent of Projects in the terminal, on the folder the person is in: "bitpull code".
@@ -39,12 +43,20 @@ const BUILTIN: TuiCommand[] = [
   { name: "compact", args: "[focus]", desc: "summarise the conversation to make room" },
   { name: "btw", args: "<question>", desc: "a side question, kept out of the conversation", immediate: true },
   { name: "recap", desc: "what was done and what is left", immediate: true },
+  { name: "export", args: "[file]", desc: "save the conversation as a Markdown file", immediate: true },
+  { name: "copy", desc: "copy the agent's last answer", immediate: true },
+  { name: "todos", desc: "the agent's list of steps for this request", immediate: true },
+  { name: "memory", desc: "where the instructions and memories it follows are", immediate: true },
+  { name: "add-dir", args: "<folder>", desc: "let the agent also work in another folder, for this session", immediate: true },
+  { name: "usage", args: "[days]", desc: "what the AI wrote for you, with which models, for how much (also /stats)", immediate: true },
   { name: "context", desc: "how full the conversation is", immediate: true },
   { name: "undo", desc: "put the project back as it was before the agent's changes" },
   { name: "diff", desc: "the changes not committed (git diff)", immediate: true },
   { name: "clear", desc: "a new conversation (the model can be chosen again)" },
   { name: "skills", desc: "your custom commands", immediate: true },
   { name: "status", desc: "model, mode, limits and use", immediate: true },
+  { name: "login", args: "[github|google]", desc: "log in, also with another account (approve a code on the website)", immediate: true },
+  { name: "logout", desc: "log this computer out of its account", immediate: true },
   { name: "help", desc: "commands and keys", immediate: true },
   { name: "exit", desc: "leave (also Ctrl+C twice)", immediate: true },
 ];
@@ -65,6 +77,7 @@ const NOTES: Record<string, string> = {
   memory_refused: "not remembered",
   hook: "hook {code}",
   restarted: "BitPull restarted: the agent is back with its history",
+  diagnostics: "the language server reports {code} errors in the file just changed: the agent fixes them",
   plan_only: "plan mode: {code} not done (switch mode with shift+tab, then ask it to carry out the plan)",
   delegated: "started a sub-agent: {code}",
   delegated_done: "all {code} sub-agents finished",
@@ -193,6 +206,8 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
   const print = async (e: ProjectEvent, v: View) => {
     if (e.kind === "user") return;
     if (e.kind === "assistant") return tui.print(`\n${bullet(renderMarkdown(e.text ?? ""), c.accent)}`);
+    // The agent's list of steps, each time it changes.
+    if (e.kind === "todo") return tui.print(c.gray((e.text ?? "").split("\n").map((l) => `  ${l}`).join("\n")));
     if (e.kind === "output") {
       output += e.text ?? "";
       return;
@@ -277,6 +292,20 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
               { label: "No", hint: "esc", value: "no" },
             ], { footer: "Enter to choose · 1-3 · Esc for no" });
             pm.approve({ id: session.id, action: p.id, approved: choice === "project" || choice === "all", scope: choice ?? undefined });
+          } else if ((p.type as string) === "folder") {
+            const folder = (p as { folder?: string }).folder ?? "";
+            tui.print(`\n${box([c.bold("Use another folder"), "", `  ${folder}`, c.gray("  outside this project: the agent may read and change files there")], c.yellow)}`);
+            const choice = await tui.pick("Allow it?", [
+              { label: "Only for this agent", value: "once" },
+              { label: "Always (add it to your projects)", value: "always" },
+              { label: "No", hint: "esc", value: "no" },
+            ], { footer: "Enter to choose · Esc for no" });
+            pm.approve({ id: session.id, action: p.id, approved: choice === "once" || choice === "always", scope: choice ?? undefined });
+          } else if ((p.type as string) === "site") {
+            const site = (p as { site?: string }).site ?? "";
+            tui.print(`\n${box([c.bold("Use a site in your browser"), "", `  ${site}`, c.gray("  through BitPull's browser extension; allowed from now on (Control panel › Browser)")], c.yellow)}`);
+            const yes = await tui.confirm(`Allow the agent to use ${site}?`, "Yes", "No");
+            pm.approve({ id: session.id, action: p.id, approved: yes });
           } else if (p.type === "tool") {
             tui.print(`\n${box([c.bold("Use tool"), "", `  ${(p as { tool?: string }).tool ?? ""}`, c.gray(`  ${((p as { args?: string }).args ?? "{}").slice(0, 300)}`)], c.yellow)}`);
             const yes = await tui.confirm("Do you want to use this tool?", "Yes", "No, and tell the agent what to do differently");
@@ -442,6 +471,53 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
           if (session) await pm.close({ id: session.id }).catch(() => {});
           session = null;
           return tui.print(result("new conversation"));
+        case "copy": {
+          const v = session ? ((await pm.state({ id: session.id, after: 0 })) as View) : null;
+          const last = v ? [...v.events].reverse().find((e) => e.kind === "assistant") : null;
+          if (!last?.text) return tui.print(c.gray("  No answer yet."));
+          return tui.print(c.gray((await copyToClipboard(last.text)) ? "  Copied." : "  Could not copy here."));
+        }
+        case "todos": {
+          const v = session ? ((await pm.state({ id: session.id, after: 0 })) as View & { todos?: { text: string; done: boolean }[] }) : null;
+          const list = v?.todos ?? [];
+          if (!list.length) return tui.print(c.gray("  No list of steps for this request (the agent writes one for tasks of 3 steps or more)."));
+          const next = list.findIndex((i) => !i.done);
+          return tui.print(list.map((i, k) => `  ${i.done ? c.green("✓") : k === next ? c.accent("›") : c.gray("○")} ${i.text}`).join("\n"));
+        }
+        case "memory": {
+          const files = ["BITPULL.md", "AGENTS.md", "CLAUDE.md", ".cursorrules"].filter((f) => existsSync(join(folder!, f)));
+          return tui.print(
+            `  This project: ${files.length ? files.map((f) => join(folder!, f)).join(", ") : `none yet (/init writes ${join(folder!, "BITPULL.md")})`}\n  All your projects: ${join(bitpullHome(), "BITPULL.md")}${existsSync(join(bitpullHome(), "BITPULL.md")) ? "" : " (none yet)"}\n  The agent adds to them when you say yes to "remember this".`,
+          );
+        }
+        case "add-dir": {
+          if (!arg) return tui.print(c.gray("  Write the folder after /add-dir."));
+          const dir = await realpath(arg.replace(/^~(?=$|[\\/])/, homedir())).catch(() => null);
+          if (!dir || !(await stat(dir)).isDirectory()) return tui.print(c.red("  Not a folder."));
+          // A new list for this session only: the saved settings keep the person's own projects as they are.
+          if (!local.config.folders.includes(dir)) local.config.folders = [...local.config.folders, dir];
+          return tui.print(c.gray(`  The agent may also work in ${dir} (full paths), for this session.`));
+        }
+        case "usage":
+        case "stats":
+        case "cost": {
+          const r = await stats.summary(Math.min(365, Math.max(1, Number(arg) || 30)));
+          return tui.print(
+            `Last ${r.days} days (kept on this computer only)\n  requests to the agent ${r.requests} · lines +${r.added} −${r.removed} in ${r.files} files · Cmd+K edits ${r.inline} · credits ${r.credits}` +
+              (r.models.length ? `\n  models: ${r.models.slice(0, 6).map((m) => `${m.name} ${m.requests}`).join(" · ")}` : ""),
+          );
+        }
+        case "export": {
+          if (!session) return tui.print(c.gray("  Nothing to save yet."));
+          const md = pm.exportMarkdown({ id: session.id });
+          const file = arg || `${md.title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 60) || "bitpull-agent"}.md`;
+          await writeFile(file, md.markdown + "\n");
+          return tui.print(c.gray(`  Saved to ${file}`));
+        }
+        case "login":
+          return termLogin(ctx, (s) => tui.print(c.gray(s)), arg || undefined).catch((err: Error) => tui.print(c.red(`  ${err.message}`)));
+        case "logout":
+          return termLogout(ctx, (s) => tui.print(c.gray(s)));
         case "status": {
           const v = session ? ((await pm.state({ id: session.id, after: cursor })) as View) : null;
           return tui.print(

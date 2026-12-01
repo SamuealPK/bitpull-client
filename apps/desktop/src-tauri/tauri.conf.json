@@ -51,6 +51,14 @@
       "nsis": {
         "installerHooks": "./windows/hooks.nsh"
       }
+    },
+    "linux": {
+      "deb": {
+        "desktopTemplate": "./linux/bitpull.desktop"
+      },
+      "rpm": {
+        "desktopTemplate": "./linux/bitpull.desktop"
+      }
     }
   },
   "plugins": {

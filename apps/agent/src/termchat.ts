@@ -11,6 +11,7 @@ import { chatTurn, saveChat } from "./chats.js";
 import { chatModels, type AgentContext } from "./tools.js";
 import { box, bullet, c, renderMarkdown, TIPS, took, userBlock } from "./termrender.js";
 import { Tui, type TuiCommand } from "./tui.js";
+import { termLogin, termLogout } from "./termlogin.js";
 
 /**
  * The network's models in the terminal, as "claude" or "kimi" would be: "bitpull chat [model]".
@@ -171,10 +172,12 @@ const CHAT_COMMANDS: TuiCommand[] = [
   { name: "revoke", args: "", desc: "take back the permission given for this task" },
   { name: "btw", args: "<question>", desc: "a quick side question, kept out of the conversation", immediate: true },
   { name: "copy", desc: "copy the last answer", immediate: true },
-  { name: "export", args: "[file]", desc: "save the conversation as a text file", immediate: true },
+  { name: "export", args: "[file]", desc: "save the conversation as a Markdown file", immediate: true },
   { name: "system", args: "[text]", desc: "instructions for the model (empty: none)", immediate: true },
   { name: "mine", desc: "only your own computers, on or off", immediate: true },
   { name: "status", desc: "model, account and credits", immediate: true },
+  { name: "login", args: "[github|google]", desc: "log in, also with another account (approve a code on the website)", immediate: true },
+  { name: "logout", desc: "log this computer out of its account", immediate: true },
   { name: "help", desc: "commands and keys", immediate: true },
   { name: "exit", desc: "leave (also Ctrl+C twice)", immediate: true },
 ];
@@ -368,6 +371,10 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
         }
         case "status":
           return tui.print(`${modelLine(model!)}\n${me ? `Account ${me.email}${credits()}` : ""}${system ? `\nInstructions: ${system.slice(0, 200)}` : ""}`);
+        case "login":
+          return termLogin(ctx, (s) => tui.print(c.gray(s)), arg || undefined).catch((err: Error) => tui.print(c.red(`  ${err.message}`)));
+        case "logout":
+          return termLogout(ctx, (s) => tui.print(c.gray(s))).then(() => void (me = null));
         case "clear":
         case "new":
           messages = [];
@@ -386,8 +393,8 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
           return tui.print(c.gray((await copyToClipboard(last.content)) ? "  Copied." : "  Could not copy here."));
         }
         case "export": {
-          const file = arg || `bitpull-chat-${new Date().toISOString().slice(0, 10)}.txt`;
-          await writeFile(file, messages.map((m) => `${m.role === "user" ? "> " : ""}${m.content}`).join("\n\n") + "\n");
+          const file = arg || `bitpull-chat-${new Date().toISOString().slice(0, 10)}.md`;
+          await writeFile(file, [`# ${title || "BitPull chat"}`, "", ...messages.map((m) => `## ${m.role === "user" ? "You" : model?.name ?? "AI"}\n\n${m.content}\n`)].join("\n"));
           return tui.print(c.gray(`  Saved to ${file}`));
         }
         case "btw": {

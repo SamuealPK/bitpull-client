@@ -6,7 +6,38 @@ import { bitpullHome, type AiLimits } from "./config.js";
 import { lemonade, lemonadeError } from "./lemonade.js";
 
 /** What a requester sends (encrypted) for each task; merged with the public job spec. */
+/** A tool the model may call (the Projects agent, as Cursor's), and a call it made. */
+export interface ToolDef {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+export interface ToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+}
+const asOpenAiTools = (tools: ToolDef[]) => tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
+/** Calls as engines send them: arguments as an object (Ollama) or as JSON text (OpenAI-style). */
+export function readToolCalls(list: unknown): ToolCall[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((c: { function?: { name?: string; arguments?: unknown } }) => {
+    const name = c?.function?.name;
+    if (!name) return [];
+    let args = c.function!.arguments;
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args || "{}");
+      } catch {
+        args = {};
+      }
+    }
+    return [{ name, arguments: (args && typeof args === "object" ? args : {}) as Record<string, unknown> }];
+  });
+}
+
 export interface AiJob {
+  /** Tools the model may call; an engine or model without tools answers in words instead. */
+  tools?: ToolDef[];
   model: string;
   task?: AiTask;
   units?: number;
@@ -75,7 +106,7 @@ async function lemon(path: string, body: unknown, signal: AbortSignal): Promise<
 
 /** Runs one AI job on this computer's runtimes (Ollama or Lemonade). */
 /** Set while the app runs: answers jobs for a group of the owner's computers. */
-export const groupEngine: { chat?: (spec: AiJob, signal: AbortSignal) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond?: number }> } = {};
+export const groupEngine: { chat?: (spec: AiJob, signal: AbortSignal) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond?: number; toolCalls?: ToolCall[] }> } = {};
 
 export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: string, signal: AbortSignal): Promise<TaskOutcome> {
   const started = Date.now();
@@ -86,7 +117,7 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
     if (!groupEngine.chat) return { ok: false, usage: {}, error: "group_not_ready: stopped" };
     try {
       const r = await groupEngine.chat(spec, sig);
-      return { ok: true, result: { content: r.content, usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, tokensPerSecond: r.tokensPerSecond } }, usage: { seconds: seconds(), promptTokens: r.promptTokens, completionTokens: r.completionTokens } };
+      return { ok: true, result: { content: r.content, ...(r.toolCalls?.length ? { toolCalls: r.toolCalls } : {}), usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens, tokensPerSecond: r.tokensPerSecond } }, usage: { seconds: seconds(), promptTokens: r.promptTokens, completionTokens: r.completionTokens } };
     } catch (err) {
       return { ok: false, usage: { seconds: seconds() }, error: (err as Error).message };
     }
@@ -107,15 +138,29 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
         // answer: answer directly unless the requester asks for reasoning.
         think: spec.think ?? false,
         options: { num_predict: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) },
+        ...(spec.tools?.length ? { tools: asOpenAiTools(spec.tools) } : {}),
       };
       let d: Record<string, any>;
-      try {
-        d = await ollama(ollamaUrl, "/api/chat", body, sig);
-      } catch (err) {
-        // Models without a reasoning mode (or older Ollama) may reject the "think" option.
-        if (!/think/i.test((err as Error).message)) throw err;
-        const { think: _t, ...plain } = body;
-        d = await ollama(ollamaUrl, "/api/chat", plain, sig);
+      let tools = !!spec.tools?.length;
+      for (let tries = 0; ; tries++) {
+        try {
+          d = await ollama(ollamaUrl, "/api/chat", body, sig);
+          break;
+        } catch (err) {
+          const m = (err as Error).message;
+          // A model without tools ("does not support tools"): it answers in words, and the agent reads them.
+          if (tools && /tool/i.test(m) && tries < 2) {
+            delete (body as { tools?: unknown }).tools;
+            tools = false;
+            continue;
+          }
+          // Models without a reasoning mode (or older Ollama) may reject the "think" option.
+          if (/think/i.test(m) && "think" in body && tries < 2) {
+            delete (body as { think?: unknown }).think;
+            continue;
+          }
+          throw err;
+        }
       }
       const usage = { seconds: seconds(), promptTokens: d.prompt_eval_count ?? 0, completionTokens: d.eval_count ?? 0 };
       const content = d.message?.content ?? "";
@@ -127,6 +172,7 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
           content: content || (reasoning ? `[The model used all ${usage.completionTokens} tokens reasoning before answering; raise maxTokens. Its reasoning so far:]\n${reasoning}` : ""),
           ...(reasoning && spec.think ? { reasoning } : {}),
           truncated: d.done_reason === "length",
+          ...(readToolCalls(d.message?.tool_calls).length ? { toolCalls: readToolCalls(d.message?.tool_calls) } : {}),
           usage: { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens },
         },
         usage,

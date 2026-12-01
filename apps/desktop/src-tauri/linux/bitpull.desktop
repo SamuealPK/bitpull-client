@@ -1,0 +1,60 @@
+[Desktop Entry]
+Categories={{categories}}
+{{#if comment}}
+Comment={{comment}}
+{{/if}}
+Exec={{exec}}
+StartupWMClass={{exec}}
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application
+{{#if mime_type}}
+MimeType={{mime_type}}
+{{/if}}
+Actions=new-window;chat;projects;
+
+[Desktop Action new-window]
+Name=New Window
+Name[it]=Nuova finestra
+Name[es]=Nueva ventana
+Name[fr]=Nouvelle fenêtre
+Name[de]=Neues Fenster
+Name[pt]=Nova janela
+Name[ru]=Новое окно
+Name[zh]=新建窗口
+Name[hi]=नई विंडो
+Name[bn]=নতুন উইন্ডো
+Name[ar]=نافذة جديدة
+Name[id]=Jendela baru
+Exec={{exec}} --bitpull-open=new-window
+
+[Desktop Action chat]
+Name=New Chat
+Name[it]=Nuova chat
+Name[es]=Nuevo chat
+Name[fr]=Nouvelle discussion
+Name[de]=Neuer Chat
+Name[pt]=Novo chat
+Name[ru]=Новый чат
+Name[zh]=新建聊天
+Name[hi]=नई चैट
+Name[bn]=নতুন চ্যাট
+Name[ar]=محادثة جديدة
+Name[id]=Obrolan baru
+Exec={{exec}} --bitpull-open=chat
+
+[Desktop Action projects]
+Name=Projects
+Name[it]=Progetti
+Name[es]=Proyectos
+Name[fr]=Projets
+Name[de]=Projekte
+Name[pt]=Projetos
+Name[ru]=Проекты
+Name[zh]=项目
+Name[hi]=प्रोजेक्ट
+Name[bn]=প্রজেক্ট
+Name[ar]=المشاريع
+Name[id]=Proyek
+Exec={{exec}} --bitpull-open=projects

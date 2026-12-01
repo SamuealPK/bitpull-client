@@ -159,10 +159,10 @@ async function localExtensions(dir: string) {
   return { extensions: [...byId.values()], skipped };
 }
 
-export async function findEditors(home = homedir()): Promise<{ id: EditorId; name: string }[]> {
+export async function findEditors(home = homedir(), env: NodeJS.ProcessEnv = process.env): Promise<{ id: EditorId; name: string }[]> {
   const found: { id: EditorId; name: string }[] = [];
   for (const e of EDITORS) {
-    const p = editorPaths(e.id, platform(), home);
+    const p = editorPaths(e.id, platform(), home, env);
     const has = await Promise.all([readFile(join(p.user, "settings.json")).then(() => true, () => false), readdir(p.extensions).then((l) => l.length > 0, () => false)]);
     if (has.some(Boolean)) found.push({ id: e.id, name: e.name });
   }

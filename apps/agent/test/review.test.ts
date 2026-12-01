@@ -71,3 +71,23 @@ describe("review comments on the lines (as Bugbot)", () => {
     expect([...commentableLines(diff).get("src/a.ts")!]).toEqual([1, 2, 3, 4]);
   });
 });
+
+describe("review --fix and --describe", () => {
+  it("applies only fixes whose text is found exactly once, and never outside the folder", async () => {
+    const { applyFixes, parseFixes } = await import("../src/review.js");
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-fix-")));
+    writeFileSync(join(dir, "a.ts"), "const x = 1;\nconst y = x + x;\n");
+    const fixes = parseFixes(`ok {"fixes":[{"path":"a.ts","find":"const x = 1;","replace":"const x = 2;","why":"wrong"},{"path":"a.ts","find":"x","replace":"z","why":"ambiguous"},{"path":"../etc/passwd","find":"a","replace":"b","why":"outside"}]}`);
+    expect(fixes.map((f) => f.why)).toEqual(["wrong", "ambiguous"]);
+    const r = await applyFixes(dir, fixes);
+    expect(r.applied.map((f) => f.why)).toEqual(["wrong"]);
+    expect(r.skipped.map((f) => f.why)).toEqual(["ambiguous"]);
+    expect(execFileSync("cat", [join(dir, "a.ts")]).toString()).toBe("const x = 2;\nconst y = x + x;\n");
+  });
+
+  it("reads a pull request's title and description, also when the model answers in plain text", async () => {
+    const { parseDescription } = await import("../src/review.js");
+    expect(parseDescription('{"title":"Add login","body":"## Summary\\nIt adds login."}')).toEqual({ title: "Add login", body: "## Summary\nIt adds login." });
+    expect(parseDescription("# Add login\n\nIt adds login.")).toEqual({ title: "Add login", body: "It adds login." });
+  });
+});

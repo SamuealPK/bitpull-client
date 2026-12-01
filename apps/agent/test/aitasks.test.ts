@@ -43,6 +43,10 @@ beforeAll(async () => {
         return res.end(JSON.stringify({ message: { content: "", thinking: "Sto ragionando…" }, prompt_eval_count: 38, eval_count: 1024, done_reason: "length" }));
       }
       if (body.think !== undefined && body.model === "old-model") return res.end(JSON.stringify({ error: '"old-model" does not support thinking' }));
+      // Native tool calling: a model that calls a tool, and one that does not support tools.
+      if (body.model === "tool-model") return res.end(JSON.stringify({ message: { content: "", tool_calls: body.tools ? [{ function: { name: body.tools[0].function.name, arguments: { path: "a.txt" } } }] : [] }, prompt_eval_count: 9, eval_count: 3 }));
+      if (body.model === "no-tool-model" && body.tools) return res.end(JSON.stringify({ error: "registry.ollama.ai/library/no-tool-model does not support tools" }));
+      if (body.model === "no-tool-model") return res.end(JSON.stringify({ message: { content: '{"action":"read_file","path":"a.txt"}' }, prompt_eval_count: 9, eval_count: 3 }));
       res.end(JSON.stringify({ message: { content: `seen ${body.messages[0].images?.length ?? 0} image(s)` }, prompt_eval_count: 10, eval_count: 5 }));
     });
   });
@@ -108,5 +112,18 @@ describe("AI tasks on the lender's computer", () => {
     expect(await aiLimitReached({ ...NO_AI_LIMITS, day: { requests: 2, tokens: null } }, now)).toBe("day_requests");
     expect(await aiLimitReached({ ...NO_AI_LIMITS, week: { requests: null, tokens: 1500 } }, now)).toBe("week_tokens");
     expect(await aiLimitReached({ ...NO_AI_LIMITS, month: { requests: 3, tokens: null } }, now)).toBe("month_requests");
+  });
+});
+
+describe("native tool calling on the computer that runs the model", () => {
+  const tools = [{ name: "read_file", description: "read a file", parameters: { type: "object", properties: { path: { type: "string" } } } }];
+  it("passes the tools to Ollama and sends back the calls; a model without tools answers in words instead", async () => {
+    const stop = new AbortController().signal;
+    const a = await runAiTask({ model: "tool-model", messages: [{ role: "user", content: "read a" }], tools }, 30, ollamaUrl, stop);
+    expect(a.ok && (a.result as { toolCalls?: unknown }).toolCalls).toEqual([{ name: "read_file", arguments: { path: "a.txt" } }]);
+    const b = await runAiTask({ model: "no-tool-model", messages: [{ role: "user", content: "read a" }], tools }, 30, ollamaUrl, stop);
+    expect(b.ok).toBe(true);
+    expect((b.result as { content: string; toolCalls?: unknown }).content).toContain('"action":"read_file"');
+    expect((b.result as { toolCalls?: unknown }).toolCalls).toBeUndefined();
   });
 });

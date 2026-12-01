@@ -1,4 +1,5 @@
 import type { GpuClass } from "@bitpull/core";
+import type { ToolCall, ToolDef } from "./aitasks.js";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -754,6 +755,8 @@ export interface AskInput {
   tier?: ModelTier;
   maxTokens?: number;
   temperature?: number;
+  /** Tools the model may call (the Projects agent); a model or computer without them answers in words. */
+  tools?: ToolDef[];
   /**
    * Allow a GPU BitPull rents when no community computer offers the model (from 0.1.47): any open model
    * Ollama can run, paid with bought credits for the time and the tokens.
@@ -803,7 +806,7 @@ export async function askOpenModel(ctx: AgentContext, input: AskInput, waitMs = 
       ctx,
       "inference",
       { model, maxTokens: input.maxTokens ?? 1024, promptChars, ...(input.rented ? { rented: true } : {}) },
-      { messages: input.messages, ...(input.temperature !== undefined ? { temperature: input.temperature } : {}) },
+      { messages: input.messages, ...(input.temperature !== undefined ? { temperature: input.temperature } : {}), ...(input.tools?.length ? { tools: input.tools } : {}) },
       input.placement,
     );
   const job = await whenGroupReady(ctx, submit);
@@ -816,6 +819,6 @@ export async function askOpenModel(ctx: AgentContext, input: AskInput, waitMs = 
     throw new ToolError(`The model is still working on a lender's computer (job ${done.id}). It is not lost: check later with job_status, or "bitpull ask" again.`);
   }
   if (done.status !== "done") throw new ToolError(`Model job ${done.status}${done.error ? `: ${done.error}` : ""} (id ${done.id})`);
-  const result = done.result as { content: string; usage?: { promptTokens?: number; completionTokens?: number; tokensPerSecond?: number } };
-  return { model, content: result.content, cost: done.cost, jobId: done.id, usage: result.usage };
+  const result = done.result as { content: string; toolCalls?: ToolCall[]; usage?: { promptTokens?: number; completionTokens?: number; tokensPerSecond?: number } };
+  return { model, content: result.content, ...(result.toolCalls?.length ? { toolCalls: result.toolCalls } : {}), cost: done.cost, jobId: done.id, usage: result.usage };
 }
