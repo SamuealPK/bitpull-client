@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Deshacer el último trazo (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Dibuja sobre la página: rodea, haz una flecha o un recuadro. Luego di qué cambiar.",
   "ide.pv.pg.draw.note": "¿Qué debe hacer la IA aquí? Por ejemplo: «hazlo más grande», «mueve esto aquí», «aquí va una foto».",
+  "ide.pv.pg.draw.next": "Listo",
+  "ide.pv.pg.draw.move": "Arrastra para mover esta barra",
   "ide.pv.pg.resize": "Arrastra la esquina para cambiar el tamaño",
   "ide.pv.pg.draghint": "Suéltalo donde va: la línea naranja muestra el sitio.",
   "ide.pv.mk.k.resize": "Tamaño",

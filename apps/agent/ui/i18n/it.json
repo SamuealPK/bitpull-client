@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Annulla l'ultimo segno (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Disegna sulla pagina: cerchia, fai una freccia o un riquadro. Poi scrivi cosa cambiare.",
   "ide.pv.pg.draw.note": "Cosa deve fare l'AI qui? Per esempio: «fallo più grande», «sposta questo qui», «qui va una foto».",
+  "ide.pv.pg.draw.next": "Fatto",
+  "ide.pv.pg.draw.move": "Trascina per spostare questa barra",
   "ide.pv.pg.resize": "Trascina l'angolo per ridimensionare",
   "ide.pv.pg.draghint": "Rilascialo dove deve andare: la linea arancione mostra il punto.",
   "ide.pv.mk.k.resize": "Dimensione",

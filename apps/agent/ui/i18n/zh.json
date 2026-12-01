@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "撤销上一笔 (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "在页面上画：圈出、画箭头或方框。然后说明要改什么。",
   "ide.pv.pg.draw.note": "AI 在这里要做什么？例如：“把这个放大”、“把这个移到这里”、“这里放一张照片”。",
+  "ide.pv.pg.draw.next": "完成",
+  "ide.pv.pg.draw.move": "拖动以移动此工具栏",
   "ide.pv.pg.resize": "拖动角落以调整大小",
   "ide.pv.pg.draghint": "放到它该去的位置：橙色线显示位置。",
   "ide.pv.mk.k.resize": "大小",

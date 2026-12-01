@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Letzten Strich rückgängig machen (Strg+Z)",
   "ide.pv.pg.draw.hint": "Zeichne auf die Seite: einkreisen, Pfeil oder Rahmen. Dann sag, was sich ändern soll.",
   "ide.pv.pg.draw.note": "Was soll die KI hier tun? Zum Beispiel: „mach das größer“, „schieb das hierhin“, „hier kommt ein Foto hin“.",
+  "ide.pv.pg.draw.next": "Fertig",
+  "ide.pv.pg.draw.move": "Ziehen, um diese Leiste zu verschieben",
   "ide.pv.pg.resize": "Ecke ziehen, um die Größe zu ändern",
   "ide.pv.pg.draghint": "Dort loslassen, wo es hin soll: die orange Linie zeigt die Stelle.",
   "ide.pv.mk.k.resize": "Größe",

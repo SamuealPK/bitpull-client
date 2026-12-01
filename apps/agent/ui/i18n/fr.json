@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Annuler le dernier trait (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Dessinez sur la page : entourez, tracez une flèche ou un cadre. Puis dites quoi changer.",
   "ide.pv.pg.draw.note": "Que doit faire l'IA ici ? Par exemple : « agrandis ceci », « déplace ceci ici », « une photo va ici ».",
+  "ide.pv.pg.draw.next": "Terminé",
+  "ide.pv.pg.draw.move": "Faites glisser pour déplacer cette barre",
   "ide.pv.pg.resize": "Tirez le coin pour redimensionner",
   "ide.pv.pg.draghint": "Déposez-le où il doit aller : la ligne orange montre l'endroit.",
   "ide.pv.mk.k.resize": "Taille",

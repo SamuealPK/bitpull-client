@@ -300,10 +300,13 @@
     ".help{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);pointer-events:auto;display:flex;gap:8px;align-items:center;max-width:calc(100vw - 24px);background:#0f172a;color:#e2e8f0;border:1px solid #22d3ee;border-radius:10px;padding:7px 8px 7px 12px;font-size:12px;box-shadow:0 6px 24px rgba(0,0,0,.45)}" +
     ".help button{padding:2px 8px}" +
     ".draw{position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:auto;cursor:crosshair;touch-action:none}" +
-    ".drawbar{position:fixed;left:50%;top:8px;transform:translateX(-50%);pointer-events:auto;width:560px;max-width:calc(100vw - 16px);background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.45);font-size:13px}" +
-    ".drawbar .tools2{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.drawbar .sep{width:1px;height:22px;background:#334155;margin:0 3px}" +
+    ".drawbar{position:fixed;left:50%;top:8px;transform:translateX(-50%);pointer-events:auto;max-width:calc(100vw - 16px);background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:5px;box-shadow:0 8px 30px rgba(0,0,0,.45);font-size:13px;transition:opacity .15s}" +
+    ".drawbar{width:max-content}.drawbar .tools2 button{white-space:nowrap}.drawbar.placed{transform:none}.drawbar.fade{opacity:.2;pointer-events:none}.drawbar.open .nx{display:none}" +
+    ".drawbar .more{display:none;margin-top:6px}.drawbar.open .more{display:block}" +
+    ".drawbar .hold{cursor:grab;touch-action:none;color:#64748b;padding:4px 3px;font-size:14px;user-select:none;line-height:1}.drawbar .hold:active{cursor:grabbing}" +
+    ".drawbar .tools2{display:flex;gap:4px;align-items:center;flex-wrap:wrap}.drawbar .sep{width:1px;height:22px;background:#334155;margin:0 3px}" +
     ".drawbar .sw{width:24px;height:24px;min-width:24px;padding:0;border-radius:50%;border:2px solid #334155}.drawbar .sw.on{border-color:#fff;box-shadow:0 0 0 2px #22d3ee}" +
-    ".drawbar .dh{color:#94a3b8;font-size:12px;margin-left:4px;flex:1;min-width:140px}.drawbar .dh.warn{color:#f59e0b}" +
+    ".drawbar .dh{color:#94a3b8;font-size:12px;margin-top:4px;padding:0 4px}.drawbar .dh.warn{color:#f59e0b}" +
     ".drawbar textarea{min-height:44px}.drawbar.low{top:auto;bottom:8px}";
   function tr(k, fallback) { return (ed && ed.t && ed.t[k]) || fallback; }
   function toApp(m) { m.__bitpull = "edit"; try { window.parent.postMessage(m, "*"); } catch (e) {} }
@@ -602,6 +605,9 @@
     var bar = document.createElement("div"); bar.className = "drawbar";
     var d = ed.draw = { canvas: cv, bar: bar, tool: "pen", color: DRAW_COLORS[0], shapes: [], cur: null };
     var row = document.createElement("div"); row.className = "tools2";
+    // The bar is small and can be dragged anywhere by its handle; it fades while a mark is drawn under it.
+    var grip = document.createElement("span"); grip.className = "hold"; grip.textContent = "⠿"; grip.title = tr("draw.move", "Drag to move this bar");
+    row.appendChild(grip);
     var tools = [["pen", "✏️ " + tr("draw.pen", "Pen")], ["arrow", "➚ " + tr("draw.arrow", "Arrow")], ["box", "▭ " + tr("draw.box", "Box")]];
     var toolBtns = tools.map(function (x) {
       var b = button(x[1], "", function () { d.tool = x[0]; toolBtns.forEach(function (o) { o.classList.toggle("on", o === b); }); });
@@ -619,16 +625,47 @@
     });
     var undo = button("↶", "", function () { d.shapes.pop(); paint(); }); undo.title = tr("draw.undo", "Undo the last mark");
     row.appendChild(undo);
-    var hint = document.createElement("span"); hint.className = "dh"; hint.textContent = tr("draw.hint", "Draw on the page: circle, arrow or box. Then say what to change.");
-    row.appendChild(hint);
+    var sep2 = document.createElement("span"); sep2.className = "sep"; row.appendChild(sep2);
+    // "Done": the note and the sending buttons open only now, so the bar stays small while drawing.
+    var next = button("✓ " + tr("draw.next", "Done"), "go nx", function () {
+      if (!d.shapes.length) { hint.hidden = false; hint.classList.add("warn"); return; }
+      bar.classList.add("open"); hint.hidden = true; keepIn(); note.focus();
+    });
+    row.appendChild(next);
+    var off = button("✕", "", function () { endDraw(); }); off.title = tr("cancel", "Cancel");
+    row.appendChild(off);
+    var hint = document.createElement("div"); hint.className = "dh"; hint.textContent = tr("draw.hint", "Draw on the page: circle, arrow or box. Then say what to change.");
     d.hint = hint;
+    var more = document.createElement("div"); more.className = "more";
     var note = document.createElement("textarea"); note.placeholder = tr("draw.note", "What should the AI do here?");
     d.note = note;
     var btns = document.createElement("div"); btns.className = "row";
     btns.appendChild(button(tr("cancel", "Cancel"), "grow", function () { endDraw(); }));
     btns.appendChild(button(tr("sendnow", "Send to the AI now"), "", function () { commitDraw(true); }));
     btns.appendChild(button(tr("ok", "Add to the list"), "go", function () { commitDraw(false); }));
-    bar.appendChild(row); bar.appendChild(note); bar.appendChild(btns);
+    more.appendChild(note); more.appendChild(btns);
+    bar.appendChild(row); bar.appendChild(hint); bar.appendChild(more);
+    // Where the person put it last time stays, while editing this page.
+    var keepIn = function () {
+      if (!bar.classList.contains("placed")) return;
+      var r = bar.getBoundingClientRect();
+      bar.style.left = Math.max(4, Math.min(r.left, innerWidth - r.width - 4)) + "px";
+      bar.style.top = Math.max(4, Math.min(r.top, innerHeight - r.height - 4)) + "px";
+      ed.drawPos = { left: bar.style.left, top: bar.style.top };
+    };
+    if (ed.drawPos) { bar.classList.add("placed"); bar.style.left = ed.drawPos.left; bar.style.top = ed.drawPos.top; }
+    grip.addEventListener("pointerdown", function (e) {
+      e.preventDefault(); e.stopPropagation();
+      try { grip.setPointerCapture(e.pointerId); } catch (err) {}
+      var r = bar.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      bar.classList.add("placed"); bar.classList.remove("low");
+      var move = function (ev) { bar.style.left = ev.clientX - dx + "px"; bar.style.top = ev.clientY - dy + "px"; keepIn(); };
+      move(e);
+      var stopIt = function () { grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", stopIt); grip.removeEventListener("pointercancel", stopIt); };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("pointerup", stopIt);
+      grip.addEventListener("pointercancel", stopIt);
+    });
     ed.root.appendChild(cv); ed.root.appendChild(bar);
     var at = function (e) { return [e.clientX + scrollX, e.clientY + scrollY]; };
     cv.addEventListener("pointerdown", function (e) {
@@ -636,9 +673,11 @@
       e.preventDefault();
       try { cv.setPointerCapture(e.pointerId); } catch (err) {}
       d.cur = { tool: d.tool, color: d.color, pts: [at(e), at(e)] };
-      // Drawing near the bar: it moves to the other edge, out of the way.
+      // While a mark is drawn the bar fades and lets it pass under; starting right next to a bar that was not
+      // moved by hand sends it to the other edge.
       var br = bar.getBoundingClientRect();
-      if (e.clientY >= br.top - 40 && e.clientY <= br.bottom + 40) bar.classList.toggle("low");
+      if (!bar.classList.contains("placed") && e.clientY >= br.top - 30 && e.clientY <= br.bottom + 30) bar.classList.toggle("low");
+      bar.classList.add("fade");
       if (d.tool === "pen") d.cur.pts.pop();
     });
     cv.addEventListener("pointermove", function (e) {
@@ -648,10 +687,12 @@
     });
     var up = function () {
       var c = d.cur; d.cur = null;
+      bar.classList.remove("fade");
       if (!c) return;
       var a = c.pts[0], b = c.pts[c.pts.length - 1];
       if (c.pts.length > 1 && (c.tool === "pen" || Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) > 8)) d.shapes.push(c);
       hint.classList.remove("warn");
+      if (d.shapes.length) hint.hidden = true;
       paint();
     };
     cv.addEventListener("pointerup", up);

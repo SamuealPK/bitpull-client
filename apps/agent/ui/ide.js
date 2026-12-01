@@ -2160,7 +2160,7 @@
   const PG_KEYS = ["kind.image", "kind.button", "kind.link", "kind.title", "kind.field", "kind.form", "kind.menu", "kind.text", "kind.section", "kind.area",
     "k.change", "k.remove", "k.add", "k.move", "ph.change", "ph.remove", "ph.add", "ok", "cancel", "edittext", "parent", "texthint", "done", "movehint", "sendnow",
     "tb.drag", "tb.text", "tb.remove", "tb.parent", "tb.child", "tb.ask", "tb.close", "resize", "draghint", "help", "helpclose",
-    "draw.pen", "draw.arrow", "draw.box", "draw.color", "draw.undo", "draw.hint", "draw.note"];
+    "draw.pen", "draw.arrow", "draw.box", "draw.color", "draw.undo", "draw.hint", "draw.note", "draw.next", "draw.move"];
   const marks = [];
   let marksCount = 0;
   const pvWin = () => $("pv-frame").contentWindow;

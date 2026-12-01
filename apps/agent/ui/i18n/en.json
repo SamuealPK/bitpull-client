@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Undo the last mark (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Draw on the page: circle, arrow or box. Then say what to change.",
   "ide.pv.pg.draw.note": "What should the AI do here? For example: “make this bigger”, “move this here”, “a photo goes here”.",
+  "ide.pv.pg.draw.next": "Done",
+  "ide.pv.pg.draw.move": "Drag to move this bar",
   "ide.pv.pg.resize": "Drag the corner to resize",
   "ide.pv.pg.draghint": "Drop it where it goes: the orange line shows the place.",
   "ide.pv.mk.k.resize": "Size",

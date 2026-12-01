@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Batalkan coretan terakhir (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Gambar di halaman: lingkari, panah, atau kotak. Lalu tulis apa yang diubah.",
   "ide.pv.pg.draw.note": "Apa yang harus dilakukan AI di sini? Misalnya: “perbesar ini”, “pindahkan ini ke sini”, “taruh foto di sini”.",
+  "ide.pv.pg.draw.next": "Selesai",
+  "ide.pv.pg.draw.move": "Seret untuk memindahkan bilah ini",
   "ide.pv.pg.resize": "Seret sudut untuk mengubah ukuran",
   "ide.pv.pg.draghint": "Lepaskan di tempatnya: garis oranye menunjukkan posisinya.",
   "ide.pv.mk.k.resize": "Ukuran",

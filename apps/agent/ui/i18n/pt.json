@@ -1905,6 +1905,8 @@
   "ide.pv.pg.draw.undo": "Desfazer o último traço (Ctrl+Z)",
   "ide.pv.pg.draw.hint": "Desenhe na página: circule, faça uma seta ou um retângulo. Depois diga o que mudar.",
   "ide.pv.pg.draw.note": "O que a IA deve fazer aqui? Por exemplo: «deixe isto maior», «mova isto para aqui», «aqui vai uma foto».",
+  "ide.pv.pg.draw.next": "Pronto",
+  "ide.pv.pg.draw.move": "Arraste para mover esta barra",
   "ide.pv.pg.resize": "Arraste o canto para redimensionar",
   "ide.pv.pg.draghint": "Largue-o onde deve ir: a linha laranja mostra o sítio.",
   "ide.pv.mk.k.resize": "Tamanho",
