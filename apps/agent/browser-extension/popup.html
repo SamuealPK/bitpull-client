@@ -1,0 +1,26 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; width: 300px; margin: 0; padding: 14px; color: #0f172a; }
+  h1 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+  h1 img { width: 20px; height: 20px; }
+  p { margin: 6px 0; color: #334155; }
+  .code { font: 600 24px ui-monospace, monospace; letter-spacing: 2px; text-align: center; padding: 10px; background: #ecfeff; border-radius: 8px; margin: 8px 0; color: #0e7490; }
+  button { width: 100%; padding: 8px; margin-top: 8px; border: 0; border-radius: 7px; background: #0891b2; color: #fff; font: inherit; cursor: pointer; }
+  button.ghost { background: #f1f5f9; color: #0f172a; }
+  .ok { color: #15803d; font-weight: 600; }
+  .err { color: #b91c1c; }
+  details { margin-top: 10px; color: #64748b; }
+  input { width: 90px; }
+  @media (prefers-color-scheme: dark) { body { background: #0f172a; color: #e2e8f0; } p { color: #cbd5e1; } button.ghost { background: #1e293b; color: #e2e8f0; } .code { background: #083344; color: #67e8f9; } }
+</style>
+</head>
+<body>
+  <h1><img src="icon32.png" alt="">BitPull</h1>
+  <div id="view"></div>
+  <details><summary data-m="advanced"></summary><p><span data-m="port"></span> <input id="port" type="number" min="1" max="65535"></p></details>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

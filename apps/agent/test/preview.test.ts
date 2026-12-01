@@ -142,6 +142,119 @@ describe("preview", () => {
     await expect(hub.snippet("   ")).rejects.toThrow("snippet_invalid");
   });
 
+  it("a page written in the chat carries the script and its own key, and stays without origin", async () => {
+    const hub = new PreviewHub();
+    closers.push(() => hub.close());
+    const { url, id } = await hub.snippet("<!doctype html><button onclick=\"x()\">Go</button>");
+    const u = new URL(url);
+    const r = await get(url, u.host);
+    // After the doctype, so the page keeps its standards mode.
+    expect(r.body).toMatch(/^<!doctype html><script>window.__BITPULL_PREVIEW__=\{"key":"[A-Za-z0-9_-]{30,}"\};<\/script><script src="\/__bitpull__\/inject.js">/);
+    expect(r.headers["content-security-policy"]).toBe("sandbox allow-scripts allow-forms allow-modals allow-popups");
+    expect((await get(`${u.origin}/__bitpull__/inject.js`, u.host)).status).toBe(200);
+    // The dashboard's API is not here, whatever the path.
+    for (const p of ["/api/status", "/api/chat", "/v1/models", "/"]) expect((await get(`${u.origin}${p}`, u.host)).status).toBe(404);
+    // Two pages, two keys: one page cannot pass for the other.
+    const other = await hub.snippet("<p>other</p>");
+    const k1 = /"key":"([^"]+)"/.exec(r.body)![1]!;
+    const k2 = /"key":"([^"]+)"/.exec((await get(other.url, u.host)).body)![1]!;
+    expect(k1).not.toBe(k2);
+    expect(id).not.toBe(other.id);
+    // An SVG gets nothing added.
+    const svg = await hub.snippet('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    expect((await get(svg.url, u.host)).body).not.toContain("__BITPULL_PREVIEW__");
+  });
+
+  it("the chat's AI drives only the chat's page, and only with that page's key and without origin", async () => {
+    const hub = new PreviewHub();
+    closers.push(() => hub.close());
+    const { url } = await hub.snippet("<h1>Counter</h1>");
+    const u = new URL(url);
+    const key = /"key":"([^"]+)"/.exec((await get(url, u.host)).body)![1]!;
+    const ws = `ws://${u.host}/__bitpull__/ws?k=`;
+    // A wrong key, or a page with an origin (another site, or the dashboard's own), is refused.
+    for (const [k, origin] of [["wrong", "null"], [key, "http://evil.example"], [key, `http://${u.host}`], [key, "http://127.0.0.1:1"]] as const) {
+      const bad = new WebSocket(ws + encodeURIComponent(k), { origin });
+      await new Promise((r) => bad.on("error", r));
+    }
+    await expect(hub.chatCommand("look")).rejects.toThrow("chat_page_not_open");
+
+    const page = new WebSocket(ws + key, { origin: "null" });
+    closers.push(() => page.close());
+    page.on("message", (data) => {
+      const m = JSON.parse(String(data));
+      if (m.cmd === "look") page.send(JSON.stringify({ type: "reply", id: m.id, ok: true, result: { text: "# Counter\n[1] button \"+1\"" } }));
+      if (m.cmd === "click") {
+        page.send(JSON.stringify({ type: "log", level: "error", text: "ReferenceError: x is not defined" }));
+        page.send(JSON.stringify({ type: "reply", id: m.id, ok: true, result: { text: "# Counter", ref: m.ref } }));
+      }
+    });
+    await new Promise((r) => page.on("open", r));
+    page.send(JSON.stringify({ type: "hello", url: "/s/x", title: "Counter" }));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await hub.chatCommand("look")).toEqual({ text: '# Counter\n[1] button "+1"' });
+    expect(await hub.chatCommand("click", { ref: 1 })).toEqual({ text: "# Counter", ref: 1 });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hub.chatLogsAfter(0).some((l) => l.level === "error" && l.text.includes("ReferenceError"))).toBe(true);
+    // Apart from the sites: the MCP tools and the agents see neither the chat's page nor what it printed.
+    await expect(hub.command("look")).rejects.toThrow("preview_not_open");
+    expect(hub.logsAfter(0)).toEqual([]);
+    expect(hub.state().pages).toBe(0);
+    expect(hub.chatPage()).toEqual({ url: "/s/x", title: "Counter" });
+  });
+
+  it("a page cannot answer a command sent to another page", async () => {
+    const hub = new PreviewHub();
+    closers.push(() => hub.close());
+    const a = await hub.snippet("<p>a</p>");
+    const u = new URL(a.url);
+    const keyA = /"key":"([^"]+)"/.exec((await get(a.url, u.host)).body)![1]!;
+    const pageA = new WebSocket(`ws://${u.host}/__bitpull__/ws?k=${keyA}`, { origin: "null" });
+    closers.push(() => pageA.close());
+    const sent: string[] = [];
+    pageA.on("message", (d) => sent.push(JSON.parse(String(d)).id));
+    await new Promise((r) => pageA.on("open", r));
+    pageA.send("{}");
+    await new Promise((r) => setTimeout(r, 30));
+    const b = await hub.snippet("<p>b</p>");
+    const keyB = /"key":"([^"]+)"/.exec((await get(b.url, u.host)).body)![1]!;
+    const pageB = new WebSocket(`ws://${u.host}/__bitpull__/ws?k=${keyB}`, { origin: "null" });
+    closers.push(() => pageB.close());
+    const got: string[] = [];
+    pageB.on("message", (d) => got.push(JSON.parse(String(d)).id));
+    await new Promise((r) => pageB.on("open", r));
+    pageB.send("{}");
+    await new Promise((r) => setTimeout(r, 30));
+    // B is the newest: the command goes to B; A cannot answer it even with its id.
+    const asked = hub.chatCommand("look");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(got).toHaveLength(1);
+    expect(sent).toHaveLength(0);
+    pageA.send(JSON.stringify({ type: "reply", id: got[0], ok: true, result: { text: "forged" } }));
+    await new Promise((r) => setTimeout(r, 50));
+    pageB.send(JSON.stringify({ type: "reply", id: got[0], ok: true, result: { text: "real" } }));
+    expect(await asked).toEqual({ text: "real" });
+  });
+
+  it("shows the AI's page to the chat only when someone is looking", async () => {
+    const hub = new PreviewHub();
+    closers.push(() => hub.close());
+    const before = Date.now();
+    const away = await hub.showChatPage("<p>x</p>", 2000);
+    expect(away.open).toBe(false);
+    expect(Date.now() - before).toBeLessThan(1000);
+    expect(hub.chatShown).toEqual({ url: away.url, n: 1 });
+    hub.watching();
+    const shown = hub.showChatPage("<p>y</p>", 5000);
+    await new Promise((r) => setTimeout(r, 50));
+    const u = new URL(hub.chatShown!.url);
+    expect(hub.chatShown!.n).toBe(2);
+    const key = /"key":"([^"]+)"/.exec((await get(hub.chatShown!.url, u.host)).body)![1]!;
+    const page = new WebSocket(`ws://${u.host}/__bitpull__/ws?k=${key}`, { origin: "null" });
+    closers.push(() => page.close());
+    expect((await shown).open).toBe(true);
+  });
+
   it("starts a dev server, finds its address and stops it", async () => {
     const hub = new PreviewHub();
     closers.push(() => hub.close());

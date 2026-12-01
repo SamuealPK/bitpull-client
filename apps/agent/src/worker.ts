@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "n
 import { cpus, platform, tmpdir, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { decryptJson, encryptJson, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
+import { decryptJson, encryptJson, GPU_CLASSES_VERSION, gpuCovers, gpuRank, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
 import { aiLimitReached, recordAiUsage, runAiTask, type AiJob } from "./aitasks.js";
 import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
@@ -124,6 +124,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     memoryMb: Math.min(rules.maxMemoryMb, Math.floor(totalmem() / 1024 / 1024 / 2)),
     diskMb: Math.min((rules.maxDiskGb ?? 20) * 1024, room),
     gpu: rules.gpu,
+    gpuClasses: GPU_CLASSES_VERSION,
     models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
     containers: rules.containers && !!sandbox,
     isolation: sandbox?.isolation ?? "container",
@@ -184,7 +185,6 @@ async function collectOutputs(dir: string, large?: ContainerJob["largeOutput"]) 
   return { outputs: out, ...(files.length ? { files } : {}), ...(skipped.length ? { skipped } : {}) };
 }
 
-const GPU_ORDER = ["none", "consumer", "high", "datacenter"];
 
 /** The large files the requester listed, each with a download link from the coordinator. */
 function largeFilesFrom(raw: unknown, links: Record<string, string[]>): JobFileRef[] {
@@ -219,7 +219,7 @@ export function containerJobFrom(job: Pick<ClaimedJob, "spec" | "timeoutSec"> & 
     ...(large.length ? { largeFiles: large } : {}),
     cpus: Math.min(Number(job.spec?.cpus) || 1, rules.maxCpus),
     memoryMb: Math.min(Number(job.spec?.memoryMb) || 512, rules.maxMemoryMb),
-    gpu: GPU_ORDER.indexOf(gpu) > 0 && GPU_ORDER.indexOf(gpu) <= GPU_ORDER.indexOf(rules.gpu) ? gpu : "none",
+    gpu: gpuRank(gpu) > 0 && gpuCovers(rules.gpu, gpu) ? gpu : "none",
     timeoutSec: Math.min(Number(job.spec?.timeoutSec) || job.timeoutSec, job.timeoutSec),
   };
 }
@@ -528,13 +528,16 @@ export function startWorker(
 ) {
   const status: WorkerStatus = { state: "off", completed: 0 };
   let stopped = false;
-  let current: AbortController | null = null;
+  const running = new Set<AbortController>();
+  // A machine BitPull rents runs several questions at once (OLLAMA_NUM_PARALLEL); a person's computer one.
+  const slots = Math.max(1, Math.min(16, Number.parseInt(process.env.BITPULL_WORKER_SLOTS ?? "1", 10) || 1));
   const pollMs = opts.pollMs ?? 5000;
   const checkRules = opts.rules ?? (() => lendingAllowed(ctx.config.lending));
   const getSandbox = opts.sandbox ?? (async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null));
 
+  // Leftovers of jobs from before a restart are cleared once, before any slot takes a job.
+  let cleared: Promise<void> | null = null;
   const loop = async () => {
-    let cleared = false;
     while (!stopped) {
       try {
         const allowed = await checkRules();
@@ -542,17 +545,19 @@ export function startWorker(
           Object.assign(status, { state: allowed.reason === "lending_off" ? "off" : "waiting", reason: allowed.reason, currentJob: undefined });
         } else {
           const sandbox = await getSandbox();
-          if (!cleared) {
-            await clearJobLeftovers(sandbox?.cli === "docker");
-            cleared = true;
-          }
+          cleared ??= clearJobLeftovers(sandbox?.cli === "docker").then(() => undefined);
+          await cleared;
           Object.assign(status, { state: "waiting", reason: "no_jobs", currentJob: undefined, sandbox: sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none" });
           const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey);
           if (job) {
-            current = new AbortController();
+            const current = new AbortController();
+            running.add(current);
             Object.assign(status, { state: "working", reason: undefined, currentJob: { id: job.jobId, kind: job.kind, since: new Date().toISOString() } });
-            await executeJob(ctx, job, sandbox, current.signal);
-            current = null;
+            try {
+              await executeJob(ctx, job, sandbox, current.signal);
+            } finally {
+              running.delete(current);
+            }
             status.completed++;
             continue; // look for the next job right away
           }
@@ -563,15 +568,15 @@ export function startWorker(
       await new Promise((r) => setTimeout(r, pollMs));
     }
   };
-  void loop();
+  for (let i = 0; i < slots; i++) void loop();
 
   return {
     status,
-    /** Stops the running job at once (used by the pause button). */
-    abortCurrent: () => current?.abort(),
+    /** Stops the running jobs at once (used by the pause button). */
+    abortCurrent: () => running.forEach((c) => c.abort()),
     stop: () => {
       stopped = true;
-      current?.abort();
+      running.forEach((c) => c.abort());
     },
   };
 }

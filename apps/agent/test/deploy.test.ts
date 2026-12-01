@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accounts, cloudflareHash, timing, collectFiles, connect, disconnect, parseEnv, parseUpstash, projectName, siteInfo, startPublish, startService, waitJob, writeEnv } from "../src/deploy.js";
+import { accounts, startSupabaseMigrate, cloudflareHash, setHostingClient, unpublishBitpull, workersSubdomainNames, timing, collectFiles, connect, disconnect, parseEnv, parseUpstash, projectName, siteInfo, startPublish, startService, waitJob, writeEnv } from "../src/deploy.js";
 import { bitpullHome } from "../src/config.js";
 import { createSite, siteSlug } from "../src/sitekit.js";
 
@@ -145,6 +145,9 @@ describe("publishing", () => {
     const put = calls.find((c) => c.method === "PUT")!;
     const meta = JSON.parse(await ((put.body as FormData).get("metadata") as Blob).text());
     expect(meta.assets).toEqual({ jwt: "done-jwt", config: { not_found_handling: "single-page-application", html_handling: "auto-trailing-slash" } });
+    // Marked as BitPull's in Cloudflare's version history, with its size.
+    expect(meta.annotations["workers/tag"]).toBe("bitpull:2:16");
+    expect(meta.annotations["workers/message"]).toMatch(/^Published with BitPull on \d{4}-/);
     expect((await siteInfo(dir)).hosting).toMatchObject({ provider: "cloudflare", url: job.result!.url });
     // Publishing again goes to the same Worker.
     const again = fakeFetch({
@@ -156,6 +159,57 @@ describe("publishing", () => {
     const job2 = await waitJob(startPublish(dir, "cloudflare"), 10_000);
     expect(job2.result!.url).toBe(job.result!.url);
     expect(again.some((c) => c.url.endsWith("/settings"))).toBe(false);
+  });
+
+  it("Cloudflare: a new account without a workers.dev address gets one, named after the account", async () => {
+    fakeFetch({ "GET api.cloudflare.com/client/v4/accounts": () => ({ result: [{ id: "acc1", name: "Mario Rossi's Account" }] }) });
+    await connect("cloudflare", { token: "cf-token-1234567890" });
+    const dir = site({ "index.html": "<h1>Shop</h1>" });
+    const calls = fakeFetch({
+      "GET api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/settings": () => new Response("{}", { status: 404 }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/assets-upload-session": () => ({ result: { jwt: "j", buckets: [] } }),
+      "PUT api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*": () => ({ result: {} }),
+      "GET api.cloudflare.com/client/v4/accounts/acc1/workers/subdomain": () => new Response(JSON.stringify({ success: false, errors: [{ code: 10007, message: "no subdomain" }] }), { status: 404 }),
+      "PUT api.cloudflare.com/client/v4/accounts/acc1/workers/subdomain": (b) => ({ result: { subdomain: b.subdomain } }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/subdomain": () => ({ result: {} }),
+    });
+    const job = await waitJob(startPublish(dir, "cloudflare"), 10_000);
+    expect(job.error).toBeUndefined();
+    expect(job.result!.url).toMatch(/\.mario-rossi-s-account\.workers\.dev$/);
+    expect(calls.filter((c) => c.method === "PUT" && c.url.endsWith("/workers/subdomain"))).toHaveLength(1);
+    expect(workersSubdomainNames("Été & Co.", () => 0.5)).toEqual(["ete-co", "ete-co-5500", "ete-co-5500", "ete-co-5500"]);
+    expect(workersSubdomainNames("!!!")[0]).toBe("my-sites");
+  });
+
+  it("BitPull: publishes with no account of the person's own, uploading only to Cloudflare with the upload token", async () => {
+    const dir = site({ "index.html": "<h1>Bakery</h1>", "menu.html": "<p>bread</p>" });
+    const asked: unknown[] = [];
+    setHostingClient(() => null);
+    expect((await accounts()).find((a) => a.provider === "bitpull")!.connected).toBe(false);
+    const failed = await waitJob(startPublish(dir, "bitpull"), 10_000);
+    expect(failed.error).toBe("not_logged_in");
+    setHostingClient(() => ({
+      hostingStart: async (b) => (asked.push(b), { site: "bakery-ab12", jwt: "upload-jwt", buckets: [Object.values(b.manifest).map((m) => m.hash)], uploadUrl: "https://api.cloudflare.com/client/v4/accounts/acc-bp/workers/assets/upload?base64=true" }),
+      hostingFinish: async (b) => (asked.push(b), { site: b.site, url: "https://bakery-ab12.bitpull-sites.workers.dev" }),
+    }));
+    expect((await accounts()).find((a) => a.provider === "bitpull")!.connected).toBe(true);
+    const calls = fakeFetch({ "POST api.cloudflare.com/client/v4/accounts/acc-bp/workers/assets/upload": () => ({ result: { jwt: "done-jwt" } }) });
+    const job = await waitJob(startPublish(dir, "bitpull"), 10_000);
+    expect(job.error).toBeUndefined();
+    expect(job.result!.url).toBe("https://bakery-ab12.bitpull-sites.workers.dev");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.headers.authorization).toBe("Bearer upload-jwt");
+    expect(Object.keys((asked[0] as any).manifest).sort()).toEqual(["/index.html", "/menu.html"]);
+    expect(asked[1]).toMatchObject({ site: "bakery-ab12", completion: "done-jwt", files: 2 });
+    expect((await siteInfo(dir)).hosting).toMatchObject({ provider: "bitpull", name: "bakery-ab12" });
+    // An upload address that is not Cloudflare's is refused.
+    setHostingClient(() => ({ hostingStart: async () => ({ site: "x", jwt: "j", buckets: [], uploadUrl: "https://evil.example/upload" }), hostingFinish: async () => ({ site: "x", url: "" }) }));
+    expect((await waitJob(startPublish(dir, "bitpull"), 10_000)).error).toBe("hosting_provider_error");
+    const removed: string[] = [];
+    await unpublishBitpull(dir, async (s) => removed.push(s));
+    expect(removed).toEqual(["bakery-ab12"]);
+    expect((await siteInfo(dir)).hosting).toBeUndefined();
+    setHostingClient(() => null);
   });
 
   it("Vercel: creates the project, sends the variables and the sources, and waits for the build", async () => {
@@ -219,5 +273,39 @@ describe("services", () => {
     const env = parseEnv(readFileSync(join(dir, ".env.local"), "utf8"));
     expect(env).toMatchObject({ VITE_SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co", VITE_SUPABASE_ANON_KEY: "anon-key", SUPABASE_SERVICE_ROLE_KEY: "service-key" });
     expect(job.lines.join("\n")).not.toContain("service-key");
+  }, 40_000);
+
+  it("New app: the Supabase project gets the app's tables (supabase/migrations, in order), and later only the new ones", async () => {
+    fakeFetch({ "GET api.supabase.com/v1/organizations": () => [{ slug: "org-1", name: "Mario" }] });
+    await connect("supabase", { token: "sbp_1234567890abcdef" });
+    const parent = mkdtempSync(join(tmpdir(), "bp-newapp-"));
+    const { folder, prompt } = await createSite({ name: "My {Notes}", description: "a diary", template: "app", parent });
+    expect(prompt).toContain('create_service "supabase"');
+    expect(readFileSync(join(folder, "src", "App.jsx"), "utf8")).toContain("<h1>My Notes</h1>");
+    expect(readFileSync(join(folder, "supabase", "migrations", "0001_notes.sql"), "utf8")).toContain("enable row level security");
+    writeFileSync(join(folder, "supabase", "migrations", "0000_first.sql"), "select 1;");
+    const queries: string[] = [];
+    const ref = "abcdefghijklmnopqrst";
+    fakeFetch({
+      "POST api.supabase.com/v1/projects": () => ({ ref, status: "ACTIVE_HEALTHY" }),
+      "GET api.supabase.com/v1/projects/abcdefghijklmnopqrst/api-keys": () => [{ name: "anon", api_key: "anon-key", type: "legacy" }],
+      "POST api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/query": (b) => (queries.push(b.query), []),
+    });
+    const job = await waitJob(startService(folder, "supabase", false), 30_000);
+    expect(job.error).toBeUndefined();
+    expect(queries.length).toBe(2);
+    expect(queries[0]).toBe("select 1;");
+    expect(queries[1]).toContain("create table if not exists public.notes");
+    expect(job.lines.join("\n")).toContain("applied 0000_first.sql, 0001_notes.sql");
+    // A new migration later: only that one.
+    writeFileSync(join(folder, "supabase", "migrations", "0002_tags.sql"), "create table tags (id int);");
+    const again = await waitJob(startSupabaseMigrate(folder), 30_000);
+    expect(again.error).toBeUndefined();
+    expect(queries.slice(2)).toEqual(["create table tags (id int);"]);
+    // A failing file says which one.
+    writeFileSync(join(folder, "supabase", "migrations", "0003_bad.sql"), "nonsense;");
+    fakeFetch({ "POST api.supabase.com/v1/projects/abcdefghijklmnopqrst/database/query": () => new Response(JSON.stringify({ message: "syntax error" }), { status: 400 }) });
+    const bad = await waitJob(startSupabaseMigrate(folder), 30_000);
+    expect(bad.error).toContain("supabase_migration_failed: 0003_bad.sql");
   }, 40_000);
 });

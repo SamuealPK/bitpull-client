@@ -120,15 +120,29 @@ export const PORTABLE_NODE = {
     "darwin-x64": "977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7",
     "linux-arm64": "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8",
     "linux-x64": "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2",
+    // Linux with musl (Alpine): Node.js's own unofficial builds.
+    "linux-arm64-musl": "248c96a84f6c8338646b9fd73bf125124678f8fb08db5f23023f462055e0eedc",
+    "linux-x64-musl": "2db4f8a40abe5f5b5d119964223fedc9c4c7c5e7c632901ae860af522c7844b2",
     "win-arm64": "b3cc74a295b39d4f273271e96f58c06dd2b35757ca12abec64c7d0598b434f14",
     "win-x64": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
   } as Record<string, string>,
 };
 
-const nodeTarget = (os = platform(), cpu = arch()) => {
+/** Linux with musl instead of glibc (Alpine): Node.js reports no glibc version there. */
+export function isMusl(): boolean {
+  if (platform() !== "linux") return false;
+  try {
+    const header = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header;
+    return !header?.glibcVersionRuntime;
+  } catch {
+    return existsSync("/lib/ld-musl-x86_64.so.1") || existsSync("/lib/ld-musl-aarch64.so.1");
+  }
+}
+
+export const nodeTarget = (os = platform(), cpu = arch(), musl = isMusl()) => {
   const o = os === "win32" ? "win" : os === "darwin" ? "darwin" : os === "linux" ? "linux" : null;
   const a = cpu === "arm64" ? "arm64" : cpu === "x64" ? "x64" : null;
-  return o && a ? `${o}-${a}` : null;
+  return o && a ? `${o}-${a}${o === "linux" && musl ? "-musl" : ""}` : null;
 };
 
 const portableDir = () => join(bitpullHome(), "runtimes", `node-v${PORTABLE_NODE.version}`);
@@ -194,7 +208,8 @@ export function installPortableNode(onProgress: (percent: number) => void = () =
     await rm(tmp, { recursive: true, force: true });
     await mkdir(tmp, { recursive: true });
     const archive = join(tmp, file);
-    await downloadVerified(`https://nodejs.org/dist/v${PORTABLE_NODE.version}/${file}`, archive, sha, onProgress);
+    const site = target.endsWith("-musl") ? "https://unofficial-builds.nodejs.org/download/release" : "https://nodejs.org/dist";
+    await downloadVerified(`${site}/v${PORTABLE_NODE.version}/${file}`, archive, sha, onProgress);
     // bsdtar (macOS, Windows 10+) and GNU tar unpack .tar.gz; bsdtar also unpacks .zip on Windows.
     await run("tar", ["-xf", archive, "-C", tmp]);
     await rm(portableDir(), { recursive: true, force: true });
@@ -206,6 +221,65 @@ export function installPortableNode(onProgress: (percent: number) => void = () =
     installing = null;
   });
   return installing;
+}
+
+// ---- Python (through uv) --------------------------------------------------------------------------------
+
+/**
+ * uv, one program from Astral that runs Python projects: it downloads the Python version a project needs
+ * and its packages, in its own folders, without administrator rights, on every system. BitPull installs
+ * it once in ~/.bitpull/runtimes, checked against its fingerprint, when a project needs Python.
+ */
+export const PORTABLE_UV = {
+  version: "0.13.6",
+  sha256: {
+    "aarch64-apple-darwin": "60fbd5c8a1ed681845eea28d9d622fcde03c51e91a43465b64a1e17db1ed3472",
+    "x86_64-apple-darwin": "63ba17fdda55ad1a230d4b37fc6017ffa10c23688c83818bd3bfdf914c652a02",
+    // The musl builds are static: they run on every Linux, Alpine included.
+    "aarch64-unknown-linux-musl": "819692e404d23e5aae6bc44c0e260f1f5492fd1910ab4693b2c650f926dbe800",
+    "x86_64-unknown-linux-musl": "5d61f26b6c7213779eda90edc6971ea6b0b796bfb8d49a574c8ad69b59838548",
+    "aarch64-pc-windows-msvc": "c2426c0c8e28b53d8c440e47a18d96ad4db51e159866c0e81435b196d7f0081c",
+    "x86_64-pc-windows-msvc": "a2a8820d5eea32f08ef467ef3b7f66883a9b076d5737a2fc2fbb5f458d1bb50f",
+  } as Record<string, string>,
+};
+
+export const uvTarget = (os = platform(), cpu = arch()) => {
+  const a = cpu === "arm64" ? "aarch64" : cpu === "x64" ? "x86_64" : null;
+  const o = os === "darwin" ? "apple-darwin" : os === "linux" ? "unknown-linux-musl" : os === "win32" ? "pc-windows-msvc" : null;
+  return a && o ? `${a}-${o}` : null;
+};
+
+const uvDir = () => join(bitpullHome(), "runtimes", `uv-${PORTABLE_UV.version}`);
+/** The uv program BitPull uses: the computer's own when it has one, otherwise BitPull's copy. */
+export const portableUv = () => join(uvDir(), platform() === "win32" ? "uv.exe" : "uv");
+
+let installingUv: Promise<string> | null = null;
+
+export function installPortableUv(onProgress: (percent: number) => void = () => {}): Promise<string> {
+  installingUv ??= (async () => {
+    if (existsSync(portableUv())) return portableUv();
+    const target = uvTarget();
+    const sha = target && PORTABLE_UV.sha256[target];
+    if (!target || !sha) throw new Error("python_unsupported_system");
+    const file = `uv-${target}.${platform() === "win32" ? "zip" : "tar.gz"}`;
+    const tmp = join(bitpullHome(), "runtimes", `uv-${PORTABLE_UV.version}.partial`);
+    await rm(tmp, { recursive: true, force: true });
+    await mkdir(tmp, { recursive: true });
+    const archive = join(tmp, file);
+    await downloadVerified(`https://github.com/astral-sh/uv/releases/download/${PORTABLE_UV.version}/${file}`, archive, sha, onProgress);
+    await run("tar", ["-xf", archive, "-C", tmp]);
+    // The .tar.gz has a folder named after the target; the Windows .zip has the programs at its root.
+    const from = platform() === "win32" ? tmp : join(tmp, `uv-${target}`);
+    await rm(uvDir(), { recursive: true, force: true });
+    await mkdir(uvDir(), { recursive: true });
+    for (const f of readdirSync(from)) if (/^uvx?(\.exe)?$|^uvw\.exe$/.test(f)) await rename(join(from, f), join(uvDir(), f));
+    await rm(tmp, { recursive: true, force: true });
+    if (platform() !== "win32") await chmod(portableUv(), 0o755);
+    return portableUv();
+  })().finally(() => {
+    installingUv = null;
+  });
+  return installingUv;
 }
 
 const older = (a: [number, number], b: [number, number]) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);

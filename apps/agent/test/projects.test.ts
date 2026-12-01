@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bitpullHome } from "../src/config.js";
 import { startControlServer } from "../src/control.js";
-import { autoLimits, commandRisk, diffText, isSecretPath, parseAction, type ProjectOptions } from "../src/projects.js";
+import { autoLimits, commandRisk, diffText, isSecretPath, looksCut, parseAction, type ProjectOptions } from "../src/projects.js";
 
 /** The real local server and real routes, with a scripted model in place of a network job. */
 const servers: Server[] = [];
@@ -130,6 +130,33 @@ describe("modes", () => {
     expect(parseAction('```json\n{"action":"list_dir","path":"src"}\n```').action).toEqual({ action: "list_dir", path: "src" });
     expect(parseAction('thinking {not json} then {"action":"done","message":"a } b"}').action).toEqual({ action: "done", message: "a } b" });
     expect(parseAction('{"action":"format_disk"}').error).toContain("format_disk");
+  });
+
+  it("a reply cut by the length limit is asked again in pieces, and a long file is written in parts", async () => {
+    const cut = '{"action":"write_file","path":"big.html","content":"<html><body>' + "x".repeat(50);
+    const p = await start([cut, '{"action":"write_file","path":"big.html","content":"part one, "}', '{"action":"append_file","path":"big.html","content":"part two"}', '{"action":"done","message":"ok"}'], { autoLimits: undefined } as never);
+    const id = await p.open("auto");
+    await p.say(id);
+    const s = await p.until(id, ["done"]);
+    expect(s.events.some((e: any) => e.kind === "notice" && e.code === "cut_retry")).toBe(true);
+    expect(s.events.some((e: any) => e.kind === "notice" && e.code === "format_retry")).toBe(false);
+    expect(readFileSync(join(p.root, "big.html"), "utf8")).toBe("part one, part two");
+    expect(looksCut("<action>edit_file</action><path>a</path><find>abc")).toBe(true);
+    expect(looksCut('{"action":"done","message":"ok"}')).toBe(false);
+    expect(looksCut("just words")).toBe(false);
+  });
+
+  it("reads an action written with tags or as a function call, as many models write it (owner's report, 2026-11-29)", () => {
+    const tagged = `Ecco la modifica:\n<action>edit_file</action>\n<path>index.html</path>\n<find>      <circle cx="100" cy="100" r="62" fill="#d9923f"/></find>\n<replace>      <image href="chihuahua.png" width="200" height="200"/></replace>`;
+    expect(parseAction(tagged).action).toEqual({ action: "edit_file", path: "index.html", find: '      <circle cx="100" cy="100" r="62" fill="#d9923f"/>', replace: '      <image href="chihuahua.png" width="200" height="200"/>' });
+    expect(parseAction("<action>read_file</action><path>src/a.js</path><start_line>40</start_line>").action).toEqual({ action: "read_file", path: "src/a.js", start_line: 40 });
+    expect(parseAction('{"name":"run","arguments":{"command":"npm test"}}').action).toEqual({ action: "run", command: "npm test" });
+    expect(parseAction('{"tool":"list_dir","path":"."}').action).toEqual({ action: "list_dir", path: "." });
+    // An MCP tool keeps its own shape; an unknown action is still refused.
+    expect(parseAction('{"action":"tool","server":"s","tool":"t","arguments":{}}').action).toMatchObject({ action: "tool", server: "s", tool: "t" });
+    expect(parseAction("<action>format_disk</action>").error).toContain("format_disk");
+    // Cut in the middle (no closing tag): not taken as an edit.
+    expect(parseAction("<action>edit_file</action><path>index.html</path><find>abc").error).toContain("edit_file");
   });
 
   it("an answer in words is never taken as finished: the model is asked for an action and goes on", async () => {
@@ -496,5 +523,107 @@ describe("the editor's requests", () => {
     expect(readFileSync(join(p.root, "a.ts"), "utf8")).toBe("const a = 1;\n");
     expect(p.seen[0]![0]!.content).toContain("<selection>\nconst a = 1;");
     expect((await p.api("/api/projects/edit-selection", { id, path: ".env", selection: "x", instruction: "y" })).status).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe("rules and skills written for other tools (2026-11-30)", () => {
+  it("follows Cursor, Copilot and Windsurf rules, points to nested AGENTS.md, and uses a Claude skill by itself", async () => {
+    const p = await start([JSON.stringify({ action: "use_skill", name: "release-notes" }), JSON.stringify({ action: "use_skill", name: "release-notes", file: "template.md" }), JSON.stringify({ action: "use_skill", name: "release-notes", file: "../../../.cursorrules" }), JSON.stringify({ action: "use_skill", name: "deploy" }), '{"action":"done","message":"ok"}']);
+    writeFileSync(join(p.root, ".cursorrules"), "Use tabs, never spaces.");
+    writeFileSync(join(p.root, ".windsurfrules"), "Answer in Italian.");
+    mkdirSync(join(p.root, ".github"));
+    writeFileSync(join(p.root, ".github", "copilot-instructions.md"), "Prefer small functions.");
+    mkdirSync(join(p.root, ".cursor", "rules"), { recursive: true });
+    writeFileSync(join(p.root, ".cursor", "rules", "always.mdc"), "---\nalwaysApply: true\n---\nAlways write tests.");
+    writeFileSync(join(p.root, ".cursor", "rules", "react.mdc"), "---\ndescription: React components\nglobs: src/**/*.tsx\n---\nUse hooks.");
+    mkdirSync(join(p.root, "api"));
+    writeFileSync(join(p.root, "api", "AGENTS.md"), "The API rules.");
+    mkdirSync(join(p.root, ".claude", "skills", "release-notes"), { recursive: true });
+    writeFileSync(join(p.root, ".claude", "skills", "release-notes", "SKILL.md"), "---\nname: release-notes\ndescription: Writes release notes from the git log.\n---\nWrite the notes in three bullets.");
+    writeFileSync(join(p.root, ".claude", "skills", "release-notes", "template.md"), "## Version X");
+    mkdirSync(join(p.root, ".claude", "skills", "deploy"), { recursive: true });
+    writeFileSync(join(p.root, ".claude", "skills", "deploy", "SKILL.md"), "---\nname: deploy\ndescription: Deploys.\ndisable-model-invocation: true\n---\nDeploy it.");
+    const id = await p.open("auto");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    const first = p.seen[0]!.map((m) => m.content).join("\n");
+    for (const want of ["Use tabs, never spaces.", "Answer in Italian.", "Prefer small functions.", "Always write tests.", ".cursor/rules/react.mdc: React components (for files: src/**/*.tsx)", "api/AGENTS.md", "- release-notes: Writes release notes from the git log."]) expect(first).toContain(want);
+    // Only the person runs "deploy": the model does not see it.
+    expect(first).not.toContain("- deploy:");
+    expect(p.seen[1]!.at(-1)!.content).toContain("Write the notes in three bullets.");
+    expect(p.seen[1]!.at(-1)!.content).toContain("template.md");
+    expect(p.seen[2]!.at(-1)!.content).toContain("## Version X");
+    // Nothing outside the skill's folder, and never a skill only the person may run.
+    expect(p.seen[3]!.at(-1)!.content).toContain("not inside the skill");
+    expect(p.seen[4]!.at(-1)!.content).toContain("for the person only");
+  });
+});
+
+describe("agents in parallel", () => {
+  const gitInit = (root: string) => {
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: root, stdio: "pipe" }).toString();
+    g("init", "-q", "-b", "main");
+    g("config", "user.name", "Test");
+    g("config", "user.email", "test@example.com");
+    writeFileSync(join(root, "a.txt"), "start\n");
+    g("add", "-A");
+    g("commit", "-q", "-m", "first");
+    return g;
+  };
+
+  it("a second agent works in its own copy while the first has changes, and its work is merged on request", async () => {
+    // The first agent writes in the project; the second, opened meanwhile, writes in its own copy.
+    const p = await start([write("one.txt", "first agent"), '{"action":"done","message":"ok"}', write("two.txt", "second agent"), '{"action":"done","message":"ok"}']);
+    const g = gitInit(p.root);
+    const first = await p.open("auto");
+    await p.say(first);
+    for (let i = 0; i < 400 && !existsSync(join(p.root, "one.txt")); i++) await new Promise((r) => setTimeout(r, 20));
+    await p.until(first, ["idle", "done"]);
+    expect(readFileSync(join(p.root, "one.txt"), "utf8")).toBe("first agent");
+    expect((await p.stateOf(first)).worktree).toBeNull();
+
+    const second = await p.open("auto");
+    const st = await p.stateOf(second);
+    expect(st.worktree).toMatchObject({ why: "busy" });
+    expect(st.events.some((e: any) => e.code === "worktree_busy")).toBe(true);
+    await p.say(second);
+    const wrote = async (id: string, path: string) => {
+      for (let i = 0; i < 400; i++) {
+        const s = await p.stateOf(id);
+        if (s.events.some((e: any) => e.kind === "action" && e.path === path) && ["idle", "done"].includes(s.status)) return;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error(`no write of ${path}: ${JSON.stringify((await p.stateOf(id)).events).slice(0, 1500)}`);
+    };
+    await wrote(second, "two.txt");
+    expect(existsSync(join(p.root, "two.txt"))).toBe(false);
+
+    const diff = (await p.api("/api/projects/worktree/diff", { id: second })).body;
+    expect(diff.diff).toContain("second agent");
+    const merged = (await p.api("/api/projects/worktree/merge", { id: second })).body;
+    expect(merged).toEqual({ merged: true });
+    expect(readFileSync(join(p.root, "two.txt"), "utf8")).toBe("second agent");
+    expect(g("log", "--oneline")).toMatch(/Merge bitpull\/agent-/);
+    expect((await p.stateOf(second)).worktree).toBeNull();
+  });
+
+  it("works in the folder when nobody else is, and says so when a copy is asked without git", async () => {
+    const p = await start([]);
+    const id = await p.open("ask");
+    expect((await p.stateOf(id)).worktree).toBeNull();
+    const r = await p.api("/api/projects/open", { folder: p.root, model: "m", placement: "mine", mode: "ask", workspace: "worktree" });
+    expect(r.body.error).toBe("project_not_git");
+  });
+
+  it("discarding a copy removes it with its branch and the agent", async () => {
+    const p = await start([write("x.txt", "draft")]);
+    const g = gitInit(p.root);
+    const id = await p.open("auto", { workspace: "worktree" });
+    await p.say(id);
+    await p.until(id, ["idle", "done", "waiting"]);
+    expect((await p.api("/api/projects/worktree/discard", { id })).body).toEqual({ ok: true });
+    expect(g("branch", "--list", "bitpull/*").trim()).toBe("");
+    expect(existsSync(join(p.root, "x.txt"))).toBe(false);
+    expect((await p.api("/api/projects/state", { id })).status).not.toBe(200);
   });
 });

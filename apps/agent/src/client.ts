@@ -1,4 +1,4 @@
-import type { GroupModel } from "@bitpull/core";
+import type { DomainState, GpuClass, GroupModel, SiteVersion } from "@bitpull/core";
 import type { Manifest, SignedRelease } from "@bitpull/core";
 
 export interface AiModel {
@@ -10,6 +10,33 @@ export interface AiModel {
   creditsPerMillionOutputTokens?: number;
   creditsPerImage?: number;
   maxOutputTokens: number;
+  /** The model can search the web (paid per search). */
+  webSearch?: boolean;
+  creditsPerWebSearch?: number;
+}
+
+/** Suggested models for rented GPUs, as the pickers show them. */
+export interface RentedCatalog {
+  available: boolean;
+  freeSecondsLeft?: number;
+  models: { id: string; name: string; sizeGb: number; unrestricted: boolean; allowedForYou: boolean; gpu: string; creditsPerMinute: number; creditsPerMillionTokens: number; machine: "ready" | "starting" | "off"; startMinutes: number }[];
+}
+
+/** What a model costs on a rented GPU, and whether the person can use it. */
+export interface RentedQuote {
+  model: string;
+  memoryGb: number;
+  unrestricted: boolean;
+  allowedForYou: boolean;
+  available: boolean;
+  reason?: string;
+  gpu?: { id: string; count: number; memoryGb: number };
+  creditsPerMinute?: number;
+  creditsPerMillionTokens?: number;
+  machine: "ready" | "starting" | "off";
+  startMinutes?: number;
+  freeSecondsLeft: number;
+  communityComputers: number;
 }
 
 export class ApiError extends Error {
@@ -72,7 +99,9 @@ export interface Capacity {
   memoryMb: number;
   /** Disk space jobs may use now, in MB: the person's limit, never eating into the last 5 GB free. */
   diskMb?: number;
-  gpu: "none" | "consumer" | "high" | "datacenter";
+  gpu: GpuClass;
+  /** Set by apps that know every GPU class (GPU_CLASSES_VERSION). */
+  gpuClasses?: number;
   models: string[];
   /** Only its owner's jobs may use these, such as a group of the owner's computers. */
   privateModels?: string[];
@@ -96,13 +125,31 @@ export interface TeamView {
   id: string;
   name: string;
   owner: boolean;
+  /** This person's role: who made it, an administrator, or a member. */
+  role?: "owner" | "admin" | "member";
+  /** Set by the creator or an administrator: guidance for every member's agent, and the privacy mode. */
+  rules?: { instructions?: string; privacy?: boolean };
+  /** Seats the group pays: how many, until when, which plan, and the members they cover. */
+  seats?: { count: number; until: string | null; plan: string | null; holders: string[] };
   createdAt: string;
   /** When the person who made it can close it (seven days after). */
   closableAt: string;
   /** Unused invitations this person made. */
   invites: { code: string; expiresAt: string }[];
-  members: { id: string; label: string; you: boolean; owner: boolean; lends: boolean; invitedBy: string | null }[];
+  members: { id: string; label: string; you: boolean; owner: boolean; admin?: boolean; lends: boolean; invitedBy: string | null }[];
   computers: { id: string; member: string; mine: boolean; name: string | null; memoryGb: number; online: boolean; boxKey: string | null; agentVersion: string | null; net: string | null }[];
+}
+
+/** A group's company login (SSO): the TXT record to add proves the domain. */
+export interface TeamSso {
+  domain: string;
+  issuer: string;
+  clientId: string;
+  verified: boolean;
+  txtName: string;
+  txtValue: string;
+  required?: boolean;
+  scim?: boolean;
 }
 
 /** Hours this month with one's own groups, what the plan includes (null: no limit) and when paying beyond starts. */
@@ -150,6 +197,19 @@ export interface JobView {
   result: unknown;
   createdAt: string;
   finishedAt: string | null;
+  /** While a rented GPU starts for this question: its six steps (servers from 2026-11-28). */
+  startup?: RentedStartup;
+}
+
+export type RentedStep = "waiting" | "machine" | "image" | "model" | "loading" | "joining";
+
+/** How far a rented GPU is in starting, step by step, as the server measures it. */
+export interface RentedStartup {
+  machine: "starting" | "none";
+  phases: { phase: RentedStep; state: "done" | "active" | "waiting"; percent: number; estimated: boolean; secondsLeft: number | null; bytes?: { completed: number; total: number } }[];
+  percent: number;
+  secondsLeft: number;
+  withVolume: boolean;
 }
 
 /** How much one job can send now, and why not more. */
@@ -192,7 +252,7 @@ export interface NetworkStats {
   computersLending: number;
   cpus: number;
   memoryGb: number;
-  gpus: { total: number; consumer: number; high: number; datacenter: number };
+  gpus: { total: number } & Partial<Record<GpuClass, number>>;
   models: string[];
   jobsRunning: number;
   jobsQueued: number;
@@ -216,6 +276,39 @@ export interface Me {
 }
 
 /** HTTP client for the coordinator. */
+/** A skill of the catalog, as listed. */
+export interface CatalogSkill {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  license: string | null;
+  hasCommands: boolean;
+  installs: number;
+  files: number;
+  by: string;
+  kind: "official" | "author" | "popular" | "community";
+  stars?: number;
+  /** Average stars people gave it (1–5), null before the first vote, and how many votes. */
+  rating?: number | null;
+  ratings?: number;
+}
+/** How to get a skill: GitHub addresses, or the community skill's files. */
+export interface CatalogItem {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  license: string | null;
+  hasCommands: boolean;
+  by: string;
+  kind: string;
+  download?: { base: string; files: { path: string; size: number }[] };
+  content?: Record<string, string>;
+  rating?: number | null;
+  ratings?: number;
+}
+
 export class CoordinatorClient {
   constructor(
     readonly baseUrl: string,
@@ -248,6 +341,45 @@ export class CoordinatorClient {
   }
   me() {
     return this.call<Me>("GET", "/v1/me");
+  }
+  /** Sites hosted by BitPull (no Cloudflare or Vercel account of the person's own). */
+  hostingList() {
+    return this.call<{
+      enabled: boolean;
+      sites: { id: string; url: string; files: number; bytes: number; status: string; created_at: string; updated_at: string; removed_reason: string | null; expires_at?: string | null }[];
+      /** Own domains on hosted sites (absent on an older server). */
+      domainsEnabled?: boolean;
+      domains?: (DomainState & { site: string })[];
+    }>("GET", "/v1/hosting");
+  }
+  /** The person's own domain on one of their hosted sites. */
+  hostingDomainAdd(site: string, hostname: string) {
+    return this.call<DomainState & { site: string }>("POST", "/v1/hosting/domains", { site, hostname }, 60_000);
+  }
+  hostingDomainCheck(hostname: string) {
+    return this.call<DomainState & { site: string }>("POST", "/v1/hosting/domains/check", { hostname }, 60_000);
+  }
+  hostingDomainRemove(hostname: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/hosting/domains/${encodeURIComponent(hostname)}`, undefined, 60_000);
+  }
+  hostingStart(body: { site?: string; name: string; manifest: Record<string, { hash: string; size: number }> }) {
+    return this.call<{ site: string; jwt: string; buckets: string[][]; uploadUrl: string }>("POST", "/v1/hosting/start", body, 60_000);
+  }
+  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean }) {
+    return this.call<{ site: string; url: string; expiresAt?: string | null }>("POST", "/v1/hosting/finish", body, 120_000);
+  }
+  /** A hosted site's versions (Cloudflare's own history), and putting one back online. */
+  hostingVersions(site: string, limit?: number) {
+    return this.call<{ site: string; versions: SiteVersion[] }>("GET", `/v1/hosting/${encodeURIComponent(site)}/versions${limit ? `?limit=${limit}` : ""}`, undefined, 60_000);
+  }
+  hostingRollback(site: string, version: string) {
+    return this.call<{ site: string; version: string; live: true; already?: boolean }>("POST", `/v1/hosting/${encodeURIComponent(site)}/rollback`, { version }, 60_000);
+  }
+  hostingRemove(site: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/hosting/${encodeURIComponent(site)}`);
+  }
+  get loggedIn() {
+    return !!this.token;
   }
   ledger() {
     return this.call<{ entries: { delta: number; reason: string; created_at: string }[] }>("GET", "/v1/ledger");
@@ -293,7 +425,37 @@ export class CoordinatorClient {
     return this.call<{ ok: true }>("DELETE", `/v1/groups/${encodeURIComponent(id)}`);
   }
   teams() {
-    return this.call<{ teams: TeamView[] }>("GET", "/v1/teams");
+    return this.call<{ teams: TeamView[]; ssoJoinable?: { id: string; name: string }[]; seatsAvailable?: boolean }>("GET", "/v1/teams");
+  }
+  setTeamSsoRequired(teamId: string, required: boolean) {
+    return this.call<{ sso: TeamSso }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/sso/required`, { required });
+  }
+  teamAudit(teamId: string) {
+    return this.call<{ entries: { at: string; who: string; action: string; detail: Record<string, unknown> }[] }>("GET", `/v1/teams/${encodeURIComponent(teamId)}/audit`);
+  }
+  teamUsage(teamId: string) {
+    return this.call<{ members: { id: string; label: string; groupHoursThisMonth: number; questions30d: number; credits30d: number; computers: number; online: number }[] }>("GET", `/v1/teams/${encodeURIComponent(teamId)}/usage`);
+  }
+  teamSeatsCheckout(teamId: string, seats: number, lang?: string) {
+    return this.call<{ url: string }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/seats/checkout`, { seats, lang });
+  }
+  newScimToken(teamId: string) {
+    return this.call<{ token: string }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/sso/scim`);
+  }
+  joinTeamBySso(teamId: string, nodeId: string) {
+    return this.call<{ id: string }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/join-sso`, { nodeId });
+  }
+  hooks() {
+    return this.call<{ hooks: { id: string; nodeId: string; name: string; createdAt: string }[] }>("GET", "/v1/hooks");
+  }
+  createHook(nodeId: string, name: string) {
+    return this.call<{ id: string; url: string }>("POST", "/v1/hooks", { nodeId, name });
+  }
+  removeHook(id: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/hooks/${encodeURIComponent(id)}`);
+  }
+  takeHookEvents(nodeId: string) {
+    return this.call<{ events: { id: string; hookId: string; payload: string; at: string }[] }>("POST", `/v1/nodes/${encodeURIComponent(nodeId)}/hook-events`);
   }
   createTeam(name: string, nodeId: string) {
     return this.call<{ id: string }>("POST", "/v1/teams", { name, nodeId });
@@ -310,6 +472,24 @@ export class CoordinatorClient {
   newTeamInvite(teamId: string) {
     return this.call<{ inviteCode: string; expiresAt: string }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/invite`);
   }
+  setTeamRules(teamId: string, rules: { instructions?: string; privacy?: boolean }) {
+    return this.call<{ ok: true; rules: { instructions?: string; privacy?: boolean } }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/rules`, rules);
+  }
+  setTeamRole(teamId: string, member: string, admin: boolean) {
+    return this.call<{ ok: true }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(member)}/role`, { admin });
+  }
+  teamSso(teamId: string) {
+    return this.call<{ sso: TeamSso | null }>("GET", `/v1/teams/${encodeURIComponent(teamId)}/sso`);
+  }
+  setTeamSso(teamId: string, body: { domain: string; issuer: string; clientId: string; clientSecret?: string }) {
+    return this.call<{ sso: TeamSso }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/sso`, body);
+  }
+  verifyTeamSso(teamId: string) {
+    return this.call<{ sso: TeamSso }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/sso/verify`);
+  }
+  removeTeamSso(teamId: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/teams/${encodeURIComponent(teamId)}/sso`);
+  }
   leaveTeam(teamId: string, member = "me") {
     return this.call<{ ok: true; ended?: boolean }>("DELETE", `/v1/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(member)}`);
   }
@@ -322,10 +502,56 @@ export class CoordinatorClient {
   fetchJobKey(jobId: string, nodeId: string) {
     return this.call<{ wrappedKey: string | null }>("GET", `/v1/jobs/${encodeURIComponent(jobId)}/key?nodeId=${encodeURIComponent(nodeId)}`);
   }
+  /** Models suggested for GPUs BitPull rents, with prices (servers from 2026-11-28). */
+  rentedCatalog() {
+    return this.call<RentedCatalog>("GET", "/v1/rented/catalog");
+  }
+  /** Price and availability of an open model on a GPU BitPull rents (from 0.1.47). */
+  rentedQuote(model: string) {
+    return this.call<RentedQuote>("GET", `/v1/rented/quote?model=${encodeURIComponent(model)}`);
+  }
   aiModels() {
     return this.call<{ models: AiModel[] }>("GET", "/v1/ai/models");
   }
-  aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number }) {
+  // ---- skills: BitPull's catalog (2026-11-30) ----
+  skillCatalog(q: string, kind?: string, sort?: "rating") {
+    return this.call<{ skills: CatalogSkill[] }>("GET", `/v1/skills/catalog?q=${encodeURIComponent(q)}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${sort ? `&sort=${sort}` : ""}`);
+  }
+  /** Stars (1–5) for a skill the person installed; voting again changes the vote. */
+  skillRate(id: string, stars: number) {
+    return this.call<{ rating: number | null; ratings: number; mine: number }>("POST", "/v1/skills/rate", { id, stars });
+  }
+  /** The stars the person gave, by skill id. */
+  skillRatings() {
+    return this.call<{ ratings: Record<string, number> }>("GET", "/v1/skills/ratings");
+  }
+  /** A report to BitPull about a skill of the catalog, once per person. */
+  skillReport(id: string, reason: string, note?: string) {
+    return this.call<{ ok: true }>("POST", "/v1/skills/report", { id, reason, ...(note ? { note } : {}) });
+  }
+  skillItem(id: string) {
+    return this.call<CatalogItem>("GET", `/v1/skills/item?id=${encodeURIComponent(id)}`);
+  }
+  skillInstalled(id: string) {
+    return this.call<{ ok: true }>("POST", "/v1/skills/installed", { id });
+  }
+  skillPublish(body: { name: string; author?: string; files: Record<string, string> }) {
+    return this.call<{ id: string; version: string }>("POST", "/v1/skills/publish", body);
+  }
+  skillUnpublish(name: string) {
+    return this.call<{ ok: true }>("POST", "/v1/skills/unpublish", { name });
+  }
+  skillMine() {
+    return this.call<{ skills: { id: string; name: string; version: string; installs: number; status: string }[] }>("GET", "/v1/skills/mine");
+  }
+  /** Models without the usual refusals: whether the person turned them on for their account. */
+  unrestricted() {
+    return this.call<{ allowed: boolean; available: boolean }>("GET", "/v1/rented/unrestricted");
+  }
+  setUnrestricted(body: { allowed: true; adult: true; acceptRules: true } | { allowed: false }) {
+    return this.call<{ ok: true; allowed: boolean }>("POST", "/v1/rented/unrestricted", body);
+  }
+  aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean }) {
     return this.call<{ model: string; content: string; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
       "POST", "/v1/ai/chat", body, 300_000);
   }

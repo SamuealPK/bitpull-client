@@ -8,3 +8,6 @@ export * from "./jobcrypto.js";
 export * from "./catalog.js";
 export * from "./requirements.js";
 export * from "./groups.js";
+export * from "./gpu.js";
+export * from "./domains.js";
+export * from "./siteversions.js";

@@ -468,6 +468,15 @@ button.small { padding: 2px 8px; font-size: 12px; min-height: 22px; }
 #pv-frame.phone { width: 390px; max-width: 100%; height: min(844px, calc(100% - 24px)); margin: 12px 0; border-radius: 22px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
 .pv-empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 4px; background: var(--side); }
 .pv-empty h3 { margin: 0; color: var(--bright); font-weight: 600; }
+.pv-marks { max-height: 38%; overflow: auto; border-top: 1px solid var(--line); padding: 6px 10px; background: var(--side); }
+.pv-marks p { margin: 2px 0 6px; }
+.pv-marks ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.pv-marks li { display: flex; align-items: flex-start; gap: 6px; }
+.pv-marks li .n { flex: none; width: 18px; height: 18px; border-radius: 50%; background: #0891b2; color: #fff; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.pv-marks li .body { flex: 1; min-width: 0; }
+.pv-marks li .k { color: var(--bright); font-weight: 600; }
+.pv-marks .row { margin-top: 6px; gap: 6px; }
+#pv-edit.on { color: #22d3ee; background: var(--raised); }
 .pv-console { max-height: 120px; overflow: auto; border-top: 1px solid var(--line); padding: 4px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 .pv-console .error, .pv-console .network { color: var(--bad); }
 .pv-console .warn { color: var(--warn); }
@@ -481,6 +490,7 @@ button.small { padding: 2px 8px; font-size: 12px; min-height: 22px; }
 #titlebar .tb.publish { display: inline-flex; gap: 5px; align-items: center; width: auto; padding: 0 9px; border-radius: 5px; background: var(--accent); color: var(--accent-ink); }
 #titlebar .tb.publish:hover { filter: brightness(1.1); }
 .pub-sec { margin: 12px 0 4px; font-weight: 600; color: var(--bright); }
+.pub-extras > summary { cursor: pointer; }
 .pub-live { padding: 8px 10px; border: 1px solid var(--line2); border-radius: 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pub-live a { font-weight: 600; word-break: break-all; }
 .pub-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
@@ -496,3 +506,115 @@ button.small { padding: 2px 8px; font-size: 12px; min-height: 22px; }
 #modal-body label.blk { display: block; margin: 8px 0 3px; color: var(--muted); font-size: 12px; }
 #modal-body input[type=text], #modal-body input[type=password], #modal-body textarea, #modal-body select { width: 100%; }
 #modal-body .warn { color: var(--warn); }
+
+/* Preview: one button for everyone, the command for programmers */
+.pv-advanced { margin-top:14px; text-align:start }
+.pv-advanced summary { cursor:pointer; color:var(--muted, #888); font-size:12px }
+.pv-advanced .row { margin-top:8px }
+
+/* The model picker of the agent's composer (ui/modelpicker.js draws its content). */
+.composer-bar { position: relative; }
+#model-btn { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pop { position: absolute; bottom: calc(100% + 6px); inset-inline-start: 0; z-index: 50; width: min(440px, calc(100vw - 32px)); max-height: min(60vh, 560px); overflow: auto; padding: 10px; background: var(--raised, var(--bg)); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); --surface: var(--raised); }
+.model-pop[hidden] { display: none; }
+
+/* "Edit" in the preview's bar: a word next to the icon, so it is found (owner's request, 2026-11-28). */
+.pv-edit-btn { width: auto !important; padding: 0 8px !important; gap: 5px; display: inline-flex; align-items: center; font-size: 12px; }
+.pv-edit-btn.on { background: var(--accent); color: #fff; }
+
+/* An agent in its own copy of the project (git worktree): its branch and what to do with its work. */
+.agent-worktree { margin: 6px 10px; padding: 8px 10px; border: 1px solid var(--line, #2c2c2c); border-left: 3px solid var(--accent, #4c9dff); border-radius: 6px; display: flex; flex-direction: column; gap: 6px; }
+.agent-worktree .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.agent-worktree .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.wt-diff { max-height: 60vh; overflow: auto; white-space: pre; font: 12px/1.45 Menlo, Monaco, Consolas, monospace; margin: 0; }
+
+/* The real VS Code (VSCodium) in the middle: its own explorer, tabs, terminal and problems replace ours. */
+#vscode-frame { flex: 1 1 0; min-width: 0; height: 100%; border: 0; background: var(--bg); }
+.vscode-loading { flex: 1 1 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+#ide.vscode #activity, #ide.vscode #tabs-row, #ide.vscode #crumbs, #ide.vscode #editor, #ide.vscode #editor2, #ide.vscode #diff, #ide.vscode #welcome, #ide.vscode #review, #ide.vscode #dbg-bar { display: none !important; }
+.vs-notice { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%); max-width: min(640px, 90vw); padding: 8px 14px; border-radius: 8px; background: var(--raised); color: var(--bright); border: 1px solid var(--line2); box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 13px; z-index: 50; }
+.vs-notice[hidden] { display: none; }
+.prompt-images { display: flex; gap: 6px; flex-wrap: wrap; padding: 4px 0; }
+.prompt-images[hidden] { display: none; }
+.prompt-image { position: relative; display: inline-block; }
+.prompt-image img { height: 56px; max-width: 120px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line, #3c3c3c); display: block; }
+.prompt-image button { position: absolute; top: -6px; right: -6px; min-height: 18px; padding: 0 5px; border-radius: 9px; background: var(--raised, #333); }
+.nes-old { background: color-mix(in srgb, var(--del) 16%, transparent); }
+.nes-zone { background: color-mix(in srgb, var(--new) 14%, transparent); border-left: 2px solid var(--new); padding: 0 8px; display: flex; gap: 12px; align-items: flex-start; font: inherit; }
+.nes-zone pre { margin: 0; font: 13px/19px Menlo, Monaco, Consolas, monospace; white-space: pre; overflow: hidden; }
+.nes-hint { font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+/* The voice with the agent (voice.js, shared with the chat): dictation and a spoken conversation. */
+#composer { position: relative; }
+#composer { --surface: var(--raised); }
+#agent-mic.listening { color: var(--bg); background: var(--bad); animation: mic-ring 1.2s ease-out infinite; }
+#agent-mic.working, #agent-talk.working { color: var(--accent); }
+#agent-mic svg, #agent-talk svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#prompt.live { color: color-mix(in srgb, var(--text) 70%, transparent); }
+@keyframes mic-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); } 100% { box-shadow: 0 0 0 10px transparent; } }
+@keyframes mic-ring { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); } 100% { box-shadow:0 0 0 10px transparent; } }
+#voice-bar { display:flex; align-items:center; gap:10px; margin:0 0 8px; padding:8px 8px 8px 14px; border-radius:14px; border:1px solid color-mix(in srgb, var(--bad) 45%, var(--line)); background:color-mix(in srgb, var(--bad) 10%, var(--surface)); font-size:14px; }
+#voice-bar[hidden] { display:none; }
+#voice-bar[data-state="working"] { border-color:var(--line); background:var(--surface); }
+#voice-bar .vb-dot { width:10px; height:10px; border-radius:50%; background:var(--bad); flex:none; animation:vb-blink 1s ease-in-out infinite; }
+#voice-bar[data-state="working"] .vb-dot { background:var(--accent); animation:none; border:2px solid var(--line); border-top-color:var(--accent); background:transparent; width:14px; height:14px; animation:vb-spin .8s linear infinite; }
+@keyframes vb-blink { 50% { opacity:.25; } }
+@keyframes vb-spin { to { transform:rotate(360deg); } }
+#voice-bar .vb-text { flex:1; min-width:0; font-weight:600; }
+#voice-bar .vb-time { color:var(--muted); font-variant-numeric:tabular-nums; }
+#voice-bar .vb-bars { display:inline-flex; align-items:center; gap:3px; height:22px; }
+#voice-bar .vb-bars i { display:block; width:4px; height:22px; border-radius:2px; background:var(--bad); transform:scaleY(.12); transition:transform .08s linear; }
+#voice-bar[data-state="working"] .vb-bars, #voice-bar[data-state="working"] .vb-time, #voice-bar[data-state="working"] .vb-done { display:none; }
+#voice-bar[data-state="error"] { border-color:var(--bad); background:var(--surface); }
+#voice-bar[data-state="error"] .vb-dot { animation:none; }
+#voice-bar[data-state="error"] .vb-text { font-weight:500; color:var(--bad); }
+#voice-bar[data-state="error"] :is(.vb-bars, .vb-time, .vb-done) { display:none; }
+#voice-bar button { background:transparent; border:0; color:var(--text); border-radius:8px; height:32px; min-width:32px; padding:0 8px; display:inline-flex; align-items:center; justify-content:center; }
+#voice-bar button:hover { background:color-mix(in srgb, var(--text) 10%, transparent); }
+#voice-bar button svg, #voice-chat button svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+/* A spoken conversation: one circle that listens, thinks and speaks. */
+#voice-chat { position:absolute; top:auto; bottom:calc(100% + 8px); left:50%; transform:translateX(-50%); z-index:40; width:min(560px, calc(100% - 24px)); display:flex; align-items:center; gap:12px; padding:10px 10px 10px 12px; background:var(--surface); border:1px solid var(--line); border-radius:18px; box-shadow:0 10px 30px rgba(0,0,0,.3); }
+#voice-chat[hidden] { display:none; }
+.vc-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+#vc-orb { flex:none; width:40px; height:40px; border-radius:50%; cursor:pointer; background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--accent)), var(--accent) 55%, color-mix(in srgb, #000 35%, var(--accent))); box-shadow:0 0 60px color-mix(in srgb, var(--accent) 45%, transparent); transition:background .4s, box-shadow .4s; will-change:transform; }
+#voice-chat[data-state="listening"] #vc-orb { box-shadow:0 0 18px color-mix(in srgb, var(--accent) 60%, transparent); }
+#voice-chat[data-state="thinking"] #vc-orb { background:conic-gradient(from 0deg, var(--accent), color-mix(in srgb, var(--accent) 30%, var(--surface)), var(--accent)); animation:vc-turn 1.6s linear infinite; }
+#voice-chat[data-state="speaking"] #vc-orb { background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--good)), var(--good) 55%, color-mix(in srgb, #000 35%, var(--good))); box-shadow:0 0 18px color-mix(in srgb, var(--good) 50%, transparent); }
+#voice-chat[data-state="muted"] #vc-orb { background:var(--line); box-shadow:none; }
+@keyframes vc-turn { to { rotate:360deg; } }
+#vc-state { font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#vc-where { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:.8; }
+#vc-heard, #vc-said { color:var(--muted); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#vc-heard:empty, #vc-said:empty { display:none; }
+#vc-heard { color:var(--text); }
+.vc-actions { display:flex; gap:6px; flex:none; }
+.vc-actions button { width:38px; height:38px; min-height:0; border-radius:50%; border:1px solid var(--line); background:var(--bg); color:var(--text); display:inline-flex; align-items:center; justify-content:center; padding:0; }
+.vc-actions button[hidden] { display:none; }
+.vc-actions button svg { width:18px !important; height:18px !important; }
+#vc-voices { position:absolute; top:calc(100% + 6px); right:0; width:min(340px, 100%); max-height:min(60vh, 460px); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,.35); padding:6px; }
+#vc-voices[hidden] { display:none; }
+#vc-voices h4 { margin:8px 8px 4px; font-size:11.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+#vc-voices p { margin:4px 8px 8px; font-size:12.5px; color:var(--muted); }
+.vc-voice { display:flex; align-items:center; gap:2px; border-radius:8px; }
+.vc-voice:hover, .vc-voice.on { background:color-mix(in srgb, var(--text) 7%, transparent); }
+.vc-voice .vc-pick { flex:1; min-width:0; display:flex; align-items:center; gap:8px; background:transparent; color:var(--text); border:0; padding:7px 8px; font-weight:400; text-align:start; min-height:0; }
+.vc-voice .tick { width:14px; color:var(--accent); }
+.vc-voice .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; }
+.vc-voice .hint { color:var(--muted); font-size:12px; }
+.vc-voice .vc-play { background:transparent; border:0; color:var(--muted); padding:4px 10px; min-height:0; font-size:11px; }
+.vc-voice .vc-play:hover { color:var(--text); }
+.vc-install { margin:4px 8px 8px; }
+#vc-mute .slash { display:none; } #vc-mute.on .slash { display:inline; }
+.vc-actions button.on { background:var(--bad); color:#fff; border-color:var(--bad); }
+#mic-notice { margin:0 0 8px; padding:10px 12px; border:1px solid var(--warn, #f59e0b); border-radius:10px; background:color-mix(in srgb, var(--warn, #f59e0b) 10%, var(--surface)); font-size:13.5px; }
+#mic-notice p { margin:0 0 8px; }
+#mic-notice .row { display:flex; gap:8px; flex-wrap:wrap; }
+#vc-end { background:var(--bad); color:#fff; border-color:var(--bad); }
+@keyframes vb-pulse { 50% { opacity:.3; } }
+@media (prefers-reduced-motion: reduce) { #agent-mic.listening, #voice-bar .vb-dot, #voice-chat[data-state="thinking"] #vc-orb { animation:none; } }
+/* With VS Code in the middle, its own status bar shows position, language and problems. */
+body:has(#ide.vscode) #sb-pos, body:has(#ide.vscode) #sb-lang, body:has(#ide.vscode) #sb-enc, body:has(#ide.vscode) #sb-problems { display: none !important; }
+#agents-list li.sub { padding-left: 18px; }
+.ev.user { position: relative; }
+.ev.user .restore { position: absolute; top: 2px; right: 2px; opacity: 0; font-size: 12px; min-height: 18px; padding: 0 6px; }
+.ev.user:hover .restore, .ev.user .restore:focus { opacity: .8; }

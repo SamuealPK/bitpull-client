@@ -1,15 +1,16 @@
 #!/usr/bin/env -S npx tsx
 import { countUse, startUsageReports } from "./usage.js";
 import { spawn } from "node:child_process";
-import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
-import { MANIFEST_FILE } from "@bitpull/core";
+import { GPU_CLASSES, isGpuClass, MANIFEST_FILE } from "@bitpull/core";
 import { ApiError, CoordinatorClient } from "./client.js";
 import { bitpullHome, loadConfig, localApiKey, saveConfig, type Config } from "./config.js";
 import { startControlServer } from "./control.js";
+import { autoSetupCompletion } from "./complete.js";
 import { runMcpStdio } from "./mcp.js";
 import { startNode } from "./node.js";
 import { catalogModel, requirementsFor, type Os } from "@bitpull/core";
@@ -20,7 +21,8 @@ import { runChat, termModels, pickModel, modelLine } from "./termchat.js";
 import { runCode } from "./termcode.js";
 import { installLemonade, lemonade } from "./lemonade.js";
 import { extendPath, pullModel, listTasks } from "./setup.js";
-import { askOpenModel, DRAFT_INSTRUCTIONS, myNetwork, prepareDraft, publishRepo, runJob, setInNetwork, type AgentContext } from "./tools.js";
+import { askOpenModel, rentedQuote, DRAFT_INSTRUCTIONS, myNetwork, prepareDraft, publishRepo, runJob, setInNetwork, type AgentContext } from "./tools.js";
+import { startupPrinter } from "./startbars.js";
 import { gbText } from "./jobfiles.js";
 import { SCHEDULE_HELP, scheduleCommand } from "./schedulecli.js";
 import { selfUpdate } from "./selfupdate.js";
@@ -66,7 +68,19 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
                                   "bitpull chat kimi", -p "question" for one answer, --mine for your computers only,
                                   or pipe text in: cat log.txt | bitpull chat -p "what went wrong?"
   bitpull code [request]          the agent of Projects on the folder you are in (--model <name>,
-                                  --mode ask|edits|auto); it asks you before changing files or running commands
+                                  --mode ask|edits|auto|plan); it asks you before changing files or running commands
+  bitpull code -p "request"       the same without a terminal (scripts, CI): files change with --mode edits/auto,
+                                  only safe commands run and only in auto, the rest is refused; --yes for a model
+                                  outside this computer and for tools, --json for JSON lines, --allow-folder;
+                                  exit code 0 when it finished
+  bitpull review                  a code review of this branch's changes by the model you choose (--model <name>);
+                                  --pr <n> reviews a GitHub pull request (needs "gh"), --post comments on it with
+                                  your GitHub account (comments on the lines), --security looks for security
+                                  problems, --base <branch>; --init-ci writes a GitHub Actions workflow that
+                                  reviews every pull request (needs a robot token, BITPULL_TOKEN)
+  bitpull agent list|new|run      agents written as files of the project (.bitpull/agents/<name>.md): list them,
+                                  write a first one, or run one here (--model <name>); webhooks that start them
+                                  on this computer are added in Projects
   bitpull models                  the models you can use now
   bitpull env                     variables for programs that speak the OpenAI API: eval "$(bitpull env)"
   bitpull connect aider [model]   set up aider (a coding assistant for the terminal) with BitPull's models
@@ -76,6 +90,7 @@ Shared compute
                                   (--mine: only on the computers of your network)
   bitpull network                 your computers; add/remove <computer> changes your network
   bitpull ask "<prompt>"          ask an open model on the network
+        [--model <id>] [--rented]   --rented: a GPU BitPull rents may answer (bought credits, time + tokens)
 
 Scheduled tasks (reminders, and prompts a model answers at a time; they run while the app is open)
   bitpull schedule                list them; add, edit, on, off, run, rm: see "bitpull schedule help"
@@ -119,7 +134,9 @@ const agentVersion = () => (typeof __BITPULL_VERSION__ === "string" ? __BITPULL_
 const dashboardUrl = (cfg: Config) => `http://127.0.0.1:${cfg.controlPort}/#token=${cfg.controlToken}`;
 
 // ---- talking to the BitPull app when it is open, so changes apply immediately -----------------
-class AppNotRunning extends Error {}
+class AppNotRunning extends Error {
+  override name = "AppNotRunning";
+}
 
 async function appApi(cfg: Config, path: string, body?: unknown): Promise<any> {
   let res: Response;
@@ -135,6 +152,25 @@ async function appApi(cfg: Config, path: string, body?: unknown): Promise<any> {
   }
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(data.error ?? `error ${res.status}`);
+  return data;
+}
+
+/** The same, for a chat answer, which can take minutes. */
+async function appApiLong(cfg: Config, path: string, body?: unknown): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch(`http://127.0.0.1:${cfg.controlPort}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "content-type": "application/json", "x-bitpull-token": cfg.controlToken },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15 * 60_000),
+    });
+  } catch (err) {
+    if ((err as Error).name === "TimeoutError") throw err;
+    throw new AppNotRunning();
+  }
+  const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+  if (!res.ok) throw new Error(data.message ?? data.error ?? `error ${res.status}`);
   return data;
 }
 
@@ -164,7 +200,7 @@ function parseRules(words: string[]) {
       case "maxCpus": case "maxMemoryMb": case "idleMinutes":
         lending[k] = num(); break;
       case "gpu":
-        if (!["none", "consumer", "high", "datacenter"].includes(v)) throw new Error("gpu must be none, consumer, high or datacenter");
+        if (!isGpuClass(v)) throw new Error(`gpu must be one of: ${GPU_CLASSES.join(", ")}`);
         lending.gpu = v; break;
       case "hours": {
         if (/^(any|none|always)$/i.test(v)) { lending.hours = null; break; }
@@ -412,7 +448,13 @@ async function main(argv: string[]): Promise<void> {
       const p = words.indexOf("-p");
       const promptText = p >= 0 ? words.slice(p + 1).filter((x) => x !== "--mine").join(" ") : undefined;
       const modelWords = (p >= 0 ? words.slice(0, p) : words).filter((x) => !x.startsWith("--")).join(" ");
-      await runChat(ctx, { model: modelWords || undefined, mine: words.includes("--mine"), prompt: promptText });
+      await runChat(ctx, {
+        model: modelWords || undefined,
+        mine: words.includes("--mine"),
+        prompt: promptText,
+        // The open app's assistant, so the AI can act on this computer (answers may take minutes).
+        app: (path, body) => appApiLong(cfg, path, body),
+      });
       process.exit(0);
     }
     case "code": {
@@ -424,8 +466,62 @@ async function main(argv: string[]): Promise<void> {
         const i = words.indexOf(n);
         if (i >= 0) used.add(i).add(i + 1);
       }
+      // -p "request": without a terminal to answer it (scripts, CI); the rules are in codeheadless.ts.
+      const pi = words.indexOf("-p");
+      if (pi >= 0) {
+        const flags = new Set(["--yes", "--json", "--allow-folder"]);
+        const request = words.slice(pi + 1).filter((x, i) => !flags.has(x) && !used.has(pi + 1 + i)).join(" ").trim();
+        if (!request) throw new Error('Usage: bitpull code -p "what to do" [--model <name>] [--mode edits|auto|plan] [--yes] [--json] [--allow-folder]');
+        const { runCodeHeadless } = await import("./codeheadless.js");
+        process.exit(await runCodeHeadless(cfg, ctx, { prompt: request, model: opt("--model"), mode: opt("--mode"), yes: words.includes("--yes"), json: words.includes("--json"), allowFolder: words.includes("--allow-folder") }));
+      }
       const promptText = words.filter((_, i) => !used.has(i)).join(" ").trim();
       await runCode(cfg, ctx, { model: opt("--model"), mode: opt("--mode"), prompt: promptText || undefined });
+      process.exit(0);
+    }
+    case "agent": {
+      // Agents written as files of the project: .bitpull/agents/<name>.md
+      const { agentMessage, listAgentFiles, newAgentFile, readAgentFile } = await import("./agentfiles.js");
+      const here = process.cwd();
+      if (!arg || arg === "list") {
+        const list = await listAgentFiles(here);
+        console.log(list.length ? list.map((a) => `${a.name}  (${a.mode})  ${a.description}`).join("\n") : 'No agent files here. Make one with "bitpull agent new <name>".');
+        return;
+      }
+      if (arg === "new") {
+        if (!rest[0]) throw new Error("Usage: bitpull agent new <name>");
+        console.log(`Written ${await newAgentFile(here, rest[0])}: edit it, then "bitpull agent run ${rest[0]}".`);
+        return;
+      }
+      if (arg === "run") {
+        requireLogin(cfg);
+        const words = rest.filter((x): x is string => x !== undefined);
+        if (!words[0]) throw new Error("Usage: bitpull agent run <name> [what to add] [--model <name>]");
+        const a = await readAgentFile(here, words[0]);
+        const mi = words.indexOf("--model");
+        const extra = words.slice(1).filter((_, i) => i + 1 !== mi && i + 1 !== mi + 1).join(" ").trim();
+        await runCode(cfg, ctx, { model: mi >= 0 ? words[mi + 1] : undefined, mode: a.mode, prompt: agentMessage(a, { text: extra || undefined }) });
+        process.exit(0);
+      }
+      throw new Error("Usage: bitpull agent list | new <name> | run <name>");
+    }
+    case "review": {
+      requireLogin(cfg);
+      // bitpull review [--pr <n>] [--base <branch>] [--model <name>] [--security] [--post] [--yes]
+      const words = [arg, ...rest].filter((x): x is string => x !== undefined);
+      const opt = (n: string) => ((i) => (i >= 0 ? words[i + 1] : undefined))(words.indexOf(n));
+      const { runReview, CI_WORKFLOW } = await import("./review.js");
+      if (words.includes("--init-ci")) {
+        // The workflow that reviews every pull request on GitHub Actions.
+        const file = join(process.cwd(), ".github", "workflows", "bitpull-review.yml");
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, CI_WORKFLOW, { flag: "wx" }).catch(() => {
+          throw new Error(`${file} exists already.`);
+        });
+        console.log(`Written ${file}.\nThen: a robot token on https://bitpull.cloud/account (Robots) as the secret BITPULL_TOKEN of the repository, commit and push.`);
+        return;
+      }
+      await runReview(ctx, { pr: opt("--pr"), base: opt("--base"), model: opt("--model"), security: words.includes("--security"), post: words.includes("--post"), yes: words.includes("--yes") });
       process.exit(0);
     }
     case "register":
@@ -514,6 +610,8 @@ async function main(argv: string[]): Promise<void> {
       const control = await startControlServer(ctx, node, undefined, { onLogout: () => setTimeout(() => void stop(), 300) });
       // Lets the desktop app tell whether the running agent matches its own version (after an update).
       await writeFile(join(bitpullHome(), "agent.json"), JSON.stringify({ pid: process.pid, version: agentVersion() }));
+      // Tab completion ready by itself after an install or an update: Ollama and the code model, if missing.
+      void autoSetupCompletion(ctx.config, () => ctx.save(), agentVersion()).catch(() => undefined);
       console.log(`BitPull is running. Dashboard: ${dashboardUrl(cfg)}`);
       console.log("Connecting to the network in the background (see the dashboard or \"bitpull status\").");
       const stop = async () => {
@@ -583,7 +681,17 @@ async function main(argv: string[]): Promise<void> {
     case "ask": {
       requireLogin(cfg);
       if (!arg) throw new Error('Usage: bitpull ask "<prompt>"');
-      const r = await askOpenModel(ctx, { messages: [{ role: "user", content: arg }], placement: flag(rest, "--mine") ? "mine" : "auto" });
+      const at = rest.indexOf("--model");
+      const model = at >= 0 ? rest[at + 1] : undefined;
+      const rented = flag(rest, "--rented");
+      if (rented && !model) throw new Error('With --rented, name the model: bitpull ask "<prompt>" --model llama3.3:70b --rented');
+      if (rented) {
+        const q = await rentedQuote(ctx, model!);
+        if (!q.available) throw new Error(q.explanation ?? q.reason ?? "Not available on a rented GPU.");
+        console.error(`Rented GPU: ${q.gpu?.count && q.gpu.count > 1 ? `${q.gpu.count}× ` : ""}${q.gpu?.id} · ${q.creditsPerMinute} credits/min + ${q.creditsPerMillionTokens} per million tokens${q.machine === "ready" ? "" : ` · starting takes about ${q.startMinutes} min`}`);
+      }
+      const bars = rented ? startupPrinter() : null;
+      const r = await askOpenModel(ctx, { messages: [{ role: "user", content: arg }], placement: flag(rest, "--mine") ? "mine" : "auto", model, rented, onStartup: (st) => bars?.update(st) });
       console.log(r.content);
       console.error(`\n— ${r.model} · ${r.cost} credits`);
       return;

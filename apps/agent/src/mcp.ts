@@ -9,11 +9,11 @@ import { logoutComputer, restartRunningAgent, startDeviceLogin, waitDeviceLogin 
 import { bitpullHome } from "./config.js";
 import { APP_ACTIONS } from "./actions.js";
 import { doctor } from "./doctor.js";
-import { GROUP_PREFIX } from "@bitpull/core";
+import { GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
 
 declare const __BITPULL_VERSION__: string | undefined;
 import {
-  askOpenModel,
+  askOpenModel, rentedQuote,
   chatModels,
   myNetwork,
   setInNetwork,
@@ -34,6 +34,7 @@ import {
   ToolError,
   type AgentContext,
 } from "./tools.js";
+import { duration, STEP_NAMES } from "./startbars.js";
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -225,20 +226,51 @@ export function createMcpServer(ctx: AgentContext): McpServer {
         maxTokens: z.number().int().min(1).max(32_000).optional(),
         waitMinutes: z.number().int().min(1).max(120).optional().describe("How long to wait for the answer; default: the person's setting (10 minutes). Models on a lender's processor can be slow."),
         placement: Placement,
+        rented: z
+          .boolean()
+          .optional()
+          .describe(
+            "Allow a GPU BitPull rents if no community computer offers the model: then any open model Ollama can run works (e.g. llama3.3:70b, or hf.co/<owner>/<repo>:Q4_K_M from Hugging Face). Paid with bought credits per minute and per token: check the price first with rented_gpu_quote and tell the person. Starting a machine takes a few minutes.",
+          ),
       },
       annotations: { openWorldHint: true },
     },
-    ({ prompt, system, tier, model, maxTokens, waitMinutes, placement }) =>
+    ({ prompt, system, tier, model, maxTokens, waitMinutes, placement, rented }, extra) =>
       run(() =>
         askOpenModel(ctx, {
+          // The AI app sees the rented GPU's start as progress (when it asked for progress).
+          onStartup: (st) => {
+            const progressToken = extra?._meta?.progressToken;
+            if (progressToken === undefined) return;
+            const active = st.phases.find((p) => p.state === "active");
+            void extra
+              .sendNotification({
+                method: "notifications/progress",
+                params: { progressToken, progress: st.percent, total: 100, message: `${active ? STEP_NAMES[active.phase] : "Ready"} · about ${duration(st.secondsLeft)} left` },
+              })
+              .catch(() => undefined);
+          },
           messages: [...(system ? [{ role: "system" as const, content: system }] : []), { role: "user" as const, content: prompt }],
           tier,
           model,
           maxTokens,
           waitMinutes,
           placement,
+          rented,
         }),
       ),
+  );
+
+  server.registerTool(
+    "rented_gpu_quote",
+    {
+      description:
+        "Price and availability of an open model on a GPU BitPull rents by the hour, for models no community computer offers: GPU used, credits per minute and per million tokens, whether a machine is already on, how long one takes to start, free minutes left. " +
+        "Models that answer without the usual refusals need the person's own consent on their account page; never give it for them.",
+      inputSchema: { model: z.string().min(1).max(100).describe('As Ollama names it ("llama3.3:70b"), or "hf.co/<owner>/<repo>:<quantisation>" for a GGUF on Hugging Face') },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    ({ model }) => run(() => rentedQuote(ctx, model)),
   );
 
   server.registerTool(
@@ -290,6 +322,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
         inputs: z.record(z.string()).optional(),
         cpus: z.number().min(0.25).max(64).optional(),
         memoryMb: z.number().int().min(64).optional(),
+        gpu: z.enum(GPU_CLASSES).optional().describe("Graphics card the job needs (default none); it runs on that class or a better one, priced by the class asked: consumer (8–12 GB), high (16–24 GB: RTX A5000, 4080), power (RTX 3090), ultra (RTX 4090/5090), datacenter (40–48 GB: A40, L40, A6000), a100 (80 GB), h100, h200, b200. See rates.gpuHour in https://bitpull.cloud/public/plans"),
         timeoutSec: z.number().int().min(5).max(86_400).optional(),
         isolation: z.enum(["any", "vm"]).optional().describe("vm: only computers that run each job in its own virtual machine"),
         deterministic: z.boolean().optional().describe("True if the same inputs always give the same output"),

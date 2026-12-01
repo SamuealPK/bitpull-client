@@ -1,3 +1,7 @@
+import { checkWindow } from "./lendwindow.js";
+import { managedOllama, managedOllamaExe } from "./ollama.js";
+import { officialOllama } from "./setup.js";
+import { setUpVoice } from "./voice.js";
 import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join } from "node:path";
@@ -51,7 +55,7 @@ export async function republishIfChanged(ctx: AgentContext): Promise<string[]> {
 }
 
 /** Starts everything this computer does for the network. */
-export async function startNode(ctx: AgentContext, home: string, opts: { heartbeatMs?: number; workerPollMs?: number; bindHost?: string; groups?: GroupOptions } = {}): Promise<RunningNode> {
+export async function startNode(ctx: AgentContext, home: string, opts: { heartbeatMs?: number; workerPollMs?: number; bindHost?: string; groups?: GroupOptions; voiceSetup?: boolean } = {}): Promise<RunningNode> {
   if (!ctx.config.token) throw new Error('Not logged in on this computer. Run "bitpull login --device" and approve the code on the website (or open the BitPull app and log in there).');
   let cache: PublishedRepo[] = await cachedRepos(home);
   const servedRepos = () => [...ctx.config.repos, ...cache];
@@ -67,6 +71,8 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   ctx.home = home;
   // The image/speech/music engine, if the user installed it from the dashboard.
   void lemonade.start().catch(() => false);
+  // The Ollama BitPull put in ~/.bitpull (Tab completion), when no other Ollama answers.
+  if (managedOllamaExe() && !officialOllama()) void managedOllama.start(ctx.config.ollamaUrl).catch(() => false);
   const sandbox = async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null);
   // Progress reaches the other computers within seconds, not at the next regular heartbeat.
   let reportSoon: NodeJS.Timeout | null = null;
@@ -136,6 +142,24 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   // The first heartbeat may take minutes (Docker isolation check, slow network): it must not delay
   // the dashboard, or the desktop app reports "the agent does not respond". It runs in the background.
   void tick();
+  // A lending window: ended when its time comes, the computer kept awake meanwhile if asked.
+  const windowTimer = setInterval(() => void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined), 60_000);
+  windowTimer.unref();
+  void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined);
+  // The microphone ready with nothing to do: the speech engine and the Whisper that suits this computer are
+  // installed in the background, a minute after the start so the app opens at full speed (owner, 2026-11-28).
+  if (opts.voiceSetup !== false && !process.env.VITEST) setTimeout(() => void setUpVoice(ctx).catch(() => undefined), 60_000).unref();
+  // Skills: BitPull's own the first time, then the catalog's updates (those changed by hand wait for the person).
+  if (!process.env.VITEST) {
+    const skillsTick = async () => {
+      const { seedBundledSkills, checkSkillUpdates, shareSkills } = await import("./skillstore.js");
+      await seedBundledSkills(ctx).catch(() => undefined);
+      await checkSkillUpdates(ctx).catch(() => undefined);
+      await shareSkills(ctx).catch(() => undefined);
+    };
+    setTimeout(() => void skillsTick(), 20_000).unref();
+    setInterval(() => void skillsTick(), 12 * 3600_000).unref();
+  }
   const timer = setInterval(tick, opts.heartbeatMs ?? 30_000);
   const worker = startWorker(ctx, { pollMs: opts.workerPollMs, sandbox });
   status.worker = worker.status;
@@ -154,6 +178,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
       worker.stop();
       relay?.stop();
       lemonade.stop();
+      managedOllama.stop();
       groups.stop();
       if (reportSoon) clearTimeout(reportSoon);
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));

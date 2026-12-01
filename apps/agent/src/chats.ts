@@ -23,6 +23,10 @@ const Chat = z.object({
   /** The group it is in (see groups.json); null takes it out. */
   group: z.string().regex(/^[0-9a-f-]{36}$/).nullable().optional(),
   messages: z.array(z.record(z.string(), z.unknown())).max(2000),
+  /** The older part of a long conversation, summarised by itself (automatic compaction), and where it ends. */
+  summary: z.string().max(20_000).optional(),
+  summaryUpto: z.number().int().min(0).optional(),
+  summaryCost: z.number().min(0).optional(),
 });
 
 export async function listChats() {
@@ -61,6 +65,9 @@ const KeepFor = z.object({
   modelName: z.string().max(200).optional(),
   turn: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
 });
+/** Answers being prepared for a chat, by chat id: a page opened again shows them as awaited. */
+export const answering = new Map<string, { since: number; turn?: string; modelName?: string }>();
+
 export const keepTurn = (b: unknown) => {
   const k = KeepFor.safeParse((b as { keepFor?: unknown } | null)?.keepFor);
   return k.success ? k.data : null;
@@ -161,6 +168,8 @@ const Turn = z.object({
   model: z.string().max(200),
   /** Paid models go through the platform; open ones through the network. */
   paid: z.boolean().optional(),
+  /** An open model on a GPU BitPull rents, when no community computer offers it. */
+  rented: z.boolean().optional(),
   /** chat, or what else the model does: image, vision, ocr, stt, tts, music, translate, upscale. */
   task: z.enum(["chat", "vision", "ocr", "translate", "image", "upscale", "stt", "tts", "music"]).default("chat"),
   system: z.string().max(20_000).nullish().transform((v) => v ?? undefined),
@@ -203,7 +212,7 @@ export async function chatTurn(ctx: AgentContext, body: unknown) {
   }
   if (t.task === "chat") {
     const messages = [...(t.system ? [{ role: "system" as const, content: t.system }] : []), ...t.messages];
-    const r = await askOpenModel(ctx, { messages, model: t.model, placement: t.placement, temperature: t.temperature });
+    const r = await askOpenModel(ctx, { messages, model: t.model, placement: t.rented ? "auto" : t.placement, temperature: t.temperature, ...(t.rented ? { rented: true } : {}) });
     return { ...r, tokensPerSecond: r.usage?.tokensPerSecond };
   }
   const files = (t.files ?? []).map((f) => Buffer.from(f, "base64"));

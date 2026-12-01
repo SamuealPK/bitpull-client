@@ -49,6 +49,45 @@ describe("conversations", () => {
   });
 });
 
+describe("rented GPUs in the chat's models", () => {
+  const catalog = {
+    available: true,
+    freeSecondsLeft: 300,
+    models: [
+      { id: "llama3.3:70b", name: "Llama 3.3 70B", sizeGb: 42, unrestricted: false, allowedForYou: true, gpu: "2× RTX A6000", creditsPerMinute: 0.65, creditsPerMillionTokens: 13, machine: "off" as const, startMinutes: 4 },
+      { id: "dolphin3:8b", name: "Dolphin 3 8B", sizeGb: 5, unrestricted: true, allowedForYou: false, gpu: "RTX A6000", creditsPerMinute: 0.23, creditsPerMillionTokens: 4.6, machine: "ready" as const, startMinutes: 0 },
+      { id: "qwen3:32b", name: "Qwen 3 32B", sizeGb: 20, unrestricted: false, allowedForYou: true, gpu: "RTX A6000", creditsPerMinute: 0.23, creditsPerMillionTokens: 4.6, machine: "ready" as const, startMinutes: 0 },
+    ],
+  };
+  const ctx = (me: object, cat: object | null = catalog) =>
+    ({
+      client: {
+        groups: async () => ({ groups: [] }),
+        models: async () => ({ models: [] }),
+        aiModels: async () => ({ models: [] }),
+        me: async () => ({ balance: 0, nodes: [], ...me }),
+        rentedCatalog: async () => {
+          if (!cat) throw new Error("not on this server");
+          return cat;
+        },
+      },
+    }) as never;
+
+  it("take bought credits; the free minutes only on a machine already on; adults' models only with consent", async () => {
+    const poor = await chatModels(ctx({ balance: 0, paidCredits: 0 }));
+    expect(poor.rentedOn).toBe(true);
+    expect(Object.fromEntries(poor.rented.map((m) => [m.id, m.available]))).toEqual({ "llama3.3:70b": false, "dolphin3:8b": false, "qwen3:32b": true });
+    const rich = await chatModels(ctx({ balance: 50, paidCredits: 50 }));
+    expect(Object.fromEntries(rich.rented.map((m) => [m.id, m.available]))).toEqual({ "llama3.3:70b": true, "dolphin3:8b": false, "qwen3:32b": true });
+  });
+
+  it("an older server, or rented GPUs off: no list and nothing breaks", async () => {
+    const r = await chatModels(ctx({ balance: 50, paidCredits: 50 }, null));
+    expect(r.rented).toEqual([]);
+    expect(r.rentedOn).toBe(false);
+  });
+});
+
 describe("the models the chat offers", () => {
   const node = (over = {}) => ({ id: "a", name: "Mac", online: true, reputation: 1, inNetwork: true, capacity: { models: [] }, ...over });
   const client = (o: { nodes?: unknown[]; me?: object; models?: { model: string; nodes: number }[]; paid?: object[]; groups?: object[] }) => ({

@@ -15,7 +15,9 @@
         "height": 780,
         "minWidth": 380,
         "minHeight": 500,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "titleBarStyle": "Transparent",
+        "backgroundColor": "#1c1c1c"
       }
     ],
     "security": {

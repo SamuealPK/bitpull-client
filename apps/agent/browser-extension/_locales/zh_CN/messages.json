@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "让 BitPull 应用中的 AI 在自己的标签页里阅读和使用你允许的网站。只与本机上的应用通信。"
+  },
+  "intro": {
+    "message": "将此浏览器连接到本机的 BitPull 应用，让其 AI 使用你允许的网站。"
+  },
+  "link": {
+    "message": "连接到 BitPull"
+  },
+  "confirmInApp": {
+    "message": "请在 BitPull 应用中确认代码相同："
+  },
+  "waiting": {
+    "message": "正在等待你在应用中确认…"
+  },
+  "connected": {
+    "message": "已连接到 BitPull。"
+  },
+  "linkedOffline": {
+    "message": "已连接到 BitPull（应用当前未打开）。"
+  },
+  "howItWorks": {
+    "message": "AI 在名为“BitPull”的标签组中工作，只在你于聊天中允许的网站上操作。关闭 Chrome 的提示栏即可停止。"
+  },
+  "unlink": {
+    "message": "断开连接"
+  },
+  "noApp": {
+    "message": "BitPull 应用没有响应：请在本机打开它后重试。"
+  },
+  "denied": {
+    "message": "已在应用中拒绝。"
+  },
+  "expired": {
+    "message": "代码已过期：请重试。"
+  },
+  "advanced": {
+    "message": "高级"
+  },
+  "port": {
+    "message": "应用端口"
+  }
+}

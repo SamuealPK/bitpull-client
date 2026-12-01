@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "Deixa a IA da sua app BitPull ler e usar os sites que autorizar, num separador próprio. Só fala com a app deste computador."
+  },
+  "intro": {
+    "message": "Ligue este navegador à app BitPull deste computador, para a IA usar os sites que autorizar."
+  },
+  "link": {
+    "message": "Ligar ao BitPull"
+  },
+  "confirmInApp": {
+    "message": "Confirme na app BitPull que o código é o mesmo:"
+  },
+  "waiting": {
+    "message": "À espera da sua confirmação na app…"
+  },
+  "connected": {
+    "message": "Ligado ao BitPull."
+  },
+  "linkedOffline": {
+    "message": "Ligado ao BitPull (a app não está aberta agora)."
+  },
+  "howItWorks": {
+    "message": "A IA trabalha num separador do grupo “BitPull”, só nos sites autorizados na conversa. Fechar a barra do Chrome para-a."
+  },
+  "unlink": {
+    "message": "Desligar"
+  },
+  "noApp": {
+    "message": "A app BitPull não responde: abra-a neste computador e tente de novo."
+  },
+  "denied": {
+    "message": "Recusado na app."
+  },
+  "expired": {
+    "message": "O código expirou: tente de novo."
+  },
+  "advanced": {
+    "message": "Avançado"
+  },
+  "port": {
+    "message": "Porta da app"
+  }
+}

@@ -1,0 +1,131 @@
+{
+  "name": "bitpull-bridge",
+  "displayName": "BitPull",
+  "description": "Connects the editor to the BitPull app: the agent opens files and shows its changes, Tab completion with a model on this computer, settings brought from Cursor or VS Code.",
+  "version": "0.1.49",
+  "publisher": "bitpull",
+  "license": "SEE LICENSE IN https://bitpull.cloud/legal/terms",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "bitpull.askAgent",
+        "title": "BitPull: Ask the agent about the selection"
+      },
+      {
+        "command": "bitpull.toggleCompletion",
+        "title": "BitPull: Turn Tab completion on or off"
+      },
+      {
+        "command": "bitpull.commitMessage",
+        "title": "BitPull: Write the commit message with AI",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "bitpull.resolveConflict",
+        "title": "BitPull: Resolve merge conflicts with AI",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "bitpull.acceptNextEdit",
+        "title": "BitPull: Accept the next edit"
+      },
+      {
+        "command": "bitpull.dismissNextEdit",
+        "title": "BitPull: Dismiss the next edit"
+      },
+      {
+        "command": "bitpull.inlineEdit",
+        "title": "BitPull: Edit with AI (Cmd+K)"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "bitpull.askAgent",
+          "when": "editorHasSelection",
+          "group": "navigation@9"
+        },
+        {
+          "command": "bitpull.inlineEdit",
+          "group": "navigation@8"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "bitpull.commitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "bitpull.resolveConflict",
+          "when": "bitpull.hasConflict",
+          "group": "navigation@1"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "bitpull.resolveConflict",
+          "when": "scmResourceGroup == merge",
+          "group": "inline@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "bitpull.askAgent",
+        "key": "ctrl+l",
+        "mac": "cmd+l",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "bitpull.acceptNextEdit",
+        "key": "tab",
+        "when": "bitpull.nextEdit && editorTextFocus && !inlineSuggestionVisible && !suggestWidgetVisible && !editorHasSelection"
+      },
+      {
+        "command": "bitpull.dismissNextEdit",
+        "key": "escape",
+        "when": "bitpull.nextEdit && editorTextFocus"
+      },
+      {
+        "command": "bitpull.inlineEdit",
+        "key": "ctrl+k",
+        "mac": "cmd+k",
+        "when": "editorTextFocus && !editorReadonly"
+      }
+    ],
+    "configurationDefaults": {
+      "workbench.startupEditor": "none",
+      "workbench.welcomePage.walkthroughs.openOnInstall": false,
+      "workbench.secondarySideBar.defaultVisibility": "hidden",
+      "workbench.tips.enabled": false,
+      "chat.commandCenter.enabled": false,
+      "chat.disableAIFeatures": true
+    },
+    "configuration": {
+      "title": "BitPull",
+      "properties": {
+        "bitpull.tabCompletion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tab completion with the model on this computer (BitPull)."
+        }
+      }
+    }
+  }
+}

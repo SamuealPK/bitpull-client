@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "Membiarkan AI di aplikasi BitPull Anda membaca dan memakai situs yang Anda izinkan, di tabnya sendiri. Hanya berbicara dengan aplikasi di komputer ini."
+  },
+  "intro": {
+    "message": "Hubungkan browser ini ke aplikasi BitPull di komputer ini, agar AI-nya bisa memakai situs yang Anda izinkan."
+  },
+  "link": {
+    "message": "Hubungkan ke BitPull"
+  },
+  "confirmInApp": {
+    "message": "Pastikan di aplikasi BitPull bahwa kodenya sama:"
+  },
+  "waiting": {
+    "message": "Menunggu konfirmasi Anda di aplikasi…"
+  },
+  "connected": {
+    "message": "Terhubung ke BitPull."
+  },
+  "linkedOffline": {
+    "message": "Terhubung ke BitPull (aplikasi sedang tidak terbuka)."
+  },
+  "howItWorks": {
+    "message": "AI bekerja di tab grup “BitPull”, hanya di situs yang Anda izinkan di obrolan. Menutup bilah Chrome menghentikannya."
+  },
+  "unlink": {
+    "message": "Putuskan"
+  },
+  "noApp": {
+    "message": "Aplikasi BitPull tidak menjawab: buka di komputer ini lalu coba lagi."
+  },
+  "denied": {
+    "message": "Ditolak di aplikasi."
+  },
+  "expired": {
+    "message": "Kode kedaluwarsa: coba lagi."
+  },
+  "advanced": {
+    "message": "Lanjutan"
+  },
+  "port": {
+    "message": "Port aplikasi"
+  }
+}

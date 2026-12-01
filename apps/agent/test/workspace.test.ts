@@ -31,6 +31,40 @@ async function start() {
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
 
+describe("BitPull's own hosting in the Publish window", () => {
+  it("counts as connected as soon as the app is logged in, with no other step", async () => {
+    const config = { folders: [], controlToken: "secret-token", controlPort: 0, lending: {} };
+    const client = { loggedIn: false };
+    const server = await startControlServer({ config, client } as never, {} as never, 0, { projects: { model: async () => ({ content: '{"action":"done"}' }) } });
+    servers.push(server);
+    const get = async () => {
+      const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/accounts`, { headers: { "x-bitpull-token": "secret-token" } });
+      return ((await res.json()) as { accounts: { provider: string; connected: boolean }[] }).accounts.find((a) => a.provider === "bitpull")!.connected;
+    };
+    expect(await get()).toBe(false);
+    client.loggedIn = true;
+    expect(await get()).toBe(true);
+  });
+});
+
+describe("a text changed on the preview", () => {
+  it("is replaced in the source when it appears once, spaces and entities included, and kept in the history", async () => {
+    const w = await start();
+    mkdirSync(join(w.root, "src"));
+    writeFileSync(join(w.root, "index.html"), "<h1>Panetteria\n    Rossi &amp; figli</h1>\n<p>Aperti tutti i giorni</p>\n");
+    writeFileSync(join(w.root, "src", "App.jsx"), "export default () => <button>Prenota ora</button>;\n<p>Ciao</p><p>Ciao</p>\n");
+    const r = await w.api("/api/ws/replace-text", { old: "Panetteria Rossi & figli", new: "Forno Rossi & figli" });
+    expect(r.body).toEqual({ applied: true, path: "index.html" });
+    expect(readFileSync(join(w.root, "index.html"), "utf8")).toBe("<h1>Forno Rossi &amp; figli</h1>\n<p>Aperti tutti i giorni</p>\n");
+    expect((await w.api("/api/ws/history", { path: "index.html" })).body.versions[0].why).toBe("preview");
+    expect((await w.api("/api/ws/replace-text", { old: "Prenota ora", new: "Prenota subito" })).body).toEqual({ applied: true, path: "src/App.jsx" });
+    // Twice in the project, or nowhere: the AI does it.
+    expect((await w.api("/api/ws/replace-text", { old: "Ciao", new: "Salve" })).body).toEqual({ applied: false, matches: 2 });
+    expect((await w.api("/api/ws/replace-text", { old: "Testo calcolato", new: "x" })).body).toEqual({ applied: false, matches: 0 });
+    expect(readFileSync(join(w.root, "src", "App.jsx"), "utf8")).toContain("<p>Ciao</p><p>Ciao</p>");
+  });
+});
+
 describe("the editor's files", () => {
   it("lists, opens, saves, creates, renames and deletes inside the folder, hiding .git", async () => {
     const w = await start();
@@ -206,5 +240,41 @@ describe("a folder inside a git repository", () => {
     const body = (await res.json()) as { files: { path: string }[]; ignored: string[] };
     expect(body.files.map((f) => f.path)).toEqual(["main.rs"]);
     expect(body.ignored).toEqual(["target/"]);
+  });
+});
+
+describe("files added to a project by hand (Add files, the agent's attach; also from a phone)", () => {
+  it("copies the computer's files in by path, with a free name, and only names one already inside", async () => {
+    const w = await start();
+    writeFileSync(join(w.root, "logo.png"), "old");
+    mkdirSync(join(w.root, "img"));
+    writeFileSync(join(w.outside, "logo.png"), "new picture");
+    const r = await w.api("/api/ws/add-files", { paths: [join(w.outside, "logo.png"), join(w.outside, "logo.png"), join(w.root, "logo.png")] });
+    expect(r.body).toEqual({ paths: ["logo-2.png", "logo-3.png", "logo.png"] });
+    expect(readFileSync(join(w.root, "logo-2.png"), "utf8")).toBe("new picture");
+    expect(readFileSync(join(w.root, "logo.png"), "utf8")).toBe("old");
+    expect(readFileSync(join(w.outside, "logo.png"), "utf8")).toBe("new picture");
+    expect((await w.api("/api/ws/add-files", { dir: "img", paths: [join(w.outside, "private.txt")] })).body).toEqual({ paths: ["img/private.txt"] });
+  });
+
+  it("refuses a relative path, a folder, a missing file, and a place outside the project", async () => {
+    const w = await start();
+    expect((await w.api("/api/ws/add-files", { paths: ["private.txt"] })).body.error).toBe("pcfiles_not_found");
+    expect((await w.api("/api/ws/add-files", { paths: [w.outside] })).body.error).toBe("pcfiles_not_a_file");
+    expect((await w.api("/api/ws/add-files", { paths: [join(w.outside, "nope")] })).body.error).toBe("pcfiles_not_found");
+    expect((await w.api("/api/ws/add-files", { dir: "../x", paths: [join(w.outside, "private.txt")] })).body.error).toBe("outside_project");
+    expect((await w.api("/api/ws/add-files", { dir: ".git", paths: [join(w.outside, "private.txt")] })).body.error).toBe("git_folder");
+  });
+
+  it("takes a file sent by the page in pieces, at a free name, and refuses a piece out of order", async () => {
+    const w = await start();
+    writeFileSync(join(w.root, "photo.jpg"), "taken");
+    const first = await w.api("/api/ws/upload", { path: "photo.jpg", data: Buffer.from("abc").toString("base64"), offset: 0 });
+    expect(first.body).toEqual({ path: "photo-2.jpg", size: 3 });
+    expect((await w.api("/api/ws/upload", { path: "photo-2.jpg", data: Buffer.from("def").toString("base64"), offset: 3 })).body).toEqual({ path: "photo-2.jpg", size: 6 });
+    expect(readFileSync(join(w.root, "photo-2.jpg"), "utf8")).toBe("abcdef");
+    expect((await w.api("/api/ws/upload", { path: "photo-2.jpg", data: "AA==", offset: 2 })).body.error).toBe("upload_out_of_order");
+    expect((await w.api("/api/ws/upload", { path: "../escape.jpg", data: "AA==", offset: 0 })).body.error).toBe("outside_project");
+    expect((await w.api("/api/ws/upload", { path: "sub/empty.txt", data: "", offset: 0 })).body).toEqual({ path: "sub/empty.txt", size: 0 });
   });
 });

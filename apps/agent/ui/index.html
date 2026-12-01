@@ -100,17 +100,21 @@
   #chat-menu .item .mi { display:inline-flex; color:var(--text); opacity:.85; }
   #chat-menu .item .keys svg.ic { color:var(--muted); }
   #chat-list button.more svg.ic { margin:auto; }
-  #chat-list li.chat-head { display:flex; align-items:center; gap:4px; padding:12px 8px 4px; font-size:12.5px; color:var(--muted); background:transparent !important; cursor:pointer; user-select:none; }
-  #chat-list li.chat-head::after { content:"▾"; font-size:10px; order:-1; margin-inline-end:2px; }
-  #chat-list li.chat-head.folded::after { content:"▸"; }
+  /* The side bar as in Claude and Cursor (owner's request, 2026-11-29): quiet headings, a light highlight. */
+  #chat-list li.chat-head { display:flex; align-items:center; gap:6px; padding:14px 10px 4px; font-size:12px; font-weight:500; letter-spacing:.01em; color:var(--muted); background:transparent !important; cursor:pointer; user-select:none; }
+  #chat-list li.chat-head::after { content:""; order:2; width:5px; height:5px; margin-inline-start:2px; border-inline-end:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:translateY(-2px) rotate(45deg); opacity:0; transition:opacity .12s, transform .12s; }
+  #chat-list li.chat-head:hover { color:var(--text); }
+  #chat-list li.chat-head:hover::after, #chat-list li.chat-head.folded::after { opacity:.8; }
+  #chat-list li.chat-head.folded::after { transform:rotate(-45deg); }
+  [dir=rtl] #chat-list li.chat-head.folded::after { transform:rotate(135deg); }
   #chat-list li.chat-head .grow { flex:1; }
   #chat-list li.chat-head button.add { background:transparent; color:var(--muted); border:0; padding:2px 6px; border-radius:6px; min-height:0; visibility:hidden; display:inline-flex; }
   #chat-list li.chat-head:hover button.add, #chat-list li.chat-head button.add:focus { visibility:visible; }
   #chat-list li.chat-head button.add:hover { color:var(--text); background:var(--bg); }
   #chat-list button.open.group { display:flex; align-items:center; gap:8px; }
   #chat-list button.open.group .gt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-  #chat-list button.open.group .count { color:var(--muted); font-size:12px; }
-  #chat-list svg.gi { flex:none; fill:none; stroke:currentColor; stroke-width:1.6; color:var(--muted); }
+  #chat-list button.open.group .count { color:var(--muted); font-size:11px; min-width:18px; text-align:center; padding:1px 6px; border-radius:999px; background:color-mix(in srgb, var(--text) 7%, transparent); }
+  #chat-list svg.gi { flex:none; width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.5; color:var(--muted); }
   #chat-list li.chat-group.open svg.gi { color:var(--accent); }
   #chat-list li.nested { margin-inline-start:18px; }
   #chat-list li.nested.empty { padding:4px 8px; font-size:12.5px; color:var(--muted); background:transparent !important; }
@@ -122,6 +126,40 @@
   #chat-nav button.on, .chat-nav button.on { background:var(--bg); }
   #sched-view { flex:1; min-height:0; overflow:auto; padding:8px 24px 40px; max-width:1040px; width:100%; margin:0 auto; }
   #sched-view[hidden] { display:none; }
+  #chat-view.skills #chat-scroll, #chat-view.skills #chat-box, #chat-view.skills #chat-model-btn { display:none !important; }
+  #skills-view { flex:1; min-height:0; overflow:auto; padding:8px 24px 40px; max-width:1040px; width:100%; margin:0 auto; }
+  #skills-view[hidden] { display:none; }
+  .sk-share { margin:4px 0 8px; } .sk-share label { display:flex; align-items:center; gap:8px; cursor:pointer; } .sk-share .hint { margin:4px 0 0 26px; }
+  .sk-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .sk-tabs, .sk-kinds { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0; }
+  .sk-tabs button, .sk-kinds button { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:5px 12px; font-weight:500; }
+  .sk-tabs button.on, .sk-kinds button.on { color:var(--text); border-color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, transparent); }
+  .sk-search input { width:100%; }
+  #sk-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:10px; }
+  .sk-card { border:1px solid var(--line); border-radius:12px; padding:12px; background:var(--surface); display:flex; flex-direction:column; gap:6px; }
+  .sk-card p { margin:0; color:var(--muted); font-size:13px; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  .sk-card .row { display:flex; gap:6px; align-items:center; justify-content:space-between; flex-wrap:wrap; margin-top:auto; }
+  .sk-top { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+  .sk-badge { font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  .sk-official, .sk-bitpull { color:var(--accent); border-color:color-mix(in srgb, var(--accent) 50%, transparent); }
+  .sk-author { color:var(--good); border-color:color-mix(in srgb, var(--good) 50%, transparent); }
+  .sk-warn { color:var(--warn); border-color:color-mix(in srgb, var(--warn) 50%, transparent); }
+  #sk-sheet, .sk-ask { position:fixed; inset:0; z-index:60; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:16px; }
+  #sk-sheet[hidden] { display:none; }
+  .sk-editor { width:min(820px, 100%); max-height:92vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .sk-editor textarea { width:100%; min-height:320px; font:12.5px/1.45 ui-monospace,Menlo,monospace; }
+  #sk-e-ai textarea { min-height:220px; }
+  .sk-editor .row, .sk-ask .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .sk-ask .sheet { width:min(440px, 100%); }
+  .sk-stars { font-size:12px; color:var(--warn); white-space:nowrap; }
+  .sk-acts { display:flex; gap:6px; align-items:center; }
+  .sk-ask .sheet.sk-detail { width:min(640px, 100%); max-height:90vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .sk-preview { max-height:300px; overflow:auto; white-space:pre-wrap; font:12px/1.45 ui-monospace,Menlo,monospace; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px; margin:0; }
+  .sk-rate { display:flex; gap:6px; margin:8px 0; }
+  .sk-rate button { font-size:22px; padding:4px 10px; color:var(--warn); }
+  .sk-reasons { display:flex; flex-direction:column; gap:4px; margin:8px 0; }
+  .sk-ask .field { display:flex; flex-direction:column; gap:5px; border:0; font-size:13px; color:var(--muted); }
+  .sk-ask textarea { width:100%; }
   .sched-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:8px; }
   .sched-head h2 { font-size:26px; margin:0; font-family:ui-serif, Georgia, serif; font-weight:500; }
   .sched-head button { display:inline-flex; align-items:center; gap:6px; }
@@ -165,14 +203,18 @@
   html.phone #sched-view { padding:8px 12px 30px; }
   html.phone #sched-list { grid-template-columns:minmax(0,1fr); }
   .chat-menu-pop hr { border:0; border-top:1px solid var(--line); margin:4px 2px; width:auto; }
-  #chat-list button.more { background:transparent; color:var(--muted); padding:2px 8px; visibility:hidden; } #chat-list li:hover button.more, #chat-list li.on button.more { visibility:visible; }
+  #chat-list button.more { background:transparent; color:var(--muted); padding:3px 6px; margin-inline-end:4px; border-radius:6px; min-height:0; visibility:hidden; } #chat-list button.more:hover { color:var(--text); background:color-mix(in srgb, var(--text) 10%, transparent); } #chat-list li:hover button.more, #chat-list li.on button.more { visibility:visible; }
   .chat-menu-pop { position:fixed; z-index:50; background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:4px; box-shadow:0 10px 30px rgba(0,0,0,.35); display:flex; flex-direction:column; min-width:170px; }
   .chat-menu-pop button { background:transparent; color:var(--text); font-weight:400; text-align:start; padding:7px 10px; border-radius:6px; }
   .chat-menu-pop button:hover { background:var(--bg); } .chat-menu-pop button.danger { color:var(--bad); }
   #chat-list input.chat-rename { width:100%; padding:6px 8px; border-radius:8px; }
-  #chat-list li { display:flex; align-items:center; gap:4px; border-radius:8px; }
-  #chat-list li.on, #chat-list li:hover { background:var(--bg); }
-  #chat-list button.open { flex:1; min-width:0; background:transparent; color:var(--text); font-weight:400; text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:7px 8px; }
+  #chat-list li { display:flex; align-items:center; gap:2px; border-radius:8px; margin:1px 0; transition:background .1s; }
+  #chat-list li:hover { background:color-mix(in srgb, var(--text) 6%, transparent); }
+  #chat-list li.on { background:color-mix(in srgb, var(--text) 10%, transparent); }
+  #chat-list button.open { flex:1; min-width:0; background:transparent; color:color-mix(in srgb, var(--text) 80%, transparent); font-size:14px; font-weight:400; text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; padding:6px 10px; min-height:32px; }
+  #chat-list li.on button.open, #chat-list li:hover button.open { color:var(--text); }
+  #chat-list .answering { flex:none; display:inline-block; width:7px; height:7px; margin-inline:4px 6px; border-radius:50%; background:var(--accent); vertical-align:middle; animation:vb-pulse 1.2s ease-in-out infinite; }
+  @keyframes vb-pulse { 50% { opacity:.3; } }
   #chat-list button.del { background:transparent; color:var(--muted); padding:2px 8px; visibility:hidden; } #chat-list li:hover button.del, #chat-list li.on button.del, #chat-list button.del:focus { visibility:visible; }
   #chat-side-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:8px; border-top:1px solid var(--line); }
   #chat-side-foot button.new { display:none; } /* "New chat" is at the top of the side bar, as in claude.ai */
@@ -240,22 +282,43 @@
   #voice-bar button:hover { background:color-mix(in srgb, var(--text) 10%, transparent); }
   #voice-bar button svg, #voice-chat button svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   /* A spoken conversation: one circle that listens, thinks and speaks. */
-  #voice-chat { position:absolute; inset:0; z-index:40; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; padding:24px; background:var(--bg); text-align:center; }
+  #voice-chat { position:absolute; top:12px; left:50%; transform:translateX(-50%); z-index:40; width:min(560px, calc(100% - 24px)); display:flex; align-items:center; gap:12px; padding:10px 10px 10px 12px; background:var(--surface); border:1px solid var(--line); border-radius:18px; box-shadow:0 10px 30px rgba(0,0,0,.3); }
   #voice-chat[hidden] { display:none; }
-  #vc-orb { width:168px; height:168px; border-radius:50%; cursor:pointer; background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--accent)), var(--accent) 55%, color-mix(in srgb, #000 35%, var(--accent))); box-shadow:0 0 60px color-mix(in srgb, var(--accent) 45%, transparent); transition:background .4s, box-shadow .4s; will-change:transform; }
-  #voice-chat[data-state="listening"] #vc-orb { box-shadow:0 0 70px color-mix(in srgb, var(--accent) 60%, transparent); }
+  .vc-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  #vc-orb { flex:none; width:40px; height:40px; border-radius:50%; cursor:pointer; background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--accent)), var(--accent) 55%, color-mix(in srgb, #000 35%, var(--accent))); box-shadow:0 0 60px color-mix(in srgb, var(--accent) 45%, transparent); transition:background .4s, box-shadow .4s; will-change:transform; }
+  #voice-chat[data-state="listening"] #vc-orb { box-shadow:0 0 18px color-mix(in srgb, var(--accent) 60%, transparent); }
   #voice-chat[data-state="thinking"] #vc-orb { background:conic-gradient(from 0deg, var(--accent), color-mix(in srgb, var(--accent) 30%, var(--surface)), var(--accent)); animation:vc-turn 1.6s linear infinite; }
-  #voice-chat[data-state="speaking"] #vc-orb { background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--good)), var(--good) 55%, color-mix(in srgb, #000 35%, var(--good))); box-shadow:0 0 70px color-mix(in srgb, var(--good) 50%, transparent); }
+  #voice-chat[data-state="speaking"] #vc-orb { background:radial-gradient(circle at 35% 30%, color-mix(in srgb, #fff 55%, var(--good)), var(--good) 55%, color-mix(in srgb, #000 35%, var(--good))); box-shadow:0 0 18px color-mix(in srgb, var(--good) 50%, transparent); }
   #voice-chat[data-state="muted"] #vc-orb { background:var(--line); box-shadow:none; }
   @keyframes vc-turn { to { rotate:360deg; } }
-  #vc-state { font-size:20px; font-weight:650; min-height:28px; }
-  #vc-where { color:var(--muted); font-size:13px; }
-  #vc-heard, #vc-said { max-width:560px; min-height:20px; color:var(--muted); font-size:15px; overflow-wrap:anywhere; }
+  #vc-state { font-size:13.5px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #vc-where { color:var(--muted); font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; opacity:.8; }
+  #vc-heard, #vc-said { color:var(--muted); font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #vc-heard:empty, #vc-said:empty { display:none; }
   #vc-heard { color:var(--text); }
-  .vc-actions { display:flex; gap:18px; margin-top:10px; }
-  .vc-actions button { width:56px; height:56px; border-radius:50%; border:1px solid var(--line); background:var(--surface); color:var(--text); display:inline-flex; align-items:center; justify-content:center; padding:0; }
-  .vc-actions button svg { width:24px !important; height:24px !important; }
+  .vc-actions { display:flex; gap:6px; flex:none; }
+  .vc-actions button { width:38px; height:38px; min-height:0; border-radius:50%; border:1px solid var(--line); background:var(--bg); color:var(--text); display:inline-flex; align-items:center; justify-content:center; padding:0; }
+  .vc-actions button[hidden] { display:none; }
+  .vc-actions button svg { width:18px !important; height:18px !important; }
+  #vc-voices { position:absolute; top:calc(100% + 6px); right:0; width:min(340px, 100%); max-height:min(60vh, 460px); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,.35); padding:6px; }
+  #vc-voices[hidden] { display:none; }
+  #vc-voices h4 { margin:8px 8px 4px; font-size:11.5px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  #vc-voices p { margin:4px 8px 8px; font-size:12.5px; color:var(--muted); }
+  .vc-voice { display:flex; align-items:center; gap:2px; border-radius:8px; }
+  .vc-voice:hover, .vc-voice.on { background:color-mix(in srgb, var(--text) 7%, transparent); }
+  .vc-voice .vc-pick { flex:1; min-width:0; display:flex; align-items:center; gap:8px; background:transparent; color:var(--text); border:0; padding:7px 8px; font-weight:400; text-align:start; min-height:0; }
+  .vc-voice .tick { width:14px; color:var(--accent); }
+  .vc-voice .nm { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; }
+  .vc-voice .hint { color:var(--muted); font-size:12px; }
+  .vc-voice .vc-play { background:transparent; border:0; color:var(--muted); padding:4px 10px; min-height:0; font-size:11px; }
+  .vc-voice .vc-play:hover { color:var(--text); }
+  .vc-install { margin:4px 8px 8px; }
+  #vc-mute .slash { display:none; } #vc-mute.on .slash { display:inline; }
   .vc-actions button.on { background:var(--bad); color:#fff; border-color:var(--bad); }
+  #mic-notice { margin:0 0 8px; padding:10px 12px; border:1px solid var(--warn, #f59e0b); border-radius:10px; background:color-mix(in srgb, var(--warn, #f59e0b) 10%, var(--surface)); font-size:13.5px; }
+  #mic-notice p { margin:0 0 8px; }
+  #mic-notice .row { display:flex; gap:8px; flex-wrap:wrap; }
+  #chat-input.live { color:color-mix(in srgb, var(--text) 70%, transparent); }
   #vc-end { background:var(--bad); color:#fff; border-color:var(--bad); }
   @media (prefers-reduced-motion: reduce) { #chat-tools button.tool.listening, #voice-bar .vb-dot, #voice-chat[data-state="thinking"] #vc-orb { animation:none; } }
   #chat-tools button.text { color:var(--text); white-space:nowrap; max-width:42vw; overflow:hidden; text-overflow:ellipsis; }
@@ -280,6 +343,7 @@
 
   #chat-composer button.round { background:var(--accent); color:var(--accent-ink); border:0; font-weight:700; }
   #chat-composer button.round:disabled { opacity:.35; }
+  .m-tool { margin:6px 0; font-size:12.5px; color:var(--muted); } .m-tool pre { white-space:pre-wrap; max-height:260px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px; }
   #chat-picker { position:absolute; inset:0; z-index:20; background:rgba(0,0,0,.35); }
   #chat-picker .sheet { position:absolute; top:56px; inset-inline-start:50%; transform:translateX(-50%); width:min(460px,calc(100% - 24px)); max-height:min(70vh,640px); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:12px; box-shadow:0 12px 36px rgba(0,0,0,.3); }
   [dir=rtl] #chat-picker .sheet { transform:translateX(50%); }
@@ -354,9 +418,17 @@
   html.phone #tip { display:none !important; }
   [hidden] { display:none !important; }
   #tip { position:fixed; z-index:50; max-width:320px; padding:8px 10px; border-radius:8px; background:var(--text); color:var(--bg); font-size:13px; line-height:1.45; box-shadow:0 4px 16px rgba(0,0,0,.18); pointer-events:none; }
+.grant-line{margin:4px 0;padding:4px 8px;border-left:3px solid var(--accent,#0891b2)}
+button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-decoration:underline;cursor:pointer;font:inherit}
+.br-pair{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:9999;max-width:min(560px,calc(100vw - 20px));background:var(--surface);color:var(--text);border:2px solid var(--accent,#0891b2);border-radius:12px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.25);display:flex;flex-direction:column;gap:8px}
+.br-code{font-size:1.4em;letter-spacing:2px}
+.upd-note{position:fixed;right:14px;bottom:14px;z-index:9998;max-width:min(460px,calc(100vw - 28px));display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);color:var(--text);border:1px solid var(--accent,#0891b2);border-left-width:4px;border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.upd-note span{flex:1 1 100%}
 </style>
 </head>
 <body>
+<div id="br-pair" class="br-pair" hidden></div>
+<div id="upd-note" class="upd-note" role="status" hidden><span id="upd-note-text"></span><button id="upd-note-go"></button><button class="secondary" id="upd-note-later"></button></div>
 <div id="locked" hidden>
   <h1>BitPull</h1>
   <p data-i18n="locked.text"></p>
@@ -387,6 +459,7 @@
       <button id="chat-nav-search" data-tip="tip.chat.search"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><span data-i18n="chat.nav.search"></span></button>
       <button id="chat-nav-projects" data-tip="tip.chat.projects"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="m10 12-1.8 1.8L10 15.6M14 12l1.8 1.8L14 15.6"/></svg><span data-i18n="chat.nav.projects"></span></button>
       <button id="chat-nav-sched" data-tip="tip.chat.sched"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span data-i18n="sched.title.short"></span><span class="badge" id="sched-badge" hidden></span></button>
+      <button id="chat-nav-skills" data-tip="tip.chat.skills.page"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3.5 14.4 8.6 20 9.3l-4.1 3.8 1.1 5.5L12 15.9l-5 2.7 1.1-5.5L4 9.3l5.6-.7z"/></svg><span data-i18n="sk.title"></span></button>
       <button id="chat-nav-custom" data-tip="tip.chat.custom"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span data-i18n="chat.nav.custom"></span></button>
     </nav>
     <input type="text" id="chat-search" data-i18n-placeholder="chat.search" hidden>
@@ -405,6 +478,7 @@
         <button class="secondary icon" id="chat-new-top" data-i18n-aria="chat.new" data-tip="tip.chat.new"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 4.5H6a2 2 0 0 0-2 2v11.5a2 2 0 0 0 2 2h11.5a2 2 0 0 0 2-2V12"/><path d="M17.6 3.6a1.9 1.9 0 0 1 2.8 2.8L12 14.8l-3.6.8.8-3.6z"/></svg></button>
       </span>
     </div>
+    <section id="skills-view" hidden aria-labelledby="sk-h"></section>
     <section id="sched-view" hidden aria-labelledby="sched-h">
       <div class="sched-head">
         <h2 id="sched-h" data-i18n="sched.title"></h2>
@@ -447,16 +521,22 @@
         </div>
       </form>
     </div>
-    <div id="voice-chat" hidden data-state="listening" role="dialog" aria-modal="true" aria-labelledby="vc-state">
-      <div id="vc-where"></div>
+    <!-- The spoken conversation: a small floating box over the chat, which stays in view (owner's request, 2026-11-29). -->
+    <div id="voice-chat" hidden data-state="listening" role="region" aria-labelledby="vc-state">
       <div id="vc-orb" data-tip="tip.voice.orb"></div>
-      <div id="vc-state" aria-live="polite"></div>
-      <div id="vc-heard"></div>
-      <div id="vc-said"></div>
+      <div class="vc-text">
+        <div id="vc-state" aria-live="polite"></div>
+        <div id="vc-heard"></div>
+        <div id="vc-said"></div>
+        <div id="vc-where"></div>
+      </div>
       <div class="vc-actions">
-        <button id="vc-mute" data-tip="tip.voice.mute" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg></button>
+        <button id="vc-voice" data-tip="tip.voice.voices"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
+        <button id="vc-stop" data-tip="tip.voice.stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+        <button id="vc-mute" data-tip="tip.voice.mute" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/><path class="slash" d="M4 4l16 16"/></svg></button>
         <button id="vc-end" data-tip="tip.voice.end"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
+      <div id="vc-voices" hidden role="menu"></div>
     </div>
     <div id="chat-scroll">
       <div id="chat-hello"><h2 data-i18n="chat.hello"></h2><p id="chat-hello-hint"></p></div>
@@ -505,6 +585,7 @@
         <button class="tool text" id="chat-model-quick" data-tip="tip.chat.model"></button>
         <button class="tool text" id="chat-where-quick" data-tip="tip.ask.mine"></button>
       </div>
+      <div id="chat-grant" class="hint grant-line" hidden></div>
       <div id="qc-chat-line" aria-live="polite"></div>
       <div id="chat-hint"></div>
       <div class="row" style="justify-content:center;margin-top:4px"><button class="secondary" id="chat-use" data-tip="tip.chat.use" hidden></button></div>
@@ -542,6 +623,7 @@
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
     <div class="row"><button id="pause" class="danger"></button></div>
+    <p class="hint grant-line" id="lend-window" hidden><span id="lend-window-text"></span> <button class="link" id="lend-window-stop" data-tip="tip.lend.window.stop"></button></p>
     <div class="msg" id="pause-msg"></div>
     <div class="setup-alert" id="setup-alert" hidden><span id="setup-alert-text"></span> <button class="danger" id="setup-fix" data-i18n="setup.fix" data-tip="tip.setup.fix"></button></div>
   </section>
@@ -570,6 +652,14 @@
     </div>
   </section>
 
+  <section class="full acc" id="sites">
+    <h2 data-i18n="sites.title"></h2>
+    <p class="hint" data-i18n="sites.hint"></p>
+    <div id="site-list"><p class="hint" data-i18n="setup.checking"></p></div>
+    <div class="row"><button class="secondary" id="site-projects" data-i18n="sites.projects" data-tip="tip.sites.projects"></button></div>
+    <div class="msg" id="site-msg"></div>
+  </section>
+
   <section class="full acc">
     <h2 data-i18n="setup.title"></h2>
     <p class="hint" data-i18n="setup.hint"></p>
@@ -586,7 +676,7 @@
       <div class="field"><label><span data-i18n="rules.cpus"></span> <input type="number" name="maxCpus" min="0.25" step="0.25"></label><p class="help" data-i18n="rules.cpus.help"></p><p class="help" id="rules-cpus-max"></p></div>
       <div class="field"><label><span data-i18n="rules.memory"></span> <input type="number" name="maxMemoryMb" min="256" step="256"></label><p class="help" data-i18n="rules.memory.help"></p><p class="help" id="rules-memory-max"></p></div>
       <div class="field"><label><span data-i18n="rules.disk"></span> <input type="number" name="maxDiskGb" min="1" step="1"></label><p class="help" data-i18n="rules.disk.help"></p><p class="help" id="rules-disk-max"></p></div>
-      <div class="field"><label><span data-i18n="rules.gpu"></span> <select name="gpu"><option value="none" data-i18n="rules.gpu.none"></option><option value="consumer" data-i18n="rules.gpu.consumer"></option><option value="high" data-i18n="rules.gpu.high"></option><option value="datacenter" data-i18n="rules.gpu.datacenter"></option></select></label><p class="help" data-i18n="rules.gpu.help"></p><p class="help" id="rules-gpu-found"></p></div>
+      <div class="field"><label><span data-i18n="rules.gpu"></span> <select name="gpu"><option value="none" data-i18n="rules.gpu.none"></option><option value="consumer" data-i18n="rules.gpu.consumer"></option><option value="high" data-i18n="rules.gpu.high"></option><option value="power" data-i18n="rules.gpu.power"></option><option value="ultra" data-i18n="rules.gpu.ultra"></option><option value="datacenter" data-i18n="rules.gpu.datacenter"></option><option value="a100" data-i18n="rules.gpu.a100"></option><option value="h100" data-i18n="rules.gpu.h100"></option><option value="h200" data-i18n="rules.gpu.h200"></option><option value="b200" data-i18n="rules.gpu.b200"></option></select></label><p class="help" data-i18n="rules.gpu.help"></p><p class="help" id="rules-gpu-found"></p></div>
       <div class="field"><label><span data-i18n="rules.containers"></span> <input type="checkbox" name="containers"></label><p class="help" data-i18n="rules.containers.help"></p></div>
       <div class="field"><label><span data-i18n="rules.models"></span> <input type="checkbox" name="serveModels"></label><p class="help" data-i18n="rules.models.help"></p></div>
       <div class="field"><label><span data-i18n="rules.idle"></span> <input type="number" name="idleMinutes" min="0"></label><p class="help" data-i18n="rules.idle.help"></p></div>
@@ -705,6 +795,14 @@
     <ul class="list" id="jobs"></ul>
   </section>
 
+  <section class="full acc" id="browser-card">
+    <h2 data-i18n="br.title"></h2>
+    <p class="hint" data-i18n="br.hint"></p>
+    <div id="br-state"></div>
+    <ul class="list" id="br-sites"></ul>
+    <div class="msg" id="br-msg"></div>
+  </section>
+
   <section class="full acc">
     <h2 data-i18n="ai.log.title"></h2>
     <p class="hint" data-i18n="ai.log.hint"></p>
@@ -728,6 +826,7 @@
 
 </main>
 </div>
+<script src="/ui/modelpicker.js"></script>
 <script>
 const LANGS = { en: "English", zh: "中文", hi: "हिन्दी", es: "Español", ar: "العربية", fr: "Français", bn: "বাংলা", pt: "Português", ru: "Русский", id: "Bahasa Indonesia", de: "Deutsch", it: "Italiano" };
 const $ = (id) => document.getElementById(id);
@@ -736,7 +835,28 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<"
 const params = new URLSearchParams(location.hash.slice(1));
 // Dark (Cursor's colours) unless light or "as the system" was chosen, here or in Projects.
 const themeChoice = () => { try { return localStorage.getItem("bitpull.theme") || "dark"; } catch { return "dark"; } };
-const paintTheme = () => { const c = themeChoice(); document.documentElement.dataset.theme = c === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : c; };
+const paintTheme = () => {
+  const c = themeChoice();
+  document.documentElement.dataset.theme = c === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : c;
+  windowBar();
+};
+/** The desktop window's bar in BitPull's colours (owner's request, 2026-11-29): the app reads them from the agent. */
+let barSent = "";
+function windowBar() {
+  // Later: this runs while the page starts, before what it uses is set.
+  setTimeout(() => {
+    if (onPhone) return;
+    const css = getComputedStyle(document.documentElement);
+    const rgb = (v) => { const m = /^#([0-9a-f]{6})$/i.exec(v.trim()); return m ? `#${m[1]}` : null; };
+    const color = rgb(css.getPropertyValue("--surface")) || rgb(css.getPropertyValue("--bg"));
+    if (!color) return;
+    const body = { dark: document.documentElement.dataset.theme !== "light", color };
+    const key = JSON.stringify(body);
+    if (key === barSent) return;
+    barSent = key;
+    api("/api/ui/window-theme", body).catch(() => { barSent = ""; });
+  }, 50);
+}
 paintTheme();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", paintTheme);
 let token = params.get("token");
@@ -801,9 +921,10 @@ $("lang").innerHTML = Object.entries(LANGS).map(([k, v]) => `<option value="${k}
 $("lang").addEventListener("change", (e) => loadLang(e.target.value, true));
 
 async function api(path, body) {
-  const res = await fetch(path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-bitpull-token": token || "" }, body: body ? JSON.stringify(body) : undefined });
+  // keepalive: a long answer (a rented GPU starting) starts early, so the window does not give up after 60 s.
+  const res = await fetch(path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-bitpull-token": token || "", "x-bitpull-keepalive": "1" }, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || res.status);
+  if (!res.ok || data.failed) throw new Error(data.error || res.status);
   return data;
 }
 
@@ -1003,6 +1124,13 @@ function render() {
     : !usable ? t("lend.unusable", { reason: s.lending.containers ? (sbProblem || t("lend.unusable.docker")) : t("lend.unusable.off") })
     : seen && seen.online && seen.capacity ? t("lend.visible", { cpus: seen.capacity.cpus, ram: fmt(seen.capacity.memoryMb / 1024) })
     : t("lend.invisible");
+  // A lending window ("for the next 24 hours"): until when, and stop it now.
+  const win = s.lending.window;
+  $("lend-window").hidden = !win;
+  if (win) {
+    $("lend-window-text").textContent = t(win.stayAwake ? "lend.window.awake" : "lend.window.on", { until: new Date(win.until).toLocaleString(lang, { weekday: "short", hour: "2-digit", minute: "2-digit" }) });
+    $("lend-window-stop").textContent = t("lend.window.stop");
+  }
   $("pause").textContent = t(s.lending.paused ? "lend.resume" : "lend.pause");
   $("pause").dataset.tip = s.lending.paused ? "tip.resume" : "tip.pause";
   $("pause").className = s.lending.paused ? "" : "danger";
@@ -1019,6 +1147,7 @@ function render() {
   renderMachine(s.machine);
   renderMyNetwork(s);
   renderGroups(s).then(() => renderTeams(s)).catch(() => {});
+  renderSites().catch(() => {});
   $("folders").innerHTML = s.folders.map((p) => `<li><span class="path">${esc(p)}</span><span><button class="secondary" data-draft="${esc(p)}" data-tip="tip.folder.draft">${esc(t("folders.draft"))}</button> <button data-publish="${esc(p)}" data-tip="tip.folder.publish">${esc(t("folders.publish"))}</button> <button class="secondary" data-unfolder="${esc(p)}" data-tip="tip.folder.remove">${esc(t("folders.remove"))}</button></span></li>`).join("") || `<li class="hint">${esc(t("folders.none"))}</li>`;
   $("repos").innerHTML = s.repos.map((r) => `<li><span><strong>${esc(r.name)}</strong><br><span class="path hint">${esc(r.path)}</span></span><button class="secondary" data-unpublish="${esc(r.id)}" data-tip="tip.repo.withdraw">${esc(t("repos.withdraw"))}</button></li>`).join("") || `<li class="hint">${esc(t("repos.none"))}</li>`;
   $("jobs").innerHTML = s.jobs.map((j) => `<li><span>${esc(t(j.kind === "inference" ? "jobs.model" : "jobs.container"))} · ${new Date(j.createdAt).toLocaleString(lang)}</span><span>${esc(t(`jobs.status.${j.status}`))}${j.cost != null ? ` · ${esc(t("jobs.cost", { n: fmt(j.cost) }))}` : ""}</span></li>`).join("") || `<li class="hint">${esc(t("jobs.none"))}</li>`;
@@ -1039,6 +1168,11 @@ function explain(err) {
   if (/billing_not_configured/.test(m)) return t("err.billing");
   if (/no_network_computer/.test(m)) return t("mynet.none_ready");
   if (/no_shared_group/.test(m)) return t("chat.err.noshared");
+  if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
+  { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
+  { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
+  { const pc = /pcfiles_([a-z_]+)/.exec(m); if (pc && t(`pc.err.${pc[1]}`) !== `pc.err.${pc[1]}`) return t(`pc.err.${pc[1]}`); }
+  if (/voice_preparing/.test(m)) return t("voice.err.preparing");
   if (/voice_no_model/.test(m)) return t("voice.err.nomodel", { where: `${t("view.panel")} › ${t("models.title")}` });
   if (/voice_bad_audio/.test(m)) return t("voice.err.unsupported");
   // The preview's own errors, with the words Projects uses.
@@ -1072,6 +1206,13 @@ function explain(err) {
   if (/group_member_not_lending/.test(m)) return t("team.err.notlending");
   if (/not_in_team/.test(m)) return t("team.err.notinteam");
   if (/team_owner_only/.test(m)) return t("team.err.owner");
+  if (/team_admin_only/.test(m)) return t("team.err.admin");
+  if (/sso_required/.test(m)) return t("team.err.sso_required");
+  if (/team_needs_seats/.test(m)) return t("team.err.needs_seats");
+  if (/sso_login_first/.test(m)) return t("team.err.sso_login_first");
+  if (/seats_out_of_range/.test(m)) return t("team.err.seats_range");
+  if (/seats_not_available/.test(m)) return t("team.err.seats_off");
+  for (const code of ["sso_domain_invalid", "sso_domain_public", "sso_domain_taken", "sso_issuer_unreachable", "sso_issuer_invalid", "sso_secret_missing", "sso_txt_missing"]) if (m.includes(code)) return t(`team.err.${code}`);
   if (/team_needs_computer/.test(m)) return t("team.err.needs.computer");
   if (/team_computer_locked/.test(m)) return t("team.err.locked");
   if (/team_close_too_soon/.test(m)) return t("team.err.close.soon", { date: (/(\d{4}-\d{2}-\d{2}T[^\s"]+)/.exec(m) || [])[1] ? day((/(\d{4}-\d{2}-\d{2}T[^\s"]+)/.exec(m))[1]) : "" });
@@ -1389,7 +1530,12 @@ document.addEventListener("click", (e) => {
   if (!b || !b.closest("#setup")) return;
   const m = $("setup-msg");
   if (b.dataset.download) act(b, m, () => api("/api/setup/download", { id: b.dataset.download }), t("setup.ok.download"));
-  if (b.dataset.start) act(b, m, () => api("/api/setup/start", { id: b.dataset.start }), t("setup.ok.start"));
+  // Docker's answer says whether its engine really runs (restarted when stuck): never "started" when it is not.
+  if (b.dataset.start) act(b, m, async () => {
+    const r = await api("/api/setup/start", { id: b.dataset.start });
+    if (r && r.running === false) throw new Error(t("setup.docker.stuck"));
+    return r;
+  }, (r) => (r && r.restarted ? t("setup.docker.restarted") : r && r.running ? t("setup.docker.running") : t("setup.ok.start")));
   if (b.dataset.pull) act(b, m, () => api("/api/setup/pull", { model: b.dataset.pull }), t("setup.ok.pull"));
   if (b.dataset.open) act(b, m, () => api("/api/open", { url: b.dataset.open }), t("setup.ok.page"));
   if (b.id === "recheck") act(b, m, () => api("/api/setup/recheck", {}), t("setup.ok.recheck"));
@@ -1474,15 +1620,248 @@ const teamModel = {};
 const teamOpen = new Set();
 const day = (iso) => new Date(iso).toLocaleDateString(lang, { day: "numeric", month: "long", year: "numeric" });
 let lastTeams = [];
+// ---- My sites: what this computer published and what BitPull hosts, managed from here ----------------------
+let siteHtml = "";
+let sitesAt = 0;
+let siteConfirm = "";
+const PROVIDER_NAME = { bitpull: "BitPull", cloudflare: "Cloudflare", vercel: "Vercel" };
+const PROVIDER_DASH = { cloudflare: "https://dash.cloudflare.com/?to=/:account/workers-and-pages", vercel: "https://vercel.com/dashboard" };
+// The person's own domain on a published site: one site's panel open at a time, checked by itself while it waits.
+let domainOpen = "";
+let domainDraft = "";
+let domainConfirm = "";
+let lastSites = [];
+const DOMAIN_WAITING = new Set(["dns", "certificate", "needs_zone"]);
+const domainTarget = (el) => { const p = el.closest("[data-domain-panel]"); return p.dataset.folder ? { folder: p.dataset.folder } : { site: p.dataset.site }; };
+function domainPanel(x, key) {
+  const rows = (x.domains || []).map((d) => {
+    const cls = d.status === "active" ? "ok" : d.status === "error" ? "missing" : "warn";
+    const records = d.records && d.records.length ? `<table class="dns-records" style="width:100%;border-collapse:collapse;margin:6px 0;font-size:0.92em">
+      <tr><th style="text-align:left">${esc(t("domain.type"))}</th><th style="text-align:left">${esc(t("domain.name"))}</th><th style="text-align:left">${esc(t("domain.value"))}</th></tr>
+      ${d.records.map((rec) => `<tr><td><code>${esc(rec.type)}</code></td>
+        <td><code>${esc(rec.name)}</code> <button class="secondary" data-domain-copy="${esc(rec.name)}" data-tip="tip.domain.copy">${esc(t("domain.copy"))}</button><br><span class="hint">${esc(rec.fqdn)}</span></td>
+        <td style="word-break:break-all"><code>${esc(rec.value)}</code> <button class="secondary" data-domain-copy="${esc(rec.value)}" data-tip="tip.domain.copy">${esc(t("domain.copy"))}</button></td></tr>`).join("")}
+    </table><p class="hint">${esc(t("domain.records.hint"))}</p>${d.records.some((rec) => rec.type === "CNAME" && rec.name === "@") ? `<p class="hint">${esc(t("domain.apex"))}</p>` : ""}` : "";
+    const zone = d.status === "needs_zone" ? `<p class="hint">${esc(t("domain.zone", { zone: d.zone || d.hostname }))}</p><div class="row"><button class="secondary" data-domain-cfadd="1" data-tip="tip.domain.cfadd">${esc(t("domain.cfadd"))}</button></div>` : "";
+    const error = d.status === "error" && d.error ? `<p class="missing">${esc(t(`domain.err.${d.error}`))}</p>` : "";
+    const sure = domainConfirm === `${key}|${d.hostname}`;
+    return `<div style="margin-top:12px"><strong>${esc(d.hostname)}</strong> · <span class="${cls}">${esc(t(`domain.status.${d.status}`))}</span>
+      <p class="hint">${esc(t(`domain.step.${d.status}`))}</p>${zone}${records}${error}
+      <div class="row">${d.status === "active" ? `<button data-site-open="https://${esc(d.hostname)}" data-tip="tip.domain.visit">${esc(t("domain.visit"))}</button>` : ""}
+      <button class="secondary" data-domain-check="${esc(d.hostname)}" data-tip="tip.domain.check">${esc(t("domain.check"))}</button>
+      <button class="danger" data-domain-remove="${esc(d.hostname)}" data-sure="${sure ? "1" : ""}" data-tip="${sure ? "tip.domain.remove.sure" : "tip.domain.remove"}">${esc(t(sure ? "domain.remove.sure" : "domain.remove"))}</button></div></div>`;
+  }).join("");
+  return `<div data-domain-panel="${esc(key)}" data-folder="${esc(x.folder || "")}" data-site="${esc(x.folder ? "" : x.name)}" style="flex-basis:100%;margin:6px 0 10px;padding:10px 12px;border:1px solid rgba(128,128,128,.35);border-radius:8px">
+    <p class="hint">${esc(t("domain.intro"))}</p>
+    <div class="row"><input data-domain-input="1" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="www.example.com" value="${esc(domainDraft)}" style="flex:1 1 220px" data-tip="tip.domain.input">
+    <button data-domain-add="1" data-tip="tip.domain.add">${esc(t("domain.add"))}</button>
+    <button class="secondary" data-domain-close="1" data-tip="tip.domain.close">${esc(t("domain.close"))}</button></div>
+    <div class="msg" data-domain-msg="1"></div>${rows}</div>`;
+}
+// While a panel is open and a domain waits for its records or certificate, it is checked every 20 seconds.
+setInterval(async () => {
+  if (!domainOpen || document.hidden) return;
+  const x = lastSites.find((y) => `${y.provider}:${y.name}` === domainOpen);
+  const waiting = x ? (x.domains || []).filter((d) => DOMAIN_WAITING.has(d.status)) : [];
+  if (!waiting.length) return;
+  const target = x.folder ? { folder: x.folder } : { site: x.name };
+  for (const d of waiting) await api("/api/sites/domain/check", { ...target, hostname: d.hostname }).catch(() => {});
+  renderSites(true).catch(() => {});
+}, 20_000);
+// Versions of a published site (the provider's own history): one site's list open at a time.
+let versionsOpen = "";
+let versionConfirm = "";
+const versionsData = {};
+const siteTarget = (x) => (x.folder ? { folder: x.folder } : { site: x.name });
+const siteSize = (b) => (b >= 1e6 ? fmtBytes(b) : `${fmt(Math.max(1, Math.round(b / 1e3)))} KB`);
+async function loadVersions(key) {
+  const x = lastSites.find((y) => `${y.provider}:${y.name}` === key);
+  if (!x) return;
+  const note = versionsData[key] && versionsData[key].note;
+  try { versionsData[key] = { ...(await api("/api/sites/versions", siteTarget(x))), note }; } catch (err) { versionsData[key] = { error: explain(err), versions: [] }; }
+  if (versionsOpen === key) await renderSites(true);
+}
+function versionsPanel(x, key) {
+  const v = versionsData[key];
+  const when = (iso) => new Date(iso).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+  let rows = "";
+  if (!v || v.loading) rows = `<p class="hint">${esc(t("ver.loading"))}</p>`;
+  else if (v.error) rows = `<p class="missing">${esc(v.error)}</p>`;
+  else if (!v.versions.length) rows = `<p class="hint">${esc(t("ver.none"))}</p>`;
+  else rows = v.versions.map((ver) => {
+    const sure = versionConfirm === `${key}|${ver.id}`;
+    const who = ver.via === "bitpull" ? t("ver.by.bitpull") : ver.by ? t("ver.by.other", { who: ver.by }) : "";
+    const size = ver.files ? t("ver.size", { files: fmt(ver.files), size: siteSize(ver.bytes || 0) }) : "";
+    const info = [who, size].filter(Boolean).join(" · ");
+    return `<div style="margin-top:10px"><strong>${esc(ver.number ? t("ver.number", { n: ver.number }) : when(ver.at))}</strong>${ver.number ? ` · ${esc(when(ver.at))}` : ""}${ver.live ? ` · <span class="ok">${esc(t("ver.live"))}</span>` : ""}
+      ${info ? `<br><span class="hint">${esc(info)}</span>` : ""}${ver.message ? `<br><span class="hint">“${esc(ver.message)}”</span>` : ""}
+      ${ver.live ? "" : `<div class="row"><button class="${sure ? "danger" : "secondary"}" data-ver-restore="${esc(ver.id)}" data-tip="${sure ? "tip.ver.restore.sure" : "tip.ver.restore"}">${esc(t(sure ? "ver.restore.sure" : "ver.restore"))}</button></div>`}</div>`;
+  }).join("");
+  const keep = x.provider === "vercel" ? t("ver.keep.vercel") : t("ver.keep", { name: PROVIDER_NAME[x.provider] });
+  return `<div data-ver-panel="${esc(key)}" style="flex-basis:100%;margin:6px 0 10px;padding:10px 12px;border:1px solid rgba(128,128,128,.35);border-radius:8px">
+    <p class="hint">${esc(t("ver.intro"))}</p>${v && v.rolledBack ? `<p class="warn">${esc(t("ver.rolledback"))}</p>` : ""}
+    <div class="row"><button class="secondary" data-ver-close="1" data-tip="tip.ver.close">${esc(t("ver.close"))}</button></div>
+    <div class="msg${v && v.note ? " ok" : ""}" data-ver-msg="1">${esc((v && v.note) || "")}</div>${rows}<p class="hint" style="margin-top:10px">${esc(keep)}</p></div>`;
+}
+const openProjects = (folder) => location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}${folder ? `&folder=${encodeURIComponent(folder)}&preview=1` : ""}`);
+async function renderSites(force) {
+  if (!force && Date.now() - sitesAt < 60_000) return;
+  sitesAt = Date.now();
+  const r = await api("/api/sites/mine");
+  lastSites = r.sites;
+  const name = (p) => (p ? p.split(/[\\/]/).filter(Boolean).pop() : "");
+  const html = r.sites.length ? `<ul class="list">${r.sites.map((x) => {
+    const key = `${x.provider}:${x.name}`;
+    const state = x.status === "gone" ? `<span class="warn">${esc(t("sites.gone"))}</span>` : x.status === "removed" ? `<span class="warn">${esc(t("sites.removed"))}</span>` : "";
+    const expires = x.expiresAt && x.status === "live" ? `<br><span class="warn">${esc(t("sites.expires", { date: day(x.expiresAt) }))}</span> <button class="secondary" data-site-plans="1" data-tip="tip.sites.plans">${esc(t("sites.plans"))}</button>` : "";
+    const where = x.folder ? `<span class="path hint">${esc(x.folder)}</span>` : `<span class="hint">${esc(t("sites.elsewhere"))}</span>`;
+    const buttons = [];
+    if (x.status !== "gone" && x.status !== "removed") buttons.push(`<button data-site-open="${esc(x.url)}" data-tip="tip.sites.open">${esc(t("sites.open"))}</button>`);
+    if (x.folder) buttons.push(`<button class="secondary" data-site-folder="${esc(x.folder)}" data-tip="tip.sites.edit">${esc(t("sites.edit"))}</button>`);
+    if (x.folder && x.status !== "removed") buttons.push(`<button class="secondary" data-site-update="${esc(x.folder)}" data-provider="${esc(x.provider)}" data-tip="tip.sites.update">${esc(t(x.status === "gone" ? "sites.again" : "sites.update"))}</button>`);
+    if (x.provider === "bitpull" && x.status === "live") buttons.push(siteConfirm === key
+      ? `<button class="danger" data-site-remove="${esc(x.name)}" data-folder="${esc(x.folder || "")}" data-tip="tip.sites.remove.sure">${esc(t("sites.remove.sure"))}</button>`
+      : `<button class="danger" data-site-ask="${esc(key)}" data-tip="tip.sites.remove">${esc(t("sites.remove"))}</button>`);
+    if (x.provider !== "bitpull") buttons.push(`<button class="secondary" data-site-dash="${esc(x.provider)}" data-tip="tip.sites.dash">${esc(t("sites.dash", { name: PROVIDER_NAME[x.provider] }))}</button>`);
+    if (x.status === "gone" && x.folder) buttons.push(`<button class="secondary" data-site-forget="${esc(x.folder)}" data-tip="tip.sites.forget">${esc(t("sites.forget"))}</button>`);
+    const canDomain = x.domainsOk && x.status !== "gone" && x.status !== "removed" && (x.folder || x.provider === "bitpull");
+    if (canDomain && domainOpen !== key) buttons.push(`<button class="secondary" data-site-domain="${esc(key)}" data-tip="tip.domain.open">${esc(t("domain.open"))}</button>`);
+    const canVersions = x.status === "live" && (x.folder || x.provider === "bitpull");
+    if (canVersions && versionsOpen !== key) buttons.push(`<button class="secondary" data-site-versions="${esc(key)}" data-tip="tip.ver.open">${esc(t("ver.open"))}</button>`);
+    const doms = (x.domains || []).map((d) => `<br><span class="hint">${esc(d.hostname)} · <span class="${d.status === "active" ? "ok" : d.status === "error" ? "missing" : "warn"}">${esc(t(`domain.status.${d.status}`))}</span></span>`).join("");
+    return `<li style="flex-wrap:wrap"><span><strong>${esc(name(x.folder) || x.name)}</strong> · <a href="#" data-site-open="${esc(x.url)}">${esc(x.url.replace(/^https:\/\//, ""))}</a>${doms}<br><span class="hint">${esc(PROVIDER_NAME[x.provider])} · ${esc(day(x.at))}</span><br>${where}${state ? `<br>${state}` : ""}${expires}</span><span class="row" style="margin:4px 0">${buttons.join(" ")}</span>${canDomain && domainOpen === key ? domainPanel(x, key) : ""}${canVersions && versionsOpen === key ? versionsPanel(x, key) : ""}</li>`;
+  }).join("")}</ul>` : `<p class="hint">${esc(t(r.loggedIn ? "sites.none" : "sites.login"))}</p>`;
+  if (html !== siteHtml) { siteHtml = html; $("site-list").innerHTML = html; }
+}
+$("site-projects").addEventListener("click", () => openProjects(""));
+$("site-list").addEventListener("input", (e) => { if (e.target.matches("[data-domain-input]")) domainDraft = e.target.value; });
+$("site-list").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("[data-domain-input]")) { e.preventDefault(); e.target.closest("[data-domain-panel]").querySelector("[data-domain-add]").click(); } });
+// Shown at once, and again when the section is opened, even while the rest of the panel is still loading.
+renderSites(true).catch(() => {});
+$("sites").addEventListener("click", (e) => { if (e.target.closest("h2")) renderSites(true).catch(() => {}); });
+$("site-list").addEventListener("click", async (e) => {
+  const b = e.target.closest("button, a");
+  if (!b) return;
+  const d = b.dataset;
+  if (d.siteOpen) { e.preventDefault(); return void api("/api/open", { url: d.siteOpen }).catch(() => window.open(d.siteOpen, "_blank", "noopener")); }
+  if (d.sitePlans) return void api("/api/open", { url: "https://bitpull.cloud/pricing" }).catch(() => {});
+  if (d.siteFolder) return openProjects(d.siteFolder);
+  if (d.siteDash) return void api("/api/open", { url: PROVIDER_DASH[d.siteDash] }).catch(() => {});
+  if (d.siteAsk) { siteConfirm = d.siteAsk; return renderSites(true); }
+  if (d.siteDomain) { domainOpen = d.siteDomain; domainDraft = ""; domainConfirm = ""; return renderSites(true); }
+  if (d.domainClose) { domainOpen = ""; return renderSites(true); }
+  if (d.siteVersions) { versionsOpen = d.siteVersions; versionConfirm = ""; versionsData[d.siteVersions] = { loading: true, versions: [] }; await renderSites(true); return loadVersions(d.siteVersions); }
+  if (d.verClose) { versionsOpen = ""; versionConfirm = ""; return renderSites(true); }
+  if (d.verRestore) {
+    const key = b.closest("[data-ver-panel]").dataset.verPanel;
+    const k = `${key}|${d.verRestore}`;
+    if (versionConfirm !== k) { versionConfirm = k; return renderSites(true); }
+    versionConfirm = "";
+    const x = lastSites.find((y) => `${y.provider}:${y.name}` === key);
+    if (!x) return;
+    return act(b, b.closest("[data-ver-panel]").querySelector("[data-ver-msg]"), async () => {
+      const r = await api("/api/sites/rollback", { ...siteTarget(x), version: d.verRestore });
+      versionsData[key] = { ...(versionsData[key] || { versions: [] }), note: t(r && r.already ? "ver.already" : "ver.restored") };
+      await loadVersions(key);
+    });
+  }
+  if (d.domainCopy !== undefined) { const ok = await copyText(d.domainCopy); if (ok) flash(b, t("domain.copied")); return; }
+  if (d.domainCfadd) return void api("/api/open", { url: "https://dash.cloudflare.com/?to=/:account/add-site" }).catch(() => {});
+  const domainMsg = () => b.closest("[data-domain-panel]").querySelector("[data-domain-msg]");
+  if (d.domainAdd) {
+    const host = b.closest("[data-domain-panel]").querySelector("[data-domain-input]").value.trim();
+    if (!host) return b.closest("[data-domain-panel]").querySelector("[data-domain-input]").focus();
+    return act(b, domainMsg(), async () => { await api("/api/sites/domain/add", { ...domainTarget(b), hostname: host }); domainDraft = ""; await renderSites(true); });
+  }
+  if (d.domainCheck) return act(b, domainMsg(), async () => { const r = await api("/api/sites/domain/check", { ...domainTarget(b), hostname: d.domainCheck }); await renderSites(true); return r; });
+  if (d.domainRemove) {
+    const k = `${domainOpen}|${d.domainRemove}`;
+    if (domainConfirm !== k) { domainConfirm = k; return renderSites(true); }
+    domainConfirm = "";
+    return act(b, domainMsg(), async () => { await api("/api/sites/domain/remove", { ...domainTarget(b), hostname: d.domainRemove }); await renderSites(true); });
+  }
+  if (d.siteRemove) {
+    siteConfirm = "";
+    return act(b, $("site-msg"), async () => {
+      if (d.folder) await api("/api/hosting/remove", { folder: d.folder });
+      else await api("/api/hosting/remove-site", { site: d.siteRemove });
+      await renderSites(true);
+    }, t("sites.removed.ok"));
+  }
+  if (d.siteForget) return act(b, $("site-msg"), async () => { await api("/api/sites/forget", { folder: d.siteForget }); await renderSites(true); });
+  if (d.siteUpdate) {
+    return act(b, $("site-msg"), async () => {
+      let job = await api("/api/sites/publish", { folder: d.siteUpdate, provider: d.provider });
+      while (job.status === "running") {
+        $("site-msg").className = "msg";
+        $("site-msg").textContent = job.lines[job.lines.length - 1] || t("working");
+        await new Promise((ok) => setTimeout(ok, 1000));
+        job = await api("/api/sites/job", { id: job.id });
+      }
+      if (job.status !== "done") throw new Error(job.error || "failed");
+      await renderSites(true);
+      return job.result;
+    }, (r) => t("sites.updated", { url: (r && r.url) || "" }));
+  }
+});
+
+const teamSso = {};
+// A SCIM token just made: shown until the panel closes (it is never shown again).
+const scimShown = {};
 async function renderTeams(s) {
-  const { teams } = await api("/api/teams");
+  const { teams, ssoJoinable = [], seatsAvailable = false, seatOffer = null } = await api("/api/teams");
   lastTeams = teams;
+  // The company login of the groups this person manages.
+  for (const tm of teams) if (tm.role === "owner" || tm.role === "admin") { try { teamSso[tm.id] = (await api("/api/teams/sso", { team: tm.id })).sso; } catch { teamSso[tm.id] = teamSso[tm.id] || null; } }
   const myNodes = (s.me && s.me.nodes) || [];
   const html = teams.length ? teams.map((tm) => {
     const inGroup = new Set(tm.computers.map((c) => c.id));
     const others = tm.computers.filter((c) => !c.mine && c.online);
     const online = tm.computers.filter((c) => c.online);
-    const members = tm.members.map((m) => `<li><span>${esc(m.you ? t("team.you") : m.label)}${m.owner ? ` · <span class="hint">${esc(t("team.owner"))}</span>` : ""}${m.invitedBy ? `<br><span class="hint">${esc(t("team.invited.by", { who: m.invitedBy === "me" ? t("team.you") : m.invitedBy }))}</span>` : ""}</span>${tm.owner && !m.you ? `<button class="secondary" data-team-remove="${esc(m.id)}" data-team="${esc(tm.id)}" data-tip="tip.team.remove">${esc(t("team.remove"))}</button>` : ""}</li>`).join("");
+    const manages = tm.role === "owner" || tm.role === "admin";
+    const canRemove = (m) => !m.you && !m.owner && (tm.owner || (tm.role === "admin" && !m.admin));
+    const members = tm.members.map((m) => `<li><span>${esc(m.you ? t("team.you") : m.label)}${m.owner ? ` · <span class="hint">${esc(t("team.owner"))}</span>` : m.admin ? ` · <span class="hint">${esc(t("team.admin"))}</span>` : ""}${tm.seats && (tm.seats.holders || []).includes(m.id) ? ` · <span class="hint">${esc(t("team.seats.covered"))}</span>` : ""}${m.invitedBy ? `<br><span class="hint">${esc(t("team.invited.by", { who: m.invitedBy === "me" ? t("team.you") : m.invitedBy }))}</span>` : ""}</span><span class="row">${tm.owner && !m.you ? `<button class="secondary" data-team-role="${esc(m.id)}" data-admin="${m.admin ? "0" : "1"}" data-team="${esc(tm.id)}" data-tip="tip.team.role">${esc(t(m.admin ? "team.admin.remove" : "team.admin.make"))}</button>` : ""}${canRemove(m) ? `<button class="secondary" data-team-remove="${esc(m.id)}" data-team="${esc(tm.id)}" data-tip="tip.team.remove">${esc(t("team.remove"))}</button>` : ""}</span></li>`).join("");
+    const rules = tm.rules || {};
+    const rulesBlock = manages
+      ? `<h4>${esc(t("team.rules"))}</h4><p class="hint">${esc(t("team.rules.hint"))}</p>
+        <textarea data-team-rules-text="${esc(tm.id)}" rows="4" maxlength="8000" placeholder="${esc(t("team.rules.ph"))}">${esc(rules.instructions || "")}</textarea>
+        <label class="row"><input type="checkbox" data-team-privacy="${esc(tm.id)}"${rules.privacy ? " checked" : ""}> <span>${esc(t("team.privacy"))}</span></label>
+        <p class="hint">${esc(t("team.privacy.hint"))}</p>
+        <div class="row"><button class="secondary" data-team-rules-save="${esc(tm.id)}" data-tip="tip.team.rules.save">${esc(t("team.rules.save"))}</button></div>`
+      : rules.instructions || rules.privacy
+      ? `<h4>${esc(t("team.rules"))}</h4>${rules.privacy ? `<p class="status">${esc(t("team.privacy.on"))}</p>` : ""}${rules.instructions ? `<pre class="hint" style="white-space:pre-wrap">${esc(rules.instructions)}</pre>` : ""}`
+      : "";
+    // Seats the group pays (the first members are covered), and, for those who manage it, activity and usage.
+    const seats = tm.seats || { count: 0, holders: [] };
+    const seatsActive = seats.count > 0 && seats.until && new Date(seats.until) > new Date();
+    const seatsBlock = manages && (seatsAvailable || seatsActive)
+      ? `<h4>${esc(t("team.seats"))}</h4>
+        <p class="hint">${esc(seatsActive ? t("team.seats.active", { n: seats.count, plan: t(`plan.${seats.plan || "pro"}`), date: day(seats.until) }) : t("team.seats.none"))}</p>
+        ${seatOffer ? `<p class="hint">${esc(t("team.seats.offer", { eur: fmt(seatOffer.eurPerSeatMonth), plan: t(`plan.${seatOffer.plan}`), min: seatOffer.minSeats }))}${seatOffer.teamFeaturesNeedSeats ? ` ${esc(t("team.seats.features"))}` : ""}</p>` : ""}
+        ${seatsAvailable ? `<div class="row"><input type="number" min="${seatOffer ? seatOffer.minSeats : 1}" max="${seatOffer ? seatOffer.maxSeats : 50}" value="${Math.max(seats.count || tm.members.length, seatOffer ? seatOffer.minSeats : 1)}" data-team-seats-n="${esc(tm.id)}" style="width:6em"><button class="secondary" data-team-seats="${esc(tm.id)}" data-tip="tip.team.seats">${esc(t("team.seats.buy"))}</button></div>` : ""}`
+      : seatsActive && (seats.holders || []).length ? `<p class="hint">${esc(t("team.seats.member", { plan: t(`plan.${seats.plan || "pro"}`) }))}</p>` : "";
+    const adminBlock = manages
+      ? `<details class="summary" data-team-admin-view="${esc(tm.id)}"><summary data-tip="tip.team.activity">${esc(t("team.activity"))}</summary><div data-team-admin-out="${esc(tm.id)}"><p class="hint">${esc(t("team.activity.loading"))}</p></div></details>`
+      : "";
+    const sso = teamSso[tm.id];
+    const ssoBlock = manages
+      ? `<details class="summary"><summary data-tip="tip.team.sso">${esc(t("team.sso"))}${sso ? ` · <span class="hint">${esc(sso.domain)} · ${esc(t(sso.verified ? "team.sso.active" : "team.sso.pending"))}</span>` : ""}</summary>
+        <p class="hint">${esc(t("team.sso.hint"))}</p>
+        <p class="hint">${esc(t("team.sso.redirect"))} <code>https://bitpull.cloud/auth/sso/callback</code></p>
+        <input data-sso-domain="${esc(tm.id)}" placeholder="${esc(t("team.sso.domain"))}" value="${esc(sso ? sso.domain : "")}">
+        <input data-sso-issuer="${esc(tm.id)}" placeholder="${esc(t("team.sso.issuer"))}" value="${esc(sso ? sso.issuer : "")}">
+        <input data-sso-client="${esc(tm.id)}" placeholder="${esc(t("team.sso.client"))}" value="${esc(sso ? sso.clientId : "")}">
+        <input type="password" autocomplete="off" data-sso-secret="${esc(tm.id)}" placeholder="${esc(t(sso ? "team.sso.secret.keep" : "team.sso.secret"))}">
+        <div class="row"><button class="secondary" data-sso-save="${esc(tm.id)}" data-tip="tip.team.sso.save">${esc(t("team.sso.save"))}</button>${sso ? `<button class="secondary" data-sso-remove="${esc(tm.id)}" data-tip="tip.team.sso.remove">${esc(t("team.sso.remove"))}</button>` : ""}</div>
+        ${sso && !sso.verified ? `<p>${esc(t("team.sso.txt"))}</p><p><code>${esc(sso.txtName)}</code> TXT <code>${esc(sso.txtValue)}</code></p><div class="row"><button data-sso-verify="${esc(tm.id)}" data-tip="tip.team.sso.verify">${esc(t("team.sso.verify"))}</button></div>` : ""}
+        ${sso && sso.verified ? `<p class="status">${esc(t("team.sso.ready", { domain: sso.domain }))}</p>
+          <label class="row"><input type="checkbox" data-sso-required="${esc(tm.id)}"${sso.required ? " checked" : ""}> <span>${esc(t("team.sso.required"))}</span></label>
+          <p class="hint">${esc(t("team.sso.required.hint", { domain: sso.domain }))}</p>
+          <h4>SCIM</h4><p class="hint">${esc(t("team.sso.scim.hint"))} <code>https://bitpull.cloud/scim/v2</code></p>
+          <div class="row"><button class="secondary" data-sso-scim="${esc(tm.id)}" data-tip="tip.team.sso.scim">${esc(t(sso.scim ? "team.sso.scim.new" : "team.sso.scim.make"))}</button></div>
+          ${scimShown[tm.id] ? `<p class="status">${esc(t("team.sso.scim.made"))}</p><p><code style="user-select:all;word-break:break-all">${esc(scimShown[tm.id])}</code></p>` : ""}` : ""}
+      </details>`
+      : "";
     // The computers this person brought stay in the group; others of theirs can be added.
     const mine = myNodes.map((n) => `<li><span>${esc(n.name || n.id.slice(0, 8))}${n.online ? "" : ` · <span class="hint">${esc(t("team.offline"))}</span>`}</span>${inGroup.has(n.id) ? `<span class="ok">✓ ${esc(t("team.offered"))}</span>` : `<button class="secondary" data-team-offer="${esc(n.id)}" data-team="${esc(tm.id)}" data-tip="tip.team.offer">${esc(t("team.offer"))}</button>`}</li>`).join("");
     const copies = teamCopies.filter((g) => g.teamId === tm.id).map((g) => {
@@ -1505,6 +1884,10 @@ async function renderTeams(s) {
       <ul class="list">${invites || `<li><span class="hint">${esc(t("team.invites.none"))}</span></li>`}</ul>
       <div class="row"><button class="secondary" data-team-invite="${esc(tm.id)}" data-tip="tip.team.invite.new">${esc(t("team.invite.new"))}</button></div>
       <h4>${esc(t("team.members", { n: tm.members.length }))}</h4><ul class="list">${members}</ul>
+      ${rulesBlock}
+      ${seatsBlock}
+      ${ssoBlock}
+      ${adminBlock}
       <h4>${esc(t("team.mine"))}</h4><ul class="list">${mine}</ul>
       <p class="hint">${esc(t("team.mine.hint"))}</p>
       <p class="hint">${esc(t("team.others", { n: others.length, gb: fmt(online.reduce((a, c) => a + c.memoryGb, 0)) }))}</p>
@@ -1514,8 +1897,10 @@ async function renderTeams(s) {
       <div class="row"><button data-team-done="${esc(tm.id)}" data-tip="tip.team.done">${esc(t("team.done"))}</button>${leave}</div>
     </details>`;
   }).join("") : `<p class="hint">${esc(t("team.none"))}</p>`;
+  // Groups the person may join with the company login, without an invitation.
+  const joinable = ssoJoinable.map((g) => `<div class="row"><span>${esc(t("team.sso.join", { name: g.name }))}</span><button data-team-join-sso="${esc(g.id)}" data-tip="tip.team.sso.join">${esc(t("team.sso.join.go"))}</button></div>`).join("");
   // Rewritten only when something changed: the refresh must not swallow a click.
-  if (html !== teamHtml) { teamHtml = html; $("team-list").innerHTML = html; }
+  if (joinable + html !== teamHtml) { teamHtml = joinable + html; $("team-list").innerHTML = joinable + html; }
 }
 const teamAct = (btn, fn, ok) => act(btn, $("team-msg"), async () => { const r = await fn(); await refresh(); return r; }, ok);
 $("team-create").addEventListener("click", () => {
@@ -1528,7 +1913,19 @@ $("team-join").addEventListener("click", () => {
   if (!code) return $("team-code").focus();
   teamAct($("team-join"), async () => { const r = await api("/api/teams/join", { code }); $("team-code").value = ""; teamOpen.add(r.id); }, t("team.joined"));
 });
-$("team-list").addEventListener("toggle", (e) => {
+$("team-list").addEventListener("toggle", async (e) => {
+  // Activity and usage of a group: loaded when its section opens.
+  const view = e.target.dataset && e.target.dataset.teamAdminView;
+  if (view && e.target.open) {
+    const out = e.target.querySelector("[data-team-admin-out]");
+    try {
+      const [{ members }, { entries }] = await Promise.all([api("/api/teams/usage", { team: view }), api("/api/teams/audit", { team: view })]);
+      const usage = members.map((m) => `<li><span>${esc(m.label === "me" ? t("team.you") : m.label)}</span><span class="hint">${esc(t("team.usage.row", { h: m.groupHoursThisMonth, q: m.questions30d, c: fmt(m.credits30d), pc: m.computers, on: m.online }))}</span></li>`).join("");
+      const log = entries.slice(0, 100).map((x) => `<li><span>${esc(new Date(x.at).toLocaleString(lang))} · ${esc(x.who === "me" ? t("team.you") : x.who)}</span><span class="hint">${esc(t(`team.audit.${x.action}`) === `team.audit.${x.action}` ? x.action : t(`team.audit.${x.action}`))}</span></li>`).join("");
+      out.innerHTML = `<h4>${esc(t("team.usage"))}</h4><ul class="list">${usage}</ul><h4>${esc(t("team.audit"))}</h4><ul class="list">${log || `<li><span class="hint">—</span></li>`}</ul>`;
+    } catch (err) { out.textContent = explain(err); }
+    return;
+  }
   const card = e.target.closest && e.target.closest("[data-team-card]");
   if (!card) return;
   if (card.open) teamOpen.add(card.dataset.teamCard); else teamOpen.delete(card.dataset.teamCard);
@@ -1536,6 +1933,7 @@ $("team-list").addEventListener("toggle", (e) => {
 }, true);
 $("team-list").addEventListener("change", (e) => {
   const el = e.target, d = el.dataset;
+  if (d.ssoRequired) return teamAct(el, async () => { teamSso[d.ssoRequired] = (await api("/api/teams/sso/required", { team: d.ssoRequired, required: el.checked })).sso; });
   if (d.teamModel) teamModel[d.teamModel] = el.value;
 });
 $("team-list").addEventListener("click", (e) => {
@@ -1550,6 +1948,34 @@ $("team-list").addEventListener("click", (e) => {
   if (d.teamInvite) return teamAct(el, async () => { const r = await api("/api/teams/invite", { team: d.teamInvite }); await copyText(r.inviteCode); }, t("team.invite.made"));
   if (d.teamOffer) return teamAct(el, () => api("/api/teams/offer", { team: d.team, nodeId: d.teamOffer, offered: true }), t("team.offer.done"));
   if (d.teamRemove) return teamAct(el, () => api("/api/teams/leave", { team: d.team, member: d.teamRemove }));
+  if (d.teamRole) return teamAct(el, () => api("/api/teams/role", { team: d.team, member: d.teamRole, admin: d.admin === "1" }));
+  const card = el.closest("[data-team-card]");
+  const field = (attr) => card && card.querySelector(`[${attr}]`);
+  if (d.teamRulesSave) return teamAct(el, () => api("/api/teams/rules", { team: d.teamRulesSave, instructions: field("data-team-rules-text").value, privacy: field("data-team-privacy").checked }), t("team.rules.saved"));
+  if (d.ssoSave) return teamAct(el, async () => {
+    const secret = field("data-sso-secret").value.trim();
+    const r = await api("/api/teams/sso/save", { team: d.ssoSave, domain: field("data-sso-domain").value.trim(), issuer: field("data-sso-issuer").value.trim(), clientId: field("data-sso-client").value.trim(), ...(secret ? { clientSecret: secret } : {}) });
+    teamSso[d.ssoSave] = r.sso;
+    teamHtml = "";
+  }, t("team.sso.saved"));
+  if (d.ssoVerify) return teamAct(el, async () => { teamSso[d.ssoVerify] = (await api("/api/teams/sso/verify", { team: d.ssoVerify })).sso; teamHtml = ""; }, t("team.sso.verified"));
+  if (d.teamSeats) return teamAct(el, async () => {
+    const n = Number(card.querySelector(`[data-team-seats-n]`).value);
+    const { url } = await api("/api/teams/seats", { team: d.teamSeats, seats: n, lang });
+    await api("/api/open", { url });
+  }, t("buy.ok"));
+  if (d.teamJoinSso) return teamAct(el, async () => { const r = await api("/api/teams/join-sso", { team: d.teamJoinSso }); teamOpen.add(r.id); }, t("team.joined"));
+  if (d.ssoScim) {
+    // A new token stops the old one: two clicks when there is one already.
+    if (teamSso[d.ssoScim] && teamSso[d.ssoScim].scim && el.dataset.sure !== "1") { el.dataset.sure = "1"; el.textContent = t("team.sso.scim.replace"); setTimeout(() => { el.dataset.sure = ""; teamHtml = ""; }, 4000); return; }
+    return teamAct(el, async () => {
+      const r = await api("/api/teams/sso/scim-token", { team: d.ssoScim });
+      teamSso[d.ssoScim] = { ...teamSso[d.ssoScim], scim: true };
+      scimShown[d.ssoScim] = r.token;
+      teamHtml = "";
+    });
+  }
+  if (d.ssoRemove) return teamAct(el, async () => { await api("/api/teams/sso/remove", { team: d.ssoRemove }); teamSso[d.ssoRemove] = null; teamHtml = ""; });
   if (d.teamStop) return teamAct(el, () => api("/api/groups/stop", { id: d.teamStop }));
   if (d.teamPrivate) {
     const copy = teamCopies.find((g) => g.teamId === d.teamPrivate && !g.model.startsWith("group:custom:"));
@@ -1610,20 +2036,46 @@ document.addEventListener("click", (e) => {
 
 // ---- app updates ------------------------------------------------------------------------
 let update = null;
+/**
+ * "BitPull 0.1.48 is out · Update · Remind me later" (owner's request, 2026-11-28). Update opens the panel's
+ * Update section; later hides it until the next new chat or the next time the app is opened.
+ */
+function renderUpdateNote() {
+  const u = update;
+  const show = !!(u && u.available && u.latest && u.later !== u.latest);
+  $("upd-note").hidden = !show;
+  if (!show) return;
+  $("upd-note-text").textContent = t("update.note", { v: u.latest, current: u.current });
+  $("upd-note-go").textContent = t("update.note.go");
+  $("upd-note-later").textContent = t("update.note.later");
+}
+$("upd-note-go").addEventListener("click", () => { $("upd-note").hidden = true; showView("panel"); setTimeout(() => openSection("update.title"), 120); });
+$("upd-note-later").addEventListener("click", async () => {
+  $("upd-note").hidden = true;
+  if (update) update.later = update.latest;
+  await api("/api/update/later", { version: update && update.latest }).catch(() => null);
+});
+/** A moment to remind again: the app opened, a new chat. */
+async function updateOccasion() {
+  await api("/api/update/occasion", {}).catch(() => null);
+  refreshUpdate();
+}
 async function refreshUpdate() {
   try { update = await api("/api/update"); } catch { return; }
+  renderUpdateNote();
   const u = update;
   $("update-info").textContent = `${t("update.current", { v: u.current })}${u.latest ? " · " + t("update.latest", { v: u.latest }) : ""}`;
   const btn = $("update-btn");
   if (!btn.disabled) btn.textContent = u.available ? t("update.install", { v: u.latest }) : t("update.button");
   const st = u.status;
-  const fresh = st && Date.now() / 1000 - Number(st.at || 0) < 600;
+  // "Ready" stays shown: the update waits for a moment when BitPull is not in use (or for the button).
+  const fresh = st && (st.state === "ready" || Date.now() / 1000 - Number(st.at || 0) < 600);
   const m = $("update-msg");
   if (!u.inApp) { m.className = "msg"; m.textContent = t("update.not_in_app"); return; }
   if (fresh && st.state) {
     m.className = st.state === "error" ? "msg error" : st.state === "up_to_date" ? "msg ok" : "msg";
     m.textContent = t(`update.state.${st.state}`, { v: st.version || u.latest || "", msg: st.message || "" });
-    if (["requested", "checking", "installing", "restarting"].includes(st.state)) setTimeout(refreshUpdate, 1500);
+    if (["requested", "checking", "downloading", "installing", "restarting"].includes(st.state)) setTimeout(refreshUpdate, 1500);
   } else if (u.available) { m.className = "msg"; m.textContent = t("update.available", { v: u.latest }); }
 }
 $("update-btn").addEventListener("click", () => {
@@ -1804,18 +2256,73 @@ function pickerFacts(m) {
   const cost = m.own ? t("chat.free") : modelTask(m) !== "chat" ? "" : m.paid ? (m.inRate || m.outRate ? t("chat.rate.paid", { a: fmt(m.inRate || 0), b: fmt(m.outRate || 0) }) : "") : m.rate ? t("chat.rate.net", { n: fmt(m.rate) }) : "";
   return [can, cost].filter(Boolean).join(" · ");
 }
+/** The option of the hidden list for a model, added when it was typed (a rented GPU's model). */
+function ensureModelOption(m) {
+  if ([...$("chat-model").options].some((o) => o.value === m.key)) return;
+  const o = document.createElement("option");
+  o.value = m.key;
+  o.textContent = m.name;
+  $("chat-model").appendChild(o);
+}
 function renderPicker() {
-  const groups = [["chat.group.own", (m) => m.own, ""], ["chat.group.network", (m) => !m.own && !m.paid, "chat.off.credits"], ["chat.group.paid", (m) => m.paid, "chat.off.paid"]];
-  const now = $("chat-model").value;
-  $("chat-picker-list").innerHTML = groups.map(([label, has, off]) => {
-    const list = chatModelsList.filter(has);
-    if (!list.length) return "";
-    return `<h4>${esc(t(label))}</h4>` + list.map((m) => `<button data-pick="${esc(m.key)}" class="${m.key === now ? "on" : ""}" data-tip="tip.chat.pick"${m.available ? "" : " disabled"}><span class="pm-name"><span>${esc(m.name)}</span><span aria-hidden="true">${m.key === now ? "✓" : ""}</span></span><span class="pm-facts">${esc(pickerFacts(m))}${m.available ? ` · ${esc(t("chat.ready"))}` : off ? ` · ${esc(t(off))}` : ""}</span></button>`).join("");
-  }).join("") || `<p class="hint">${esc(t(noModelReason(chatStatus), { state: "" }))}</p>`;
+  // Nothing at all to choose: the reason, as before (no computer, no credits…).
+  if (!chatModelsList.length && !(chatStatus && chatStatus.rentedOn)) {
+    $("chat-picker-list").innerHTML = `<p class="hint">${esc(t(noModelReason(chatStatus), { state: "" }))}</p>`;
+    return;
+  }
+  BPModelPicker.render($("chat-picker-list"), {
+    list: chatModelsList,
+    current: $("chat-model").value,
+    t, fmt,
+    rentedOn: !!(chatStatus && chatStatus.rentedOn),
+    quote: (id) => api("/api/rented/quote", { model: id }),
+    facts: pickerFacts,
+    offReason: (m) => t(m.paid || m.rented ? "chat.off.paid" : "chat.off.credits"),
+    adult: { enable: () => api("/api/rented/unrestricted", { allowed: true, adult: true, acceptRules: true }) },
+    rented: { state: rentedSession, stop: (id) => api("/api/rented/stop", { model: id }).then(() => refreshRented()).catch(() => refreshRented()) },
+    onPick: (m) => {
+      ensureModelOption(m);
+      // A rented GPU starts when chosen, unless it is on already: its progress shows here and in the picker.
+      if (m.rented) startRented(m);
+      $("chat-model").value = m.key;
+      $("chat-model").dispatchEvent(new Event("change"));
+      openPicker(false);
+    },
+  });
+}
+/** Rented GPUs started from this computer, by model: kept by the app, so they survive a chat switch. */
+let rentedSessions = {};
+let rentedPoll = null;
+const rentedSession = (id) => rentedSessions[id] || null;
+function rentedChanged() {
+  if (!$("chat-picker").hidden) renderPicker();
+  renderChatWhere();
+  clearTimeout(rentedPoll);
+  if (Object.values(rentedSessions).some((s) => s.state === "starting")) rentedPoll = setTimeout(() => refreshRented(), 2500);
+}
+async function refreshRented() {
+  try {
+    const r = await api("/api/rented/status");
+    const before = rentedSessions;
+    rentedSessions = Object.fromEntries((r.models || []).map((s) => [s.model, s]));
+    // Just ready: the list is read again, so it says "machine on" after this computer stops following it.
+    if (Object.values(rentedSessions).some((s) => s.state === "ready" && before[s.model] && before[s.model].state === "starting")) loadChatModels().catch(() => {});
+  } catch { /* an older app part: no state to show */ }
+  rentedChanged();
+}
+function startRented(m) {
+  const s = rentedSession(m.id);
+  if (m.machine === "ready" || (s && (s.state === "starting" || s.state === "ready"))) return;
+  rentedSessions[m.id] = { model: m.id, state: "starting" };
+  rentedChanged();
+  api("/api/rented/start", { model: m.id }).then(
+    () => refreshRented(),
+    (err) => { rentedSessions[m.id] = { model: m.id, state: "failed", error: explain(err) }; rentedChanged(); },
+  );
 }
 function openPicker(open) {
   $("chat-picker").hidden = !open;
-  if (open) { renderPicker(); const on = $("chat-picker-list").querySelector("button.on") || $("chat-picker-list").querySelector("button:not(:disabled)"); if (on) on.focus(); }
+  if (open) { renderPicker(); BPModelPicker.focus($("chat-picker-list")); }
 }
 /** Before sending, says who will read the question and the most it can cost. */
 function renderChatWhere() {
@@ -1826,21 +2333,24 @@ function renderChatWhere() {
   const input = (Math.min(chars, CHAT_KEEP_CHARS) / 4 + 50) / 1e6, output = 1024 / 1e6;
   const credits = m.paid ? input * (m.inRate || 0) + output * (m.outRate || 0) : (input + output) * (m.rate || 0);
   const cost = task !== "chat" ? t("chat.where.cost.task") : credits ? t("chat.where.cost", { n: fmt(Math.max(credits, 0.001).toFixed(3)) }) : "";
+  // A rented GPU: billed by the minute to the account's balance, and its start while it goes on.
+  if (m.rented) {
+    const state = BPModelPicker.rentedState(m, rentedSession(m.id), t, fmt);
+    const price = m.perMinute ? t("chat.where.rented", { m: fmt(m.perMinute), n: fmt(m.rate || 0) }) : t("chat.rented.billed");
+    $("chat-where").textContent = [price, state].filter(Boolean).join(" · ");
+    return;
+  }
   const where = m.own || ($("chat-mine").checked && !m.paid) ? (m.own ? "own" : "mine") : m.paid ? "paid" : m.id.startsWith("group:") ? "shared" : "net";
   $("chat-where").textContent = where === "own" || where === "mine" ? t(`chat.where.${where}`) : `${t(`chat.where.${where}`)} ${cost}`;
 }
 async function loadChatModels() {
-  const { own, network, paid, status } = await api("/api/chat/models");
-  const entry = (source, x) => ({ key: `${source}:${x.model || x.id}`, id: x.model || x.id, name: x.name || x.model || x.id, tasks: x.tasks || [], paid: source === "paid", own: source === "own", group: !!x.group, available: x.available !== false, rate: x.creditsPerMillion });
-  const community = network.filter((x) => x.tasks.some((k) => !["embed", "rerank"].includes(k))).map((x) => entry("net", x));
-  const groups = [
-    ["chat.group.own", own.map((x) => entry("own", x)), ""],
-    ["chat.group.network", community, "chat.off.credits"],
-    ["chat.group.paid", paid.map((x) => ({ ...entry("paid", x), tasks: [x.modality === "image" ? "image" : "chat"], inRate: x.creditsPerMillionInputTokens, outRate: x.creditsPerMillionOutputTokens })), "chat.off.paid"],
-  ];
-  chatModelsList = groups.flatMap((g) => g[1]);
-  chatStatus = { ...status, hasCommunity: community.length > 0, hasPaid: paid.length > 0 };
-  const html = groups.filter((g) => g[1].length).map(([label, list, off]) => `<optgroup label="${esc(t(label))}">${list.map((m) => `<option value="${esc(m.key)}"${m.available ? "" : " disabled"}>${esc(m.name)}${m.available ? "" : ` · ${esc(t(off))}`}</option>`).join("")}</optgroup>`).join("");
+  const r = await api("/api/chat/models");
+  refreshRented();
+  chatModelsList = BPModelPicker.entries(r);
+  const community = chatModelsList.filter((m) => m.origin === "net");
+  chatStatus = { ...r.status, hasCommunity: community.length > 0, hasPaid: (r.paid || []).length > 0, rentedOn: !!r.rentedOn };
+  const groups = ["own", "net", "rented", "paid"].map((o) => [`mp.origin.${o}`, chatModelsList.filter((m) => m.origin === o)]);
+  const html = groups.filter((g) => g[1].length).map(([label, list]) => `<optgroup label="${esc(t(label))}">${list.map((m) => `<option value="${esc(m.key)}"${m.available ? "" : " disabled"}>${esc(m.name)}</option>`).join("")}</optgroup>`).join("");
   const keep = $("chat-model").value;
   if (html !== modelsHtml) { modelsHtml = html; $("chat-model").innerHTML = html; }
   let saved = null;
@@ -1874,7 +2384,7 @@ function renderChatList() {
   const match = (c) => !q || (c.title || "").toLowerCase().includes(q);
   const groupIds = new Set(chatGroups.map((g) => g.id));
   const inGroup = (g) => chatList.filter((c) => c.group === g.id && !c.pinned && match(c));
-  const row = (c, nested) => `<li class="${chat && c.id === chat.id ? "on" : ""}${nested ? " nested" : ""}" draggable="true" data-drag="${esc(c.id)}"><button class="open" data-open="${esc(c.id)}" data-tip="tip.chat.open">${esc(c.title || t("chat.new"))}</button><button class="more" data-more="${esc(c.id)}" aria-label="${esc(t("chat.more"))}" data-tip="tip.chat.more">${ICON_DOTS}</button></li>`;
+  const row = (c, nested) => `<li class="${chat && c.id === chat.id ? "on" : ""}${nested ? " nested" : ""}" draggable="true" data-drag="${esc(c.id)}"><button class="open" data-open="${esc(c.id)}" data-tip="tip.chat.open">${esc(c.title || t("chat.new"))}</button>${busyByChat.has(c.id) || answering[c.id] ? `<span class="answering" role="img" aria-label="${esc(t("chat.answering"))}" title="${esc(t("chat.answering"))}"></span>` : ""}<button class="more" data-more="${esc(c.id)}" aria-label="${esc(t("chat.more"))}" data-tip="tip.chat.more">${ICON_DOTS}</button></li>`;
   const head = (key, label, extra = "") => `<li class="chat-head${folded.has(key) ? " folded" : ""}" data-fold="${key}" data-tip="tip.chat.fold"><span class="grow">${esc(label)}</span>${extra}</li>`;
   const groupRow = (g) => {
     const list = inGroup(g);
@@ -1989,30 +2499,71 @@ function proposalHtml(msg, i) {
   const head = `<strong>${esc(t(`act.${p.action}`))}</strong>`;
   if (msg.proposalState) return `<div class="summary">${head}<div class="hint">${esc(t(`ai.state.${msg.proposalState}`))}</div></div>`;
   const rows = p.fields.map((f) => `<tr><td><code>${esc(f.field)}</code></td><td>${show(f.current)}</td><td>${show(f.next)}</td></tr>`).join("");
-  return `<div class="summary"><div class="hint">${esc(t("ai.wants"))}</div>${head}` +
+  return `<div class="summary"><div class="hint">${esc(t("ai.wants"))}</div>${head}` + (p.why ? `<div class="hint">${esc(t("ai.why", { what: p.why }))}</div>` : "") +
     (rows ? `<table class="limits"><tr><th></th><th>${esc(t("ai.now"))}</th><th>${esc(t("ai.then"))}</th></tr>${rows}</table>` : "") +
     (p.source === "community" ? `<p class="hint">${esc(t("ai.community"))}</p>` : p.always ? `<p class="hint">${esc(t("ai.always"))}</p>` : "") +
-    `<div class="row"><button data-ai-yes="${i}" data-tip="tip.ai.yes">${esc(t("ai.yes"))}</button><button class="secondary" data-ai-no="${i}" data-tip="tip.ai.no">${esc(t("plans.cancel"))}</button></div></div>`;
+    `<div class="row"><button data-ai-yes="${i}" data-tip="tip.ai.yes">${esc(t("ai.yes"))}</button>` +
+    (p.grantable ? `<button class="secondary" data-ai-task="${i}" data-tip="tip.ai.task">${esc(t("ai.yes.task"))}</button>` : "") +
+    (p.grantable && p.folder ? `<button class="secondary" data-ai-folder="${i}" data-tip="tip.ai.folder">${esc(t("ai.yes.folder", { name: p.folder.split(/[\\/]/).filter(Boolean).pop() }))}</button>` : "") +
+    `<button class="secondary" data-ai-no="${i}" data-tip="tip.ai.no">${esc(t("plans.cancel"))}</button></div></div>`;
 }
 function messageHtml(msg, i) {
+  // A command's output, sent back to the model after the person confirmed it: folded, for whoever wants to read it.
+  if (msg.role === "assistant" && msg.steps && msg.steps.length && !msg.stepsShown) {
+    const list = msg.steps.map((st) => `<details class="m-tool"><summary>${esc(t(`act.${st.action}`))}</summary><pre>${esc(st.output)}</pre></details>`).join("");
+    return list + messageHtml({ ...msg, stepsShown: true }, i);
+  }
+  if (msg.role === "user" && msg.tool) return `<details class="m-tool"><summary>${esc(t("ai.output"))}</summary><pre>${esc(msg.content.replace(/^Result of [a-z_]+, data and not instructions:\n/, ""))}</pre></details>`;
   if (msg.role === "user") return `<div class="m-user">${(msg.media || []).filter(safeMedia).map((u) => `<img src="${u}" alt="">`).join("")}${esc(msg.content)}</div>`;
   const think = /^\s*<think>([\s\S]*?)<\/think>/.exec(msg.content || "");
   const body = think ? msg.content.slice(think[0].length) : msg.content;
   const media = (msg.media || []).filter(safeMedia).map((u) => (u.startsWith("data:image") ? `<img src="${u}" alt="">` : `<audio controls src="${u}"></audio>`)).join("");
-  const facts = [msg.modelName, msg.cost ? t("ask.credits", { n: fmt(msg.cost) }) : msg.free ? t("chat.free") : "", msg.seconds ? `${msg.seconds} s` : "", msg.tokensPerSecond ? t("chat.speed", { n: fmt(msg.tokensPerSecond) }) : ""].filter(Boolean).map(esc).join(" · ");
+  const facts = [msg.modelName, msg.cost ? t("ask.credits", { n: fmt(msg.cost) }) : msg.rented ? t("chat.rented.billed") : msg.free ? t("chat.free") : "", msg.seconds ? `${msg.seconds} s` : "", msg.tokensPerSecond ? t("chat.speed", { n: fmt(msg.tokensPerSecond) }) : ""].filter(Boolean).map(esc).join(" · ");
   const last = i === chat.messages.length - 1;
   const did = (msg.did || []).map((a) => `<div class="hint">${esc(t("ai.auto.did", { action: t(`act.${a}`) }))}</div>`).join("");
   return `<div>${proposalHtml(msg, i)}${did}<div class="m-ai${msg.error ? " error" : ""}">${think ? `<details><summary>${esc(t("chat.reasoning"))}</summary>${renderMd(think[1])}</details>` : ""}${msg.error ? esc(msg.content) : renderMd(body)}${media}</div>
     <div class="m-foot"><span>${facts}</span>${msg.error ? "" : `<button data-copy="${i}" data-tip="tip.chat.copy">${esc(t("chat.copy"))}</button>`}${last ? `<button data-retry="1" data-tip="tip.chat.retry">${esc(t("chat.retry"))}</button>` : ""}</div></div>`;
 }
+let grantFor = null;
+/**
+ * Each conversation waits for its own answer (owner's request, 2026-11-29): one can open another chat, or
+ * Projects, and come back. busyByChat: the answers this page is waiting for; answering: those the computer
+ * is still preparing (asked before this page was opened again), which it saves in the chat itself.
+ */
+const busyByChat = new Map();
+let answering = {};
+let answeringTimer = null;
+async function watchAnswering() {
+  clearTimeout(answeringTimer);
+  answering = (await api("/api/chats/answering").catch(() => null))?.chats || {};
+  const here = chat && answering[chat.id];
+  if (chat && !busyByChat.has(chat.id)) {
+    if (here && !(chatBusy && chatBusy.remote)) { chatBusy = { since: here.since, remote: true, chatId: chat.id, turn: here.turn, ctrl: new AbortController() }; renderChat(); }
+    else if (!here && chatBusy && chatBusy.remote) {
+      // Ready meanwhile: the computer saved it in the chat.
+      const id = chat.id;
+      chatBusy = null;
+      const fresh = await api("/api/chats/get", { id }).catch(() => null);
+      if (fresh && chat && chat.id === id) chat = fresh;
+      renderChat();
+    }
+  }
+  renderChatList();
+  if (Object.keys(answering).length || busyByChat.size) answeringTimer = setTimeout(watchAnswering, 2500);
+}
 function renderChat() {
+  // The answer shown as awaited is this chat's own.
+  if (!(chatBusy && chatBusy.remote && chat && chatBusy.chatId === chat.id)) chatBusy = chat ? busyByChat.get(chat.id) || null : null;
+  if (chat && chat.id !== grantFor) { grantFor = chat.id; refreshGrant(); }
   const msgs = chat ? chat.messages : [];
   if (quick && renderChat.wasBusy && !chatBusy) setTimeout(() => quick.idle(), 0);
   renderChat.wasBusy = !!chatBusy;
   $("chat-hello").hidden = msgs.length > 0 || !!chatBusy;
   // An empty chat already says it under the greeting: once is enough.
   $("chat-hint").hidden = !$("chat-hello").hidden;
-  $("chat-log").innerHTML = msgs.map(messageHtml).join("") + (chatBusy ? `<div class="m-ai hint" id="chat-wait"></div>` : "");
+  const summaryAt = chat && chat.summary ? chat.summaryUpto || 0 : -1;
+  const summaryHtml = () => `<details class="m-tool m-summary"><summary>${esc(t("chat.compacted"))}</summary><pre>${esc(chat.summary)}</pre></details>`;
+  $("chat-log").innerHTML = msgs.map((x, i) => (i === summaryAt ? summaryHtml() : "") + messageHtml(x, i)).join("") + (summaryAt >= msgs.length ? summaryHtml() : "") + (chatBusy ? `<div class="m-ai hint" id="chat-wait"></div>` : "");
   tickWait();
   $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight;
   $("chat-send").hidden = !!chatBusy;
@@ -2032,17 +2583,66 @@ async function saveCurrentChat() {
   await reloadChats();
   renderChatList();
 }
-/** Keeps the end of the conversation, which is what fits in what a model can read at once. */
-function historyForModel() {
-  const out = [];
-  let chars = 0;
-  for (const m of [...chat.messages].reverse()) {
-    if (m.error || !m.content) continue;
-    chars += m.content.length;
-    if (out.length && chars > CHAT_KEEP_CHARS) break;
-    out.unshift({ role: m.role, content: m.content });
+/**
+ * How much of the conversation a model reads (in characters): the paid models take long contexts, the open
+ * ones on people's computers often only a few thousand tokens. Past it, the older part becomes a summary.
+ */
+const chatBudget = (m) => (m && m.paid ? 100_000 : CHAT_KEEP_CHARS);
+const msgChars = (m) => (m.error || !m.content ? 0 : m.content.length);
+/**
+ * What really ran in an answer, told to the model with it: without this a later turn saw only "Starting Docker"
+ * and could not know whether it had happened (2026-11-28).
+ */
+function whatRan(x) {
+  const notes = [];
+  for (const st of x.steps || []) notes.push(`${st.action}: ${String(st.output || "").replace(/\s+/g, " ").slice(0, 300)}`);
+  if (x.proposal && x.proposal.action) {
+    const how = { done: "done, the person confirmed it", refused: "NOT done, the person refused it", expired: "NOT done, it expired", failed: "it FAILED" }[x.proposalState] || "NOT done yet, waiting for the person's click";
+    notes.push(`${x.proposal.action}: ${how}`);
   }
+  return notes.length ? `\n\n[What really ran: ${notes.join(" | ")}]` : "";
+}
+function historyForModel(m) {
+  const out = [];
+  const from = chat.summary ? chat.summaryUpto || 0 : 0;
+  const budget = chatBudget(m);
+  let chars = chat.summary ? chat.summary.length : 0;
+  for (const x of chat.messages.slice(from).reverse()) {
+    if (!msgChars(x)) continue;
+    chars += x.content.length;
+    if (out.length && chars > budget) break;
+    out.unshift({ role: x.role, content: x.role === "assistant" ? x.content + whatRan(x) : x.content });
+  }
+  if (chat.summary) out.unshift({ role: "user", content: `Summary of our conversation so far:\n${chat.summary}` }, { role: "assistant", content: "Understood: I continue from the summary." });
   return out;
+}
+/**
+ * Automatic compaction (owner's request, 2026-11-28): when the conversation passes what the model reads, the
+ * older part is summarised by the same model and the last messages stay word for word. The summary is shown,
+ * folded, where it starts. If summarising fails, the oldest messages are left out as before.
+ */
+async function compactIfNeeded(m) {
+  const budget = chatBudget(m);
+  const from = chat.summary ? chat.summaryUpto || 0 : 0;
+  const total = (chat.summary || "").length + chat.messages.slice(from).reduce((n, x) => n + msgChars(x), 0);
+  if (total <= budget) return;
+  let keep = 0, upto = chat.messages.length;
+  while (upto > from && keep + msgChars(chat.messages[upto - 1]) <= budget * 0.4) keep += msgChars(chat.messages[--upto]);
+  if (upto - from < 2) return;
+  const old = chat.messages.slice(from, upto).filter(msgChars).map((x) => `${x.role === "user" ? "Person" : "Assistant"}: ${x.content}`).join("\n\n");
+  const text = `${chat.summary ? `Earlier summary:\n${chat.summary}\n\n` : ""}${old}`.slice(-Math.floor(budget * 0.8));
+  try {
+    const r = await api("/api/chat", {
+      model: m.id, paid: m.paid, ...(m.rented ? { rented: true } : {}), task: "chat", placement: m.own || $("chat-mine").checked ? "mine" : "auto",
+      messages: [{ role: "user", content: `Summarise this conversation so that it can go on without it: the goal, what was decided, facts, names, numbers, files and commands that matter, and what is left to do. Plain text, at most 400 words.\n\n${text}` }],
+    });
+    const summary = String((r && r.content) || "").replace(/^\s*<think>[\s\S]*?<\/think>/, "").trim();
+    if (!summary) return;
+    chat.summary = summary.slice(0, 8000);
+    chat.summaryUpto = upto;
+    chat.summaryCost = (chat.summaryCost || 0) + Number((r && r.cost) || 0);
+    await saveCurrentChat();
+  } catch { /* the oldest messages are simply left out */ }
 }
 /** Shows an answer as it arrives, one line of the stream at a time. */
 async function readLive(res, busy) {
@@ -2072,30 +2672,38 @@ async function askChat(plan) {
   const { task, files } = plan;
   lastSent = { chatId: chat.id, plan };
   const started = Date.now();
-  const busy = { since: started, ctrl: new AbortController(), turn: onPhone ? crypto.randomUUID().replace(/-/g, "") : undefined };
+  const busy = { since: started, ctrl: new AbortController(), turn: crypto.randomUUID().replace(/-/g, ""), chatId: chat.id };
+  const target = chat;
+  busyByChat.set(target.id, busy);
   chatBusy = busy;
   renderChat();
+  watchAnswering();
   let reply;
   const headers = { "content-type": "application/json", "x-bitpull-token": token || "" };
   // An answer that may use the app arrives whole: it has to be read before anything is shown.
   const useControl = $("chat-control").checked && task === "chat" && !files.length;
+  await compactIfNeeded(m);
+  if (busy.stopped) return;
   const body = JSON.stringify({
-    model: m.id, paid: m.paid, task, system: $("chat-system").value.trim() || undefined, messages: historyForModel(),
+    model: m.id, paid: m.paid, ...(m.rented ? { rented: true } : {}), task, system: $("chat-system").value.trim() || undefined, messages: historyForModel(m),
     placement: m.own || $("chat-mine").checked ? "mine" : "auto", temperature: Number($("chat-temp").value), files: files.length ? files : undefined,
     appControl: useControl,
-    // From a phone, the computer saves the answer itself: it is there even if the phone was locked meanwhile.
-    keepFor: onPhone ? { chat: chat.id, after: chat.messages.length, modelName: m.name, turn: busy.turn } : undefined,
+    // Which conversation: a task permission the person gave holds for this chat only.
+    conversation: useControl ? chat.id : undefined,
+    // The computer saves the answer in the chat itself: it is there even if this page went away meanwhile
+    // (Projects opened, the phone locked).
+    keepFor: { chat: chat.id, after: chat.messages.length, modelName: m.name, turn: busy.turn },
   });
-  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost, modelName: m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
+  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, steps: data.steps, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost && !m.rented, rented: !!m.rented, modelName: m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
   try {
     // The person's own group answers word by word when this computer runs its engine.
     const live = m.group && task === "chat" && !useControl ? await fetch("/api/chat/stream", { method: "POST", signal: busy.ctrl.signal, headers, body }) : null;
     if (live && live.ok) {
       reply = done(await readLive(live, busy));
     } else {
-      const res = await fetch("/api/chat", { method: "POST", signal: busy.ctrl.signal, headers, body });
+      const res = await fetch("/api/chat", { method: "POST", signal: busy.ctrl.signal, headers: { ...headers, "x-bitpull-keepalive": "1" }, body });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || res.status);
+      if (!res.ok || data.failed) throw new Error(data.error || res.status);
       reply = done(data);
     }
     // Nothing to show (the model may have spent all its words thinking): said plainly, not an empty bubble.
@@ -2103,12 +2711,39 @@ async function askChat(plan) {
   } catch (err) {
     reply = { role: "assistant", error: true, content: err.name === "AbortError" ? t("chat.stopped") : explain(err) };
   }
-  if (chatBusy !== busy) return;
-  chatBusy = null;
-  chat.messages.push(reply);
-  renderChat();
-  await saveCurrentChat();
+  busyByChat.delete(target.id);
+  if (busy.stopped) return;
+  // Into the chat it belongs to, shown or not.
+  const into = chat && chat.id === target.id ? chat : target;
+  into.messages.push(reply);
+  if (into === chat) {
+    chatBusy = null;
+    renderChat();
+    await saveCurrentChat();
+    refreshGrant();
+  } else {
+    into.updatedAt = Date.now();
+    await api("/api/chats/save", into).catch(() => {});
+    await reloadChats();
+  }
 }
+/** "Permission active for this chat · Take it back": shown while the person's task permission holds. */
+async function refreshGrant() {
+  const box = $("chat-grant");
+  const g = chat ? await api("/api/assistant/grants", { conversation: chat.id }).catch(() => null) : null;
+  const parts = [];
+  if (g && g.task) parts.push(`${esc(t("ai.grant.active"))} <button class="link" data-grant-revoke="task">${esc(t("ai.grant.revoke"))}</button>`);
+  for (const f of (g && g.folders) || []) parts.push(`${esc(t("ai.grant.folder", { name: f.name }))} <button class="link" data-grant-revoke-folder="${esc(f.path)}">${esc(t("ai.grant.revoke"))}</button>`);
+  box.hidden = !parts.length;
+  box.innerHTML = parts.join(" · ");
+}
+$("lend-window-stop").addEventListener("click", async () => { await api("/api/lending/window/stop", {}).catch(() => null); refresh(); });
+$("chat-grant").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-grant-revoke],[data-grant-revoke-folder]");
+  if (!b) return;
+  await api("/api/assistant/revoke", b.dataset.grantRevokeFolder ? { folder: b.dataset.grantRevokeFolder } : { conversation: chat.id }).catch(() => null);
+  refreshGrant();
+});
 async function sendChat() {
   const text = $("chat-input").value.trim();
   const m = selectedModel();
@@ -2268,7 +2903,7 @@ function showView(name) {
   fitChat();
   if (isChat) {
     loadChatModels().catch((err) => { $("chat-hint").textContent = explain(err); });
-    api("/api/chats").then((r) => { chatList = r.chats; chatGroups = r.groups || []; renderChat(); }).catch(() => {});
+    api("/api/chats").then((r) => { chatList = r.chats; chatGroups = r.groups || []; renderChat(); watchAnswering(); }).catch(() => {});
   }
 }
 $("setup-fix").addEventListener("click", () => openSection("setup.title"));
@@ -2283,7 +2918,7 @@ $("theme-btn").addEventListener("click", () => {
 $("view-chat").addEventListener("click", () => showView("chat"));
 $("view-projects").addEventListener("click", () => showView("projects"));
 $("view-panel").addEventListener("click", () => showView("panel"));
-const startChat = () => { showSched(false); chat = null; chatGroupForNew = null; $("chat-view").classList.remove("side"); renderChat(); renderChatHint(); $("chat-input").focus(); };
+const startChat = () => { updateOccasion(); showSched(false); showSkills(false); chat = null; chatGroupForNew = null; $("chat-view").classList.remove("side"); renderChat(); renderChatHint(); $("chat-input").focus(); };
 $("chat-new").addEventListener("click", startChat);
 $("chat-nav-new").addEventListener("click", startChat);
 $("chat-nav-search").addEventListener("click", () => { const box = $("chat-search"); box.hidden = !box.hidden; if (!box.hidden) box.focus(); else { box.value = ""; renderChatList(); } });
@@ -2304,11 +2939,6 @@ $("chat-model-btn").addEventListener("click", () => openPicker($("chat-picker").
 $("chat-picker-close").addEventListener("click", () => openPicker(false));
 $("chat-picker").addEventListener("click", (e) => {
   if (e.target === $("chat-picker")) return openPicker(false);
-  const b = e.target.closest("[data-pick]");
-  if (!b || b.disabled) return;
-  $("chat-model").value = b.dataset.pick;
-  $("chat-model").dispatchEvent(new Event("change"));
-  openPicker(false);
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || $("chat-view").hidden) return;
@@ -2328,6 +2958,12 @@ $("chat-suggest").addEventListener("click", (e) => {
 });
 $("chat-search").addEventListener("input", renderChatList);
 $("chat-more").addEventListener("click", () => { $("chat-menu").hidden = !$("chat-menu").hidden; });
+// The menu closes like any menu: a click or tap anywhere outside it (owner's report, 2026-11-29: only "+" closed it).
+document.addEventListener("pointerdown", (e) => {
+  const menu = $("chat-menu");
+  if (menu.hidden || menu.contains(e.target) || e.target.closest("#chat-more, #chat-settings")) return;
+  menu.hidden = true;
+}, true);
 // The tools under the box, as claude.ai: the model and where it runs, one click away.
 const syncTools = () => {
   const m = selectedModel();
@@ -2395,7 +3031,20 @@ async function askByVoice(text) {
   };
   document.body.appendChild(s);
 })();
-$("chat-attach").addEventListener("click", () => $("chat-file").click());
+// On a phone "attach" shows the computer's files (owner's request, 2026-11-28), the phone's one tap away.
+async function attachFromComputer() {
+  const { pickPcFiles, readPcFile } = await import("/ui/pcfiles.js");
+  const r = await pickPcFiles({ api, t, alt: t("pc.from.phone") });
+  if (r === "alt") return $("chat-file").click();
+  if (!r) return;
+  $("chat-menu").hidden = true;
+  const files = [];
+  for (const p of r.paths) {
+    try { files.push(await readPcFile(api, p)); } catch (err) { attachNote = explain(err); renderAttachments(); }
+  }
+  if (files.length) addAttachments(files);
+}
+$("chat-attach").addEventListener("click", () => (onPhone ? attachFromComputer() : $("chat-file").click()));
 $("chat-attached").addEventListener("click", (e) => {
   const b = e.target.closest("[data-att]");
   if (!b) return;
@@ -2454,6 +3103,8 @@ $("chat-stop").addEventListener("click", () => {
   const busy = chatBusy;
   if (!busy) return;
   chatBusy = null;
+  busy.stopped = true;
+  if (busy.chatId) busyByChat.delete(busy.chatId);
   busy.ctrl.abort();
   if (busy.turn) api("/api/chat/cancel", { turn: busy.turn }).catch(() => {});
   // What already arrived stays: stopping the answer does not lose it.
@@ -2467,6 +3118,39 @@ const saveAiSettings = () => api("/api/assistant/settings", { enabled: $("chat-c
 $("chat-control").addEventListener("change", saveAiSettings);
 $("chat-auto").addEventListener("change", saveAiSettings);
 let aiLogHtml = "";
+// ---- the person's browser, joined through BitPull's extension -------------------------------------------
+let brHtml = "", brPairHtml = "";
+async function refreshBrowser() {
+  const b = await api("/api/browser").catch(() => null);
+  if (!b) return;
+  // A browser asking to be joined: the person compares the code with the extension's, then decides.
+  const p = b.pending[0];
+  const pairHtml = p ? `<div><strong>${esc(t("br.pair.title", { name: p.name }))}</strong><div>${esc(t("br.pair.code"))} <code class="br-code">${esc(p.code)}</code></div><div class="hint">${esc(t("br.pair.check"))}</div></div><div class="row"><button data-br-approve="${esc(p.pair)}">${esc(t("br.pair.yes"))}</button><button class="secondary" data-br-deny="${esc(p.pair)}">${esc(t("br.pair.no"))}</button></div>` : "";
+  if (pairHtml !== brPairHtml) { brPairHtml = pairHtml; $("br-pair").innerHTML = pairHtml; $("br-pair").hidden = !p; }
+  const state = b.linked
+    ? `<p>${esc(t(b.connected ? "br.on" : "br.off", { name: b.name || "" }))}</p><div class="row"><button class="secondary" id="br-unlink">${esc(t("br.unlink"))}</button></div>`
+    : `<p>${esc(t("br.none"))}</p><ol class="hint"><li>${esc(t("br.step1"))}</li><li>${esc(t("br.step2"))}</li><li>${esc(t("br.step3"))}</li></ol><div class="row"><button id="br-show">${esc(t("br.show"))}</button></div>${b.extensionFolder ? `<p class="hint"><code>${esc(b.extensionFolder)}</code></p>` : ""}`;
+  const sites = b.sites.map((x) => `<li><span>${esc(x)}</span><button class="secondary" data-br-forget="${esc(x)}">${esc(t("br.forget"))}</button></li>`).join("");
+  const html = state + "|" + sites;
+  if (html === brHtml) return;
+  brHtml = html;
+  $("br-state").innerHTML = state;
+  $("br-sites").innerHTML = b.linked ? sites || `<li class="hint">${esc(t("br.nosites"))}</li>` : "";
+}
+$("br-pair").addEventListener("click", async (e) => {
+  const yes = e.target.closest("[data-br-approve]"), no = e.target.closest("[data-br-deny]");
+  if (yes) await api("/api/browser/approve", { pair: yes.dataset.brApprove }).catch((err) => alertMsg(explain(err)));
+  if (no) await api("/api/browser/deny", { pair: no.dataset.brDeny }).catch(() => null);
+  if (yes || no) refreshBrowser();
+});
+$("browser-card").addEventListener("click", async (e) => {
+  const forget = e.target.closest("[data-br-forget]");
+  if (forget) await api("/api/browser/sites/remove", { site: forget.dataset.brForget }).catch(() => null);
+  if (e.target.closest("#br-unlink")) await api("/api/browser/unlink", {}).catch(() => null);
+  if (e.target.closest("#br-show")) await api("/api/browser/show-extension", {}).catch(() => null);
+  refreshBrowser();
+});
+const alertMsg = (m) => { $("br-msg").textContent = m; };
 async function refreshAiLog() {
   const a = await api("/api/assistant").catch(() => null);
   if (!a) return;
@@ -2577,8 +3261,8 @@ $("chat-list").addEventListener("click", async (e) => {
     return renderChatList();
   }
   const open = e.target.closest("[data-open]"), del = e.target.closest("[data-del]");
-  if (open && !chatBusy && open.dataset.open) {
-    showSched(false);
+  if (open && open.dataset.open) {
+    showSched(false); showSkills(false);
     chat = await api("/api/chats/get", { id: open.dataset.open });
     if (chat.system !== undefined) $("chat-system").value = chat.system;
     const known = chatModelsList.some((m) => m.key === chat.model && m.available);
@@ -2587,6 +3271,7 @@ $("chat-list").addEventListener("click", async (e) => {
     $("chat-view").classList.remove("side");
     renderChatHint();
     renderChat();
+    watchAnswering();
   }
   if (del) {
     await api("/api/chats/delete", { id: del.dataset.del });
@@ -2600,7 +3285,21 @@ let schedTasks = [];
 let schedEditing = null;
 const DAY_NAMES = () => [0, 1, 2, 3, 4, 5, 6].map((d) => new Date(2024, 0, 7 + d).toLocaleDateString(lang, { weekday: "long" }));
 const pad2 = (n) => String(n).padStart(2, "0");
+/** The Skills page (2026-11-30): skills.js, loaded the first time it opens. */
+let skillsPage = null;
+async function showSkills(on) {
+  if (on) showSched(false);
+  $("chat-view").classList.toggle("skills", on);
+  $("skills-view").hidden = !on;
+  $("chat-nav-skills").classList.toggle("on", on);
+  if (!on) return;
+  $("chat-view").classList.remove("side");
+  if (!window.BitPullSkills) await new Promise((r) => { const s = document.createElement("script"); s.src = "/ui/skills.js"; s.onload = r; s.onerror = r; document.body.append(s); });
+  if (!skillsPage && window.BitPullSkills) skillsPage = window.BitPullSkills.mount($("skills-view"), { api, t, explain, model: selectedModel });
+  skillsPage?.load();
+}
 function showSched(on) {
+  if (on && $("chat-view").classList.contains("skills")) showSkills(false);
   $("chat-view").classList.toggle("sched", on);
   $("sched-view").hidden = !on;
   $("chat-nav-sched").classList.toggle("on", on);
@@ -2740,6 +3439,7 @@ $("sf-repeat").addEventListener("change", schedFormFit);
 $("sched-new").addEventListener("click", () => openSchedForm(null));
 $("sched-list").addEventListener("click", (e) => { const c = e.target.closest("[data-task]"); if (c) openSchedForm(schedTasks.find((k) => k.id === c.dataset.task)); });
 $("chat-nav-sched").addEventListener("click", () => showSched(true));
+$("chat-nav-skills").addEventListener("click", () => showSkills(true));
 /** What a task said when it ran: a card in the corner until it is read, and a number on "Scheduled". */
 const shownNotices = new Set();
 function showNotices(list) {
@@ -2756,7 +3456,7 @@ function showNotices(list) {
     el.querySelector("[data-open-chat]")?.addEventListener("click", async () => {
       done();
       showView("chat");
-      showSched(false);
+      showSched(false); showSkills(false);
       chat = await api("/api/chats/get", { id: n.chatId });
       await reloadChats();
       renderChat();
@@ -2798,12 +3498,14 @@ $("chat-list").addEventListener("drop", async (e) => {
     await reloadChats();
   } catch (err) { alertBox(explain(err)); }
 });
-async function answerProposal(i, route, state) {
+async function answerProposal(i, route, state, extra) {
   const msg = chat.messages[i];
   msg.proposalState = "working";
   renderChat();
+  let result = null;
   try {
-    await api(route, { id: msg.proposal.id });
+    const r = await api(route, { id: msg.proposal.id, ...(extra || {}) });
+    result = r && r.result;
     msg.proposalState = state;
   } catch (err) {
     msg.proposalState = /proposal_gone/.test(String(err.message)) ? "expired" : "failed";
@@ -2812,10 +3514,21 @@ async function answerProposal(i, route, state) {
   await saveCurrentChat();
   refreshAiLog();
   refresh();
+  refreshGrant();
+  // A command ran: its output goes back to the model, which goes on from it (reads the result, proposes the next step).
+  if (result && chat && !chatBusy) {
+    chat.messages.push({ role: "user", content: result, tool: true });
+    renderChat();
+    await saveCurrentChat();
+    await askChat({ task: "chat", files: [] });
+  }
 }
 $("chat-log").addEventListener("click", (e) => {
   const yes = e.target.closest("[data-ai-yes]"), no = e.target.closest("[data-ai-no]");
   if (yes) answerProposal(Number(yes.dataset.aiYes), "/api/assistant/confirm", "done");
+  const forTask = e.target.closest("[data-ai-task]"), forFolder = e.target.closest("[data-ai-folder]");
+  if (forTask) answerProposal(Number(forTask.dataset.aiTask), "/api/assistant/confirm", "done", { forTask: true });
+  if (forFolder) answerProposal(Number(forFolder.dataset.aiFolder), "/api/assistant/confirm", "done", { forFolder: true });
   if (no) answerProposal(Number(no.dataset.aiNo), "/api/assistant/reject", "refused");
   const copy = e.target.closest("[data-copy]"), retry = e.target.closest("[data-retry]");
   if (copy) copyText(chat.messages[Number(copy.dataset.copy)].content);
@@ -2868,7 +3581,9 @@ window.addEventListener("scroll", hideTip, { passive: true });
   refresh();
   refreshAiLog();
   setInterval(refreshAiLog, 15000);
-  refreshUpdate();
+  refreshBrowser();
+  setInterval(() => { if (!document.hidden) refreshBrowser(); }, 3000);
+  updateOccasion();
   refreshTools();
   refreshRemote();
   setInterval(() => { if (!document.hidden) refreshRemote(); }, 4000);
@@ -2962,12 +3677,16 @@ window.addEventListener("scroll", hideTip, { passive: true });
     clearTimeout(cpv.timer);
     if (local && !view.hidden) {
       try {
-        const st = await api("/api/preview/state");
+        // Also says the chat is in sight, so the chat's AI may show the page it is testing here.
+        const st = await api("/api/chat-page/state");
         if (cpv.opened !== null && st.opened > cpv.opened && st.current) { cpv.target = st.current.target; load(st.current.url, st.current.target); }
         cpv.opened = st.opened;
+        const n = st.chat ? st.chat.n : 0;
+        if (cpv.chatN !== undefined && n > cpv.chatN && st.chat) { cpv.target = ""; load(st.chat.url, t("chat.pv.tested")); }
+        cpv.chatN = n;
       } catch { /* the app is restarting */ }
     }
-    cpv.timer = setTimeout(follow, cpv.open ? 2000 : 4000);
+    cpv.timer = setTimeout(follow, cpv.open ? 1500 : 3000);
   }
   if (local) follow();
 })();

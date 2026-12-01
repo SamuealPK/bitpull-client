@@ -17,7 +17,8 @@ import { bitpullHome } from "./config.js";
  */
 
 export const LEMONADE_VERSION = "2026.44.1";
-const PORT = 13355;
+// Tests use their own port, so a real Lemonade running on the same computer is never touched.
+const PORT = Number(process.env.BITPULL_LEMONADE_PORT) || 13355;
 
 export function lemonadeAsset(os = platform(), cpu = arch()): { url: string; file: string } | null {
   const name =

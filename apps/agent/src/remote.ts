@@ -101,7 +101,7 @@ export function qrSvg(text: string): string {
 export const remoteBlocked = (path: string) => !path.startsWith("/") || path.startsWith("//") || /^\/api\/(remote|drop)(\/|$|\?)/.test(path);
 
 type FromPhone =
-  | { t: "http"; id: number; method: string; path: string; body?: string }
+  | { t: "http"; id: number; method: string; path: string; body?: string; ct?: string }
   | { t: "ws-open"; id: number; path: string }
   | { t: "ws-msg"; id: number; data: string }
   | { t: "ws-close"; id: number };
@@ -111,6 +111,8 @@ export interface RemoteOptions {
   save: () => Promise<void>;
   /** The dashboard's own port and token: the phone's requests go to it, as the local page's do. */
   port: () => number;
+  /** The preview open now, for the phone's "/__pv/" requests (its proxy's port), or null. */
+  previewPort?: () => number | null;
   /** Where the BitPull server's relay is. */
   wsUrl?: () => string;
   /** How often a silent connection is checked (tests use less). */
@@ -273,6 +275,7 @@ export class RemoteControl {
 
   /** A request of the phone, made to this computer's own dashboard as its local page would. */
   private async http(m: Extract<FromPhone, { t: "http" }>, out: (m: unknown) => void, cookies: Map<string, string>) {
+    if (m.path.startsWith("/__pv/")) return this.previewHttp(m, out);
     if (remoteBlocked(m.path) || !/^(GET|POST|PUT|DELETE)$/.test(m.method)) return out({ t: "http", id: m.id, status: 403, headers: { "content-type": "application/json" }, body: Buffer.from('{"error":"not_from_phone"}').toString("base64"), last: true });
     const cfg = this.o.config();
     const headers: Record<string, string> = { "x-bitpull-token": cfg.controlToken, host: `127.0.0.1:${this.o.port()}` };
@@ -317,6 +320,55 @@ export class RemoteControl {
         pending = rest;
       }
       if (pending.length && keep["content-type"]?.includes("ndjson")) flush(false);
+    }
+    flush(true);
+  }
+
+  /**
+   * The preview of a site being built here, shown on the phone (owner's request, 2026-11-29): "/__pv/…" goes to
+   * the preview's own proxy and nowhere else, without the dashboard's token, as the frame on this computer
+   * does. The phone shows it from another address than the app's pages (pv-bridge.js), so the site cannot
+   * reach them; here it cannot reach the dashboard either.
+   */
+  private async previewHttp(m: Extract<FromPhone, { t: "http" }>, out: (m: unknown) => void) {
+    const fail = (status: number, text: string) => out({ t: "http", id: m.id, status, headers: { "content-type": "text/plain; charset=utf-8" }, body: Buffer.from(text).toString("base64"), last: true });
+    const port = this.o.previewPort?.() ?? null;
+    if (!port) return fail(404, "No preview is open on the computer.");
+    if (!/^(GET|HEAD|POST|PUT|PATCH|DELETE)$/.test(m.method)) return fail(405, "");
+    const path = m.path.slice("/__pv".length);
+    if (!path.startsWith("/") || path.startsWith("//")) return fail(400, "");
+    const headers: Record<string, string> = { host: `localhost:${port}` };
+    if (m.ct) headers["content-type"] = m.ct.slice(0, 200);
+    let res: Response;
+    try {
+      res = await fetch(`http://127.0.0.1:${port}${path}`, { method: m.method, headers, body: m.body !== undefined ? Buffer.from(m.body, "base64") : undefined, redirect: "manual" });
+    } catch {
+      return fail(502, "The preview did not answer.");
+    }
+    const keep: Record<string, string> = {};
+    for (const h of ["content-type", "cache-control", "location", "x-content-type-options", "content-disposition"]) {
+      const v = res.headers.get(h);
+      if (v) keep[h] = h === "location" ? v.replace(new RegExp(`^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\]):${port}`), "") : v;
+    }
+    const reader = res.body?.getReader();
+    let first = true;
+    let pending = Buffer.alloc(0);
+    const flush = (last: boolean) => {
+      out({ t: "http", id: m.id, ...(first ? { status: res.status, headers: keep } : {}), body: pending.toString("base64"), last });
+      first = false;
+      pending = Buffer.alloc(0);
+    };
+    if (!reader) return flush(true);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending = Buffer.concat([pending, Buffer.from(value)]);
+      while (pending.length >= CHUNK) {
+        const rest = pending.subarray(CHUNK);
+        pending = pending.subarray(0, CHUNK);
+        flush(false);
+        pending = rest;
+      }
     }
     flush(true);
   }

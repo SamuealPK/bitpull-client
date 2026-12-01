@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "Lässt die KI deiner BitPull-App die erlaubten Seiten in einem eigenen Tab lesen und nutzen. Spricht nur mit der App auf diesem Computer."
+  },
+  "intro": {
+    "message": "Verbinde diesen Browser mit der BitPull-App auf diesem Computer, damit ihre KI die erlaubten Seiten nutzen kann."
+  },
+  "link": {
+    "message": "Mit BitPull verbinden"
+  },
+  "confirmInApp": {
+    "message": "Bestätige in der BitPull-App, dass der Code gleich ist:"
+  },
+  "waiting": {
+    "message": "Warte auf deine Bestätigung in der App…"
+  },
+  "connected": {
+    "message": "Mit BitPull verbunden."
+  },
+  "linkedOffline": {
+    "message": "Mit BitPull verbunden (die App ist gerade nicht offen)."
+  },
+  "howItWorks": {
+    "message": "Die KI arbeitet in einem Tab der Gruppe „BitPull“, nur auf Seiten, die du im Chat erlaubst. Schließen der Chrome-Leiste stoppt sie."
+  },
+  "unlink": {
+    "message": "Trennen"
+  },
+  "noApp": {
+    "message": "Die BitPull-App antwortet nicht: öffne sie auf diesem Computer und versuche es erneut."
+  },
+  "denied": {
+    "message": "In der App abgelehnt."
+  },
+  "expired": {
+    "message": "Der Code ist abgelaufen: versuche es erneut."
+  },
+  "advanced": {
+    "message": "Erweitert"
+  },
+  "port": {
+    "message": "Port der App"
+  }
+}

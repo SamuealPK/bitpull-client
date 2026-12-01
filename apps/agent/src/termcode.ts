@@ -1,3 +1,4 @@
+import { appVersion, updateLine } from "./updatenote.js";
 import { spawn } from "node:child_process";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,12 +60,26 @@ const NOTES: Record<string, string> = {
   compacted: "conversation summarised",
   format_retry: "the model answered in words: asked again for an action",
   access_reminder: "reminded the model that it works on this computer",
+  memory_project: "remembered in the project's instructions: {code}",
+  memory_all: "remembered for all your projects: {code}",
+  memory_refused: "not remembered",
+  hook: "hook {code}",
+  restarted: "BitPull restarted: the agent is back with its history",
+  plan_only: "plan mode: {code} not done (switch mode with shift+tab, then ask it to carry out the plan)",
+  delegated: "started a sub-agent: {code}",
+  delegated_done: "all {code} sub-agents finished",
+  merged_agents: "{code}",
+  context_git: "added the project's git: branch, changes, commits and diff",
+  context_web: "read the page {code}",
+  context_web_search: "this answer may search the web (each search is paid in credits)",
+  web_search_unsupported: "this model cannot search the web",
+  context_docs: "searched the documentation {code}",
 };
 
 const VERBS: Record<string, string> = { list_dir: "List", read_file: "Read", search: "Search", write_file: "Write", edit_file: "Update", run: "Run", serve: "Serve", look: "Look", click: "Click", type: "Type", scroll: "Scroll", screenshot: "Screenshot" };
-const MODES = ["ask", "edits", "auto"] as const;
+const MODES = ["ask", "edits", "auto", "plan"] as const;
 type Mode = (typeof MODES)[number];
-const MODE_LINE: Record<Mode, string> = { ask: "⏵ ask before every change", edits: "⏵⏵ accept edits on", auto: "⏵⏵ auto mode on" };
+const MODE_LINE: Record<Mode, string> = { ask: "⏵ ask before every change", edits: "⏵⏵ accept edits on", auto: "⏵⏵ auto mode on", plan: "⏸ plan mode on: it only reads, then writes a plan" };
 const BUSY = new Set(["running", "waiting", "paused", "limit"]);
 
 const SHORTCUTS = [
@@ -92,7 +107,7 @@ type View = {
 export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): Promise<void> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('"bitpull code" asks you to approve changes: run it yourself in a terminal (not from a script or another program).');
   let mode: Mode = (o.mode ?? "ask") as Mode;
-  if (!MODES.includes(mode)) throw new Error("--mode is ask, edits or auto");
+  if (!MODES.includes(mode)) throw new Error("--mode is ask, edits, auto or plan");
 
   const stop = spinner("Looking for models…");
   let list: TermModel[];
@@ -248,6 +263,20 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
             if (choice === "edits") await setMode("edits");
             pm.approve({ id: session.id, action: p.id, approved: choice === "yes" || choice === "edits" });
             if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
+          } else if (p.type === "delegate" || p.type === "merge") {
+            const tasks = (p as { tasks?: string[] }).tasks ?? [];
+            tui.print(`\n${box([c.bold(p.type === "delegate" ? `Start ${tasks.length} sub-agents` : `Merge ${tasks.length} sub-agents' work`), "", ...tasks.map((x) => `  • ${x}`), c.gray(p.type === "delegate" ? "  each in its own copy of the project, with the same model" : "  into the project's current branch")], c.yellow)}`);
+            const yes = await tui.confirm(p.type === "delegate" ? "Start them?" : "Merge now?", "Yes", "No");
+            pm.approve({ id: session.id, action: p.id, approved: yes });
+          } else if (p.type === "memory") {
+            const m = p as { memory?: string; scope?: string };
+            tui.print(`\n${box([c.bold("Remember"), "", `  ${m.memory ?? ""}`], c.yellow)}`);
+            const choice = await tui.pick("Should the agent remember this?", [
+              { label: "Yes, for this project", hint: "BITPULL.md", value: "project" },
+              { label: "Yes, for all my projects", hint: "~/.bitpull/BITPULL.md", value: "all" },
+              { label: "No", hint: "esc", value: "no" },
+            ], { footer: "Enter to choose · 1-3 · Esc for no" });
+            pm.approve({ id: session.id, action: p.id, approved: choice === "project" || choice === "all", scope: choice ?? undefined });
           } else if (p.type === "tool") {
             tui.print(`\n${box([c.bold("Use tool"), "", `  ${(p as { tool?: string }).tool ?? ""}`, c.gray(`  ${((p as { args?: string }).args ?? "{}").slice(0, 300)}`)], c.yellow)}`);
             const yes = await tui.confirm("Do you want to use this tool?", "Yes", "No, and tell the agent what to do differently");
@@ -453,8 +482,8 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
     skillCommands = skills.map((s) => ({ name: s.name, args: s.argumentHint, desc: s.description || "custom command" }));
   }
 
-  console.log(
-    box([
+  // Printed again at the top when the terminal does not say where its cursor is (see Tui.start).
+  const welcome = `${box([
       `${c.accent("✻")} ${c.bold("Welcome to BitPull code")}`,
       "",
       c.gray("/help for help, /model to choose the model, ! to run a command"),
@@ -462,10 +491,11 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
       c.gray(`cwd: ${here}`),
       c.gray(`model: ${model.name} · ${model.own ? "your computers, free" : model.paid ? "paid, through BitPull" : "network"}`),
       ...(me ? [c.gray(`account: ${me.email} · ${Math.round(me.balance * 100) / 100} credits`)] : []),
-    ]),
-  );
-  console.log(c.gray(" Tips for getting started:\n  1. Ask for a change, a fix or an explanation in plain words\n  2. /init writes BITPULL.md, so the agent knows how to build and test this project\n  3. Shift+Tab: ask before every change → accept edits → auto\n"));
-  tui.start();
+    ])}\n${c.gray(" Tips for getting started:\n  1. Ask for a change, a fix or an explanation in plain words\n  2. /init writes BITPULL.md, so the agent knows how to build and test this project\n  3. Shift+Tab: ask before every change → accept edits → auto\n")}\n`;
+  process.stdout.write(welcome);
+  tui.start(welcome);
+  // A newer BitPull: said once, at the start of the session (never blocks it).
+  void updateLine(appVersion()).then((line) => line && tui.print(c.accent(`  ↑ ${line}`)));
 
   // The folder the person is in, authorised once with their yes, as in the app.
   if (!folder) {

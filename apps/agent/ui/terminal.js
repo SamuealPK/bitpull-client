@@ -36,7 +36,9 @@ function addCss() {
   .bp-term-pane + .bp-term-pane { border-inline-start:1px solid var(--line,#33322f); }
   .bp-term-msg { padding:14px; font-size:13px; color:var(--muted,#a2a19b); }
   .bp-term-msg button { margin-top:8px; }
-  .bp-term-pane .xterm { height:100%; direction:ltr; }`;
+  .bp-term-pane .xterm { height:100%; direction:ltr; }
+  .bp-term.phone .bp-term-pane { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+  .bp-term.phone .bp-term-pane .xterm-helper-textarea { -webkit-user-select:text; user-select:text; }`;
   document.head.appendChild(style);
 }
 
@@ -112,7 +114,7 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
   addCss();
   el.replaceChildren();
   const root = document.createElement("div");
-  root.className = "bp-term";
+  root.className = token === "phone" ? "bp-term phone" : "bp-term";
   const bar = document.createElement("div");
   bar.className = "bp-term-bar";
   const tabsEl = document.createElement("div");
@@ -200,9 +202,10 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
   };
 
   /**
-   * Shift+Enter for programs that ask to tell it from Enter (kitty keyboard protocol, "ESC [ > flags u"),
-   * like "bitpull chat" and "bitpull code": they get "ESC [ 13 ; 2 u" and start a new line. A shell that
-   * did not ask gets an ordinary Enter, as before.
+   * Shift+Enter (and Alt/Option+Enter) start a new line instead of sending the message or running the line.
+   * Programs that ask for the kitty keyboard protocol ("ESC [ > flags u"), like "bitpull chat" and
+   * "bitpull code", get "ESC [ 13 ; 2 u". For the others the agent picks what the program in front reads
+   * as a new line (Esc+Enter for Claude Code, Codex, zsh; Ctrl+V Ctrl+J for bash): see newlineInput.
    */
   const shiftEnter = (term) => {
     const modes = [];
@@ -214,9 +217,11 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
       return;
     }
     term.attachCustomKeyEventHandler((ev) => {
-      if (ev.key !== "Enter" || !ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return true;
-      if (!modes.length || !(modes[modes.length - 1] & 1)) return true;
-      if (ev.type === "keydown") term.input("\x1b[13;2u", true);
+      if (ev.key !== "Enter" || !(ev.shiftKey || ev.altKey) || ev.ctrlKey || ev.metaKey || ev.isComposing) return true;
+      if (ev.type !== "keydown") return false;
+      if (ev.shiftKey && !ev.altKey && modes.length && modes[modes.length - 1] & 1) term.input("\x1b[13;2u", true);
+      else if (term.bpNewline) term.bpNewline();
+      else return true;
       return false;
     });
   };
@@ -245,8 +250,43 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
     };
     if (webgl) fast();
     else webglReady.then(fast);
-    return { term, fit, box, readonly };
+    const pane = { term, fit, box, readonly };
+    if (token === "phone") holdMenuOn(pane);
+    return pane;
   };
+
+  // A finger held on the terminal (a phone): a small menu with Copy, Paste and Select text, as on any phone
+  // text (owner's request, 2026-11-30). A tap still opens the keyboard and a drag still scrolls.
+  const sheet = () => import("./pcfiles.js");
+  function holdMenuOn(pane) {
+    sheet().then(({ holdMenu, pressMenu, termMenuItems, textSheet }) => holdMenu(pane.box, (x, y) => {
+      const selection = pane.term.getSelection();
+      const canPaste = !pane.readonly && !pane.mirror;
+      pressMenu({ t, x, y, items: termMenuItems({ selection, canPaste }), onPick: async (id) => {
+        const copy = async (text) => {
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch {
+            textSheet({ t, text });
+          }
+        };
+        if (id === "copy") return copy(pane.term.getSelection() || selection);
+        if (id === "copyVisible") return copy(bufferText(pane.term, true));
+        if (id === "selectAll") return pane.term.selectAll();
+        if (id === "text") return textSheet({ t, text: bufferText(pane.term) });
+        if (id === "paste" && canPaste) {
+          let s = "";
+          try {
+            s = await navigator.clipboard.readText();
+          } catch {
+            /* not allowed: the box below */
+          }
+          if (s) return void pane.term.paste(s);
+          textSheet({ t, editable: true, onSend: (v) => v && pane.term.paste(v) });
+        }
+      } });
+    }), () => {});
+  }
 
   const startShell = (pane, existing) => {
     if (existing) {
@@ -259,6 +299,7 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
       if (ready) pane.go();
     }
     wheelToProgram(pane, (d) => pane.id && ready && ws.send(JSON.stringify({ t: "in", id: pane.id, d })));
+    pane.term.bpNewline = () => pane.id && ready && ws.send(JSON.stringify({ t: "newline", id: pane.id }));
     pane.term.onData((d) => {
       // "Ctrl" pressed on a phone's extra keys: the next letter becomes Ctrl+letter.
       if (ctrlNext && d.length === 1) {
@@ -454,8 +495,14 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
   const dropAt = (x, y, paths) => {
     if (disposed || !active || !paths.length) return false;
     const hit = document.elementFromPoint(x, y);
-    const pane = hit && active.panes.find((p) => p.box.contains(hit));
-    if (!pane || pane.readonly || pane.mirror || !pane.id) return false;
+    // The terminal, or the panel it sits in (its bar of tabs too), while it is shown.
+    const zone = el.closest("[data-drop-zone]") || el;
+    if (!hit || !el.offsetParent || !zone.contains(hit)) return false;
+    // On a shell, that shell; on the terminal's bar or its edges, the shell last used in this tab.
+    const usable = (p) => p && !p.readonly && !p.mirror && p.id;
+    const under = active.panes.find((p) => p.box.contains(hit));
+    const pane = usable(under) ? under : active.panes.find((p) => usable(p) && p.box.contains(document.activeElement)) || active.panes.find(usable);
+    if (!pane) return false;
     pane.term.paste(`${paths.map(quotePath).join(" ")} `);
     pane.term.focus();
     return true;
@@ -483,9 +530,21 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
   picker.type = "file";
   picker.multiple = true;
   picker.hidden = true;
-  const fileBtn = button("term.file", "tip.term.file", () => {
+  const fileBtn = button("term.file", "tip.term.file", async () => {
     const p = active && active.panes[active.panes.length - 1];
     if (!p || p.readonly || p.mirror || !p.id) return;
+    // On a phone the files are the computer's (owner's request, 2026-11-28), with the phone's own one tap away.
+    if (token === "phone") {
+      const { pickPcFiles, quoteFor } = await import("./pcfiles.js");
+      const r = await pickPcFiles({ api: (path, body) => call(token, path, body), t, alt: t("pc.from.phone") });
+      if (r === "alt") {
+        picker.value = "";
+        return picker.click();
+      }
+      if (r && r.paths.length) p.term.paste(`${r.paths.map((x) => quoteFor(r.platform, x)).join(" ")} `);
+      p.term.focus();
+      return;
+    }
     picker.value = "";
     picker.click();
   });
@@ -508,7 +567,7 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
       fileBtn.textContent = label;
       fileBtn.disabled = false;
     }
-    if (paths.length) p.term.paste(`${paths.map(quotePath).join(" ")} `);
+    if (paths.length) p.term.paste(`${paths.map((x) => (typeof x === "string" ? quotePath(x) : quoteAs(x.platform, x.path))).join(" ")} `);
     p.term.focus();
   });
   bar.append(tabsEl, fileBtn, picker, button("term.new", "tip.term.new", () => newTab()), button("term.split", "tip.term.split", () => split()), button("term.close", "tip.term.close", () => close()));
@@ -553,7 +612,47 @@ export function mountTerminal(el, { cwd, token, t = (k) => k, fontSize = 13, kee
     return !!w;
   }
 
-  return { newTab, split, close, runVisible, dispose, fit: fitAll, input, ctrl, showPhone, phones: phoneCount };
+  /** The shell shown now, for copy and paste from outside it (a phone's keys). */
+  const shown = () => (active ? active.panes[active.panes.length - 1] : null);
+  /** What is selected in the shell shown now ("" if nothing). */
+  function selection() {
+    const p = shown();
+    return p ? p.term.getSelection() : "";
+  }
+  /** The shell's text, the last lines of its history included: to select and copy it as any text on a phone. */
+  function text(maxLines = 3000) {
+    const p = shown();
+    return p ? bufferText(p.term, false, maxLines) : "";
+  }
+  /** Pastes text into the shell shown now, as a paste (a program sees it as pasted, nothing runs by itself). */
+  function paste(s) {
+    const p = active && !active.readonly ? shown() : null;
+    if (!p || p.mirror || !s) return false;
+    p.term.paste(String(s));
+    p.term.focus();
+    return true;
+  }
+
+  return { newTab, split, close, runVisible, dispose, fit: fitAll, input, ctrl, showPhone, phones: phoneCount, selection, text, paste };
+}
+
+/**
+ * A terminal's text: its last `maxLines` lines with the history, or only what is on the screen now. A wrapped
+ * line continues the one before it; empty lines at the end are dropped.
+ */
+export function bufferText(term, visible = false, maxLines = 3000) {
+  const buf = term.buffer.active;
+  const from = visible ? buf.viewportY : Math.max(0, buf.length - maxLines);
+  const to = visible ? Math.min(buf.length, buf.viewportY + term.rows) : buf.length;
+  const lines = [];
+  for (let i = from; i < to; i++) {
+    const line = buf.getLine(i);
+    if (!line) continue;
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += line.translateToString(true);
+    else lines.push(line.translateToString(true));
+  }
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines.join("\n");
 }
 
 /**
@@ -599,13 +698,19 @@ async function sendFile(token, file) {
     for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
     const done = at + PIECE >= file.size;
     const r = await call(token, "/api/terminal/file", { upload, name: file.name, data: btoa(bin), done });
-    if (done) return r.path;
+    if (done) return r.platform ? { path: r.path, platform: r.platform } : r.path;
     upload = r.upload;
   }
 }
 
 /** The shells shown on this page that can take a dropped file's path (drop.js asks them first). */
 const terminalDrops = (window.__bpTerminalDrops = window.__bpTerminalDrops || new Set());
+
+/** A path as the computer's shell reads it, by the computer's own system (a phone's page is not on it). */
+function quoteAs(platform, p) {
+  if (platform === "win32") return /[\s&()^%!;,'`]/.test(p) ? `"${p}"` : p;
+  return String(p).replace(/[^A-Za-z0-9_\-.,:/@+=%]/g, (c) => `\\${c}`);
+}
 
 /** A path as a shell reads it: quoted on Windows, with backslashes elsewhere (as Terminal.app types it). */
 function quotePath(p) {

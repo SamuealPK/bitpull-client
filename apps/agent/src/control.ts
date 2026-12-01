@@ -1,10 +1,34 @@
+import { newerVersion, UPDATE_MANIFEST } from "./updatenote.js";
+import { findEditors, importPreview, vscodeImport, type EditorId } from "./importide.js";
+import { LSP_SERVERS, lspSocket } from "./lsp.js";
+import { installVscodium, vscodiumInstalled, VscodiumServer, vscodiumTarget } from "./vscodium.js";
+import { VscodeBridge, type BridgeCommand } from "./vscodebridge.js";
+import { addDocs, docsEmbed, docsName, listDocs, removeDocs } from "./agentcontext.js";
+import { agentMessage, listAgentFiles, newAgentFile, readAgentFile } from "./agentfiles.js";
+import { isOwnReply, replyTarget, sendReply } from "./hookreply.js";
+
+let docsAdding: { name: string; pages: number } | null = null;
+const NextEditBody = z.object({
+  path: z.string().max(1000).optional(),
+  language: z.string().max(60).optional(),
+  window: z.string().max(20_000),
+  firstLine: z.number().int().min(1),
+  cursorLine: z.number().int().min(1),
+  edits: z.array(z.object({ line: z.number().int().min(1), before: z.string().max(2000), after: z.string().max(2000) })).max(20),
+});
+import { completionSettings, completionStatus, inlineComplete, installCompletionModel, nextEdit } from "./complete.js";
+import { BrowserBridge } from "./browser.js";
+import { extensionFolder, showExtensionFolder } from "./browserext.js";
+import { checkWindow, endWindow, MAX_WINDOW_HOURS, startWindow } from "./lendwindow.js";
+import { runCommand } from "./computer.js";
+import { createProject } from "./projectkit.js";
 import { countUse, setUsageStats, startUsageReports, usageOn } from "./usage.js";
 import { machineInfo } from "./hardware.js";
 import { RemoteControl } from "./remote.js";
 import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
 import { previewHub } from "./preview.js";
-import { accounts, connect, deployJob, disconnect, isProvider, neonClaimLink, PROVIDERS, siteInfo, startPublish, startService } from "./deploy.js";
+import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService } from "./deploy.js";
 import { createSite } from "./sitekit.js";
 import { cleanEnv } from "./projects.js";
 import { createReadStream } from "node:fs";
@@ -12,23 +36,27 @@ import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { Drops, MAX_DROP_FILE_BYTES } from "./drops.js";
 import { TerminalFiles } from "./termfiles.js";
 import { expandSkill, listSkills, skillLabel, SkillTrustError, trustSkill } from "./quick.js";
-import { transcribe, voiceRoute } from "./voice.js";
+import { installNaturalVoices, naturalVoices, speakNatural, transcribe, voiceRoute, voiceSetup } from "./voice.js";
 import { By, deleteTask, markSeen, saveTask, scheduleOverview, Scheduler, type SchedulerOptions } from "./schedule.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as netServer } from "node:net";
 import { createRequire } from "node:module";
-import { loadPty, ptyLoadError, terminalSocket } from "./terminal.js";
+import { loadPty, ptyLoadError, terminalSocket, Terminals } from "./terminal.js";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GROUP_MODELS, MANIFEST_FILE } from "@bitpull/core";
+import { GPU_CLASSES, GROUP_MODELS, MANIFEST_FILE } from "@bitpull/core";
 import { hubFiles, searchHub } from "./hub.js";
 import { localApi } from "./localapi.js";
 import { Assistant, type AssistantOptions } from "./assistant.js";
 import { ProjectManager, type ProjectOptions } from "./projects.js";
 import { assetType, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
 import { Workspace } from "./workspace.js";
-import { chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
+import { PcFiles } from "./pcfiles.js";
+import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, uninstallSkill, useSkill } from "./skillstore.js";
+import { answering, chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
 import { z } from "zod";
 import { ApiError } from "./client.js";
+import { autoJob, startAuto } from "./siteauto.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
 import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
 import { addIntegration, integrations, publicView, searchRegistry, testIntegration, updateIntegration } from "./mcpintegrations.js";
@@ -36,14 +64,15 @@ import { cachedIcon, extensionContributions, installedExtensions, installExtensi
 import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
 import { logoutComputer } from "./devicelogin.js";
 import type { RunningNode } from "./node.js";
-import { askOpenModel, chatModels, groupPreview, myNetwork, prepareDraft, publishRepo, setInNetwork, startGroup, startTeamCopy, teamCode, ToolError, type AgentContext } from "./tools.js";
+import { RentedStarts } from "./rentedstart.js";
+import { askOpenModel, rentedQuote, chatModels, groupPreview, myNetwork, prepareDraft, publishRepo, setInNetwork, startGroup, startTeamCopy, teamCode, ToolError, type AgentContext } from "./tools.js";
 import { resetSandboxCache, selectSandbox } from "./sandbox.js";
 import { connectTool, IntegrationError, toolStatus } from "./integrations.js";
 import { catalogModel } from "@bitpull/core";
 import { aiUsageTotals } from "./aitasks.js";
 import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
-import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp } from "./setup.js";
+import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { detectCapacity, lendingAllowed } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
@@ -51,19 +80,12 @@ declare const __BITPULL_UI__: string | undefined;
 declare const __BITPULL_UI_I18N__: Record<string, unknown> | undefined;
 declare const __BITPULL_VERSION__: string | undefined;
 const APP_VERSION = typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev";
-const UPDATE_MANIFEST = "https://github.com/SamuealPK/bitpull-releases/releases/latest/download/latest.json";
 
 /** True when the agent runs inside the installed desktop app (which installs updates). */
 const inDesktopApp = () => /bitpull-agent(\.exe)?$/i.test(process.execPath);
 
 /** "0.1.10" > "0.1.9" */
-export function newerVersion(a: string, b: string): boolean {
-  const pa = a.split(".").map(Number), pb = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0);
-  }
-  return false;
-}
+export { newerVersion };
 
 export const UI_LANGUAGES = ["en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "ru", "id", "de", "it"];
 
@@ -93,7 +115,7 @@ const Settings = z.object({
       maxCpus: z.number().min(0.25).max(256),
       maxMemoryMb: z.number().int().min(256).max(4_194_304),
       maxDiskGb: z.number().int().min(1).max(1_000_000),
-      gpu: z.enum(["none", "consumer", "high", "datacenter"]),
+      gpu: z.enum(GPU_CLASSES),
       containers: z.boolean(),
       sandbox: z.enum(["auto", "apple", "kata", "gvisor", "docker"]),
       serveModels: z.boolean(),
@@ -150,13 +172,28 @@ function send(res: ServerResponse, status: number, body: unknown, type = "applic
   res.end(typeof body === "string" ? body : JSON.stringify(body));
 }
 
+/** An error as the pages get it: status and body. */
+function failure(err: unknown): [number, Record<string, unknown>] {
+  if (err instanceof z.ZodError) return [400, { error: "invalid_request", details: err.issues.map((i) => i.message) }];
+  if (err instanceof ToolError || err instanceof ApiError) return [400, { error: err.message }];
+  if ((err as NodeJS.ErrnoException).code === "ENOENT") return [400, { error: "not found on disk" }];
+  console.error(err);
+  return [500, { error: "internal" }];
+}
+
 /** Local dashboard and API of the agent, reachable only from this computer. */
+/** How long BitPull must go unused before a downloaded update installs itself (and the app restarts). */
+export const UPDATE_IDLE_MS = 30 * 60_000;
+
 export function startControlServer(ctx: AgentContext, node: RunningNode, port = ctx.config.controlPort, hooks: { onLogout?: () => void; projects?: ProjectOptions; assistant?: AssistantOptions; scheduler?: SchedulerOptions } = {}): Promise<Server> {
   let boundPort = port;
   const workspace = new Workspace(ctx);
+  const pcFiles = new PcFiles(ctx);
   const preview = previewHub();
   const debug = new DebugManager(() => ctx.config);
-  const projects = new ProjectManager(ctx, { remember: (root, rel, text, why) => workspace.remember(root, rel, text, why), ...hooks.projects });
+  const projects = new ProjectManager(ctx, { remember: (root, rel, text, why) => workspace.remember(root, rel, text, why), persist: process.env.BITPULL_NO_PERSIST !== "1", ...hooks.projects });
+  // The agents of before a restart come back (background ones that were working go on).
+  void projects.restoreSaved().catch(() => 0);
   const uiSessions = new UiSessions();
   const drops = new Drops();
   const termFiles = new TerminalFiles(join(ctx.home ?? bitpullHome(), "files"));
@@ -172,12 +209,31 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
 
   // Answers a phone asked for, by the name its page gave them: so the phone can stop one later.
   const chatTurns = new Map<string, AbortController>();
+  // Rented GPUs started from the model picker: their state outlives a chat switch or a page reload.
+  const rentedStarts = new RentedStarts(ctx);
   // Scheduled tasks run while this server runs (the app, or "bitpull start").
   const scheduler = new Scheduler(ctx, hooks.scheduler);
   if (hooks.scheduler?.everyMs !== 0) scheduler.start();
   const byOf = (b: { by?: unknown }) => {
     const r = By.safeParse(b?.by);
     return r.success ? r.data : "you";
+  };
+  /** Which published site a domain request is about: an authorised folder, or a BitPull site's name. */
+  const domainTarget = async (b: { folder?: unknown; site?: unknown }) => {
+    if (typeof b.folder === "string" && b.folder) {
+      const folder = await authorisedFolder(ctx.config, b.folder);
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return { folder };
+    }
+    return { site: typeof b.site === "string" ? b.site : null };
+  };
+  // BitPull's own hosting publishes with the account this app is logged in to.
+  setHostingClient(() => (ctx.client.loggedIn ? ctx.client : null));
+  /** After a skill changes: the links in the other agents' folders follow (skillstore.ts shareSkills). */
+  const shared = async <T,>(p: Promise<T>): Promise<T> => {
+    const r = await p;
+    await shareSkills(ctx).catch(() => undefined);
+    return r;
   };
   const routes: Record<string, (body: any) => Promise<unknown>> = {
     "GET /api/status": async () => {
@@ -255,6 +311,34 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       void node.tick();
       return { cacheMax: ctx.config.cacheMax, answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES, lending: ctx.config.lending };
     },
+    // ---- the person's browser, through the extension ----
+    "GET /api/browser": async () => ({ ...browser.view(), extensionFolder: extensionFolder() }),
+    "POST /api/browser/approve": async (b) => browser.approve(b),
+    "POST /api/browser/show-extension": async () => showExtensionFolder(),
+    "POST /api/browser/deny": async (b) => browser.deny(b),
+    "POST /api/browser/unlink": async () => browser.unlink(),
+    "POST /api/browser/sites/allow": async (b) => browser.allowSite(b),
+    "POST /api/browser/sites/remove": async (b) => browser.removeSite(b),
+    "POST /api/browser/command": async (b) => ({ result: await browser.command(b) }),
+    "POST /api/lending/window": async (b) => {
+      const o = z.object({ hours: z.number().min(0.25).max(MAX_WINDOW_HOURS).optional(), until: z.string().max(40).optional(), stayAwake: z.boolean().optional() }).strict().parse(b);
+      let w;
+      try {
+        w = startWindow(ctx.config, o);
+      } catch (err) {
+        throw new ToolError((err as Error).message);
+      }
+      await ctx.save();
+      void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined);
+      void node.tick();
+      return { window: w, lending: ctx.config.lending };
+    },
+    "POST /api/lending/window/stop": async () => {
+      const ended = endWindow(ctx.config);
+      await ctx.save();
+      void node.tick();
+      return { ended, lending: ctx.config.lending };
+    },
     "POST /api/pause": async (b) => {
       await node.pauseLending(!!b.paused);
       return { paused: ctx.config.lending.paused };
@@ -273,6 +357,37 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "POST /api/checkout": async (b) => ctx.client.checkout(b.product, typeof b.lang === "string" ? b.lang : undefined, typeof b.amountEur === "number" ? b.amountEur : undefined),
     "GET /api/plans": async () => ctx.client.plans(),
+    "GET /api/hosting": async () => ctx.client.hostingList(),
+    /** The panel's "My sites": what this computer published and what BitPull hosts for the account. */
+    "GET /api/sites/mine": async () => {
+      const hosted = ctx.client.loggedIn ? await ctx.client.hostingList().catch(() => null) : null;
+      return { sites: await publishedSites(hosted ? hosted.sites : null, { enabled: !!hosted?.domainsEnabled, domains: hosted?.domains ?? [] }), hosting: !!hosted?.enabled, loggedIn: !!ctx.client.loggedIn };
+    },
+    /** The person's own domain on a published site: a folder's site, or a BitPull site by its name. */
+    "POST /api/sites/domain/add": async (b) => addDomain(await domainTarget(b), b.hostname),
+    "POST /api/sites/domain/check": async (b) => checkDomain(await domainTarget(b), b.hostname),
+    "POST /api/sites/domain/remove": async (b) => removeDomain(await domainTarget(b), b.hostname),
+    /** A published site's versions (the provider's own history), and putting an earlier one back online. */
+    "POST /api/sites/versions": async (b) => siteVersions(await domainTarget(b), b.limit),
+    "POST /api/sites/rollback": async (b) => siteRollback(await domainTarget(b), b.version),
+    /** A site hosted by BitPull that no folder on this computer knows: removed by its name. */
+    "POST /api/hosting/remove-site": async (b) => {
+      const site = String(b.site ?? "");
+      if (!/^[a-z0-9-]{1,80}$/.test(site)) throw new ToolError("invalid_request");
+      return ctx.client.hostingRemove(site);
+    },
+    /** A folder's site that no longer exists on the provider: the panel stops listing it. */
+    "POST /api/sites/forget": async (b) => {
+      const folder = String(b.folder ?? "");
+      if (!folder) throw new ToolError("invalid_request");
+      await forgetPublished(folder);
+      return { ok: true };
+    },
+    "POST /api/hosting/remove": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return unpublishBitpull(folder, (site) => ctx.client.hostingRemove(site));
+    },
     /** Logs this computer out; the agent then stops and the app shows its login page. */
     "POST /api/logout": async () => {
       const r = await logoutComputer(ctx.config);
@@ -290,7 +405,36 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       // While a release is being published, a cached manifest may still name the previous version:
       // never show a "latest" older than the version already installed.
       const shown = latest && APP_VERSION !== "dev" && newerVersion(APP_VERSION, latest) ? APP_VERSION : latest;
-      return { current: APP_VERSION, latest: shown, available: !!latest && APP_VERSION !== "dev" && newerVersion(latest, APP_VERSION), inApp: inDesktopApp(), status };
+      return { current: APP_VERSION, latest: shown, available: !!latest && APP_VERSION !== "dev" && newerVersion(latest, APP_VERSION), inApp: inDesktopApp(), status, later: ctx.config.updateLater ?? null };
+    },
+    /** "Remind me later": the reminder of this version waits for the next new chat, opening or session. */
+    "POST /api/update/later": async (b) => {
+      ctx.config.updateLater = String(b.version ?? "").slice(0, 40) || null;
+      await ctx.save();
+      return { later: ctx.config.updateLater };
+    },
+    /** A new chat, the app opened, a new session: a reminder put off for later may show again. */
+    "POST /api/update/occasion": async () => {
+      if (ctx.config.updateLater) {
+        ctx.config.updateLater = null;
+        await ctx.save();
+      }
+      return { later: null };
+    },
+    /**
+     * Whether the desktop app may install a downloaded update and restart now: nobody used BitPull for a while,
+     * and no shell, agent, chat answer or lent job would be cut. Asked by the app itself (see main.rs).
+     */
+    "GET /api/update/safe": async () => {
+      const away = Date.now() - lastUse;
+      const busy = {
+        terminals: terminals.count(),
+        agents: projects.working(),
+        chats: answering.size,
+        jobs: node.status?.worker?.currentJob ? 1 : 0,
+      };
+      const safe = away >= UPDATE_IDLE_MS && Object.values(busy).every((n) => !n);
+      return { safe, awayMinutes: Math.floor(away / 60_000), ...busy };
     },
     /** Asks the desktop app to check for an update and install it now. */
     "POST /api/update": async () => {
@@ -330,6 +474,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "POST /api/setup/start": async (b) => {
       if (b.id !== "docker" && b.id !== "ollama") throw new ToolError("unknown app");
+      // Docker: the answer says whether its engine really runs (it is restarted when stuck), so neither the
+      // person nor the AI is told "started" when nothing works.
+      if (b.id === "docker") {
+        const r = await startDocker();
+        resetSandboxCache();
+        return { ok: r.running, ...r };
+      }
       startApp(b.id);
       resetSandboxCache();
       return { ok: true };
@@ -355,6 +506,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/groups/preview": async (b) => groupPreview(ctx, String(b.model ?? "")),
     "POST /api/groups/share": async (b) => ctx.client.shareGroup(String(b.id ?? ""), b.shared === true),
     "GET /api/chat/models": async () => chatModels(ctx),
+    /** Price, GPU and start time of a model typed in the picker, for a rented GPU. */
+    "POST /api/rented/quote": async (b) => rentedQuote(ctx, String(b.model ?? "")),
+    // 18+ models, turned on by the person in the app as on their account page (owner's request, 2026-11-29):
+    // they confirm they are an adult and accept the rules; never by an AI (NOT_FOR_AI).
+    "GET /api/rented/unrestricted": async () => ctx.client.unrestricted(),
+    // The picker starts a rented GPU (a one-token first question, paid as usual), follows it, cancels it.
+    "GET /api/rented/status": async () => rentedStarts.status(),
+    "POST /api/rented/start": async (b) => rentedStarts.start(String(b.model ?? "")),
+    "POST /api/rented/stop": async (b) => rentedStarts.stop(String(b.model ?? "")),
+    "POST /api/rented/unrestricted": async (b) => ctx.client.setUnrestricted(z.union([z.object({ allowed: z.literal(true), adult: z.literal(true), acceptRules: z.literal(true) }).strict(), z.object({ allowed: z.literal(false) }).strict()]).parse(b)),
     // The chat's microphone: which way speech becomes text here, and the text of a recording.
     // Scheduled tasks: the page, the app's chat (as actions), MCP clients and "bitpull schedule" all use these.
     "GET /api/schedule": async () => scheduleOverview(),
@@ -365,11 +526,49 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/schedule/delete": async (b) => deleteTask(String(b.id ?? "")),
     "POST /api/schedule/run": async (b) => scheduler.run(String(b.id ?? "")),
     "POST /api/schedule/seen": async (b) => markSeen(Array.isArray(b.ids) ? b.ids.map(String) : "all"),
-    "GET /api/voice": async () => ({ ...(await voiceRoute(ctx, true)), inApp: inDesktopApp() }),
+    "GET /api/voice": async () => ({ ...(await voiceRoute(ctx, true)), inApp: inDesktopApp(), setup: voiceSetup }),
     "POST /api/voice/transcribe": async (b) => transcribe(ctx, b),
+    // The desktop window's bar takes the page's colours: written for the app, which reads it (main.rs).
+    "POST /api/ui/window-theme": async (b) => {
+      const t = z.object({ dark: z.boolean(), color: z.string().regex(/^#[0-9a-fA-F]{6}$/) }).parse(b);
+      await writeFile(join(ctx.home ?? bitpullHome(), "window-theme.json"), JSON.stringify(t));
+      return { ok: true };
+    },
+    // Natural voices (Kokoro, on this computer) for the spoken conversation.
+    "POST /api/voice/natural": async (b) => naturalVoices(String(b.language ?? "en")),
+    "POST /api/voice/natural/install": async () => installNaturalVoices(),
+    "POST /api/voice/speak": async (b) => speakNatural(ctx, b),
+    // ---- skills: installed, catalog, editor, publishing, updates (2026-11-30) ----
+    "GET /api/skills": async () => installedSkills(ctx),
+    "POST /api/skills/catalog": async (b) => ctx.client.skillCatalog(String(b.q ?? "").slice(0, 100), typeof b.kind === "string" ? b.kind : undefined, b.sort === "rating" ? "rating" : undefined),
+    "POST /api/skills/rate": async (b) => ctx.client.skillRate(String(b.id ?? "").slice(0, 300), Number(b.stars)),
+    "GET /api/skills/ratings": async () => ctx.client.skillRatings(),
+    "POST /api/skills/report": async (b) => ctx.client.skillReport(String(b.id ?? "").slice(0, 300), String(b.reason ?? ""), typeof b.note === "string" ? b.note.slice(0, 500) : undefined),
+    "POST /api/skills/item": async (b) => ctx.client.skillItem(String(b.id ?? "").slice(0, 300)),
+    "POST /api/skills/install": async (b) => shared(installSkill(ctx, b)),
+    "POST /api/skills/uninstall": async (b) => shared(uninstallSkill(ctx, b)),
+    "POST /api/skills/read": async (b) => readSkillFiles(b),
+    "POST /api/skills/save": async (b) => shared(saveSkill(b)),
+    "POST /api/skills/publish": async (b) => publishSkill(ctx, b),
+    "POST /api/skills/unpublish": async (b) => ctx.client.skillUnpublish(String(b.name ?? "")),
+    "GET /api/skills/mine": async () => ctx.client.skillMine(),
+    "POST /api/skills/update": async (b) => shared(checkSkillUpdates(ctx, { apply: String(b.name ?? "") })),
+    "GET /api/skills/share": async () => shareSkills(ctx),
+    "POST /api/skills/share": async (b) => setShareSkills(ctx, b),
+    "POST /api/skills/check-updates": async () => checkSkillUpdates(ctx),
+    "POST /api/skills/improve": async (b) => improveSkill(ctx, b),
+    "POST /api/skills/use": async (b) => useSkill(ctx, b),
+    // A microphone refused by mistake: asked again (macOS forgets the answer), or the settings opened.
+    "POST /api/voice/mic-reset": async () => (inDesktopApp() ? resetMicrophone() : { reset: false }),
+    "POST /api/voice/mic-settings": async () => openMicrophoneSettings(),
     // Only plain text goes to the assistant: a file or an image is a question, not a request to the app.
+    /** The chats whose answer is still being prepared here (the page may have been closed meanwhile). */
+    "GET /api/chats/answering": async () => ({ chats: Object.fromEntries(answering) }),
     "POST /api/chat": async (b) => {
       const started = Date.now();
+      const kept = keepTurn(b);
+      if (kept) answering.set(kept.chat, { since: started, ...(kept.turn ? { turn: kept.turn } : {}), ...(kept.modelName ? { modelName: kept.modelName } : {}) });
+      try {
       const r = (await (b.appControl === true && assistant.overview().enabled && (b.task ?? "chat") === "chat" && !b.files?.length ? assistant.turn(b) : chatTurn(ctx, b))) as Record<string, unknown>;
       // From a phone: the answer is saved here first, so it is there even if the phone went away meanwhile.
       await keepReply(b, {
@@ -378,11 +577,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         did: Array.isArray(r.done) ? r.done.map((d: { action?: unknown }) => d.action) : [],
         ...(r.media ? { media: r.media } : {}),
         ...(r.cost ? { cost: r.cost } : {}),
-        free: !r.cost,
+        // A rented GPU is paid by the minute, not in the answer: never "free on your computers".
+        free: !r.cost && b.rented !== true,
+        ...(b.rented === true ? { rented: true } : {}),
         seconds: Math.round((Date.now() - started) / 1000),
         ...(r.tokensPerSecond ? { tokensPerSecond: r.tokensPerSecond } : {}),
       }).catch(() => false);
       return r;
+      } finally {
+        if (kept && answering.get(kept.chat)?.since === started) answering.delete(kept.chat);
+      }
     },
     /** Stops an answer a phone asked for: its page may be gone, so it cannot just close the request. */
     "POST /api/chat/cancel": async (b) => {
@@ -408,8 +612,141 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // in pieces, then its path is typed into the shell by the page.
     "POST /api/terminal/file": async (b) => {
       if (!ctx.config.terminal?.enabled) throw new ToolError("terminal_off");
-      return termFiles.piece(b);
+      // With the computer's system: the page writes the path as this computer's shell reads it (a phone is not it).
+      return { ...(await termFiles.piece(b)), platform: process.platform };
     },
+    // Agents written as files of the project (.bitpull/agents/*.md), and webhooks that start them here.
+    "POST /api/projects/agents": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      return { agents: await listAgentFiles(folder) };
+    },
+    "POST /api/projects/agents/new": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      return { path: await newAgentFile(folder, String(b.name ?? "")) };
+    },
+    "POST /api/projects/agents/start": async (b) => {
+      const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), text: z.string().max(20_000).optional(), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine"), remoteConfirmed: z.boolean().optional(), background: z.boolean().optional() }).parse(b);
+      const folder = await authorisedFolder(ctx.config, o.folder);
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      const a = await readAgentFile(folder, o.agent);
+      const v = (await projects.open({ folder, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement, mode: a.mode, remoteConfirmed: o.remoteConfirmed, background: o.background })) as { id: string };
+      projects.setTitle(v.id, a.name);
+      return projects.send({ id: v.id, text: agentMessage(a, { text: o.text }) });
+    },
+    "GET /api/hooks": async () => ({ hooks: ctx.config.hooks ?? [] }),
+    "POST /api/hooks/new": async (b) => {
+      const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), name: z.string().trim().min(1).max(80), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine") }).parse(b);
+      const folder = await authorisedFolder(ctx.config, o.folder);
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      await readAgentFile(folder, o.agent);
+      if (!ctx.config.nodeId) throw new ToolError("not_logged_in");
+      const h = await ctx.client.createHook(ctx.config.nodeId, o.name);
+      ctx.config.hooks = [...(ctx.config.hooks ?? []), { id: h.id, name: o.name, folder, agent: o.agent, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement }];
+      await ctx.save();
+      return { id: h.id, url: h.url };
+    },
+    "POST /api/hooks/remove": async (b) => {
+      const id = String(b.id ?? "");
+      await ctx.client.removeHook(id).catch(() => undefined);
+      ctx.config.hooks = (ctx.config.hooks ?? []).filter((h) => h.id !== id);
+      await ctx.save();
+      return { hooks: ctx.config.hooks };
+    },
+    // @docs: documentation downloaded once and searched on this computer.
+    "GET /api/projects/docs": async () => ({ docs: await listDocs(), adding: docsAdding }),
+    "POST /api/projects/docs/add": async (b) => {
+      const o = z.object({ name: z.string().trim().min(1).max(40), url: z.string().url().max(2000), maxPages: z.number().int().min(1).max(200).optional() }).parse(b);
+      if (docsAdding) throw new ToolError("docs_busy");
+      docsAdding = { name: docsName(o.name), pages: 0 };
+      try {
+        return await addDocs({ name: o.name, url: o.url, maxPages: o.maxPages, embed: docsEmbed(ctx.config.ollamaUrl), onProgress: (pages) => docsAdding && (docsAdding.pages = pages) });
+      } finally {
+        docsAdding = null;
+      }
+    },
+    "POST /api/projects/docs/remove": async (b) => {
+      await removeDocs(z.object({ name: z.string().min(1).max(60) }).parse(b).name);
+      return { docs: await listDocs() };
+    },
+    // The real VS Code in Projects (VSCodium): status, start, commands to it and what it tells.
+    "GET /api/ide/vscode": async () => vscodeStatus(),
+    "POST /api/ide/vscode/start": async () => {
+      startVscode();
+      return vscodeStatus();
+    },
+    "POST /api/ide/vscode/settings": async (b) => {
+      ctx.config.vscode = { ...ctx.config.vscode, enabled: z.object({ enabled: z.boolean() }).parse(b).enabled };
+      await ctx.save();
+      if (!ctx.config.vscode.enabled) vscodium.stop();
+      return vscodeStatus();
+    },
+    "POST /api/ide/vscode/command": async (b) => {
+      const c = z.object({ type: z.enum(["open", "diff", "reload"]), folder: z.string().max(4000).optional(), path: z.string().max(2000), line: z.number().int().min(1).optional(), id: z.string().max(100).optional() }).parse(b);
+      if (c.type === "diff") {
+        const f = await projects.workFile({ id: c.id, path: c.path });
+        bridge.send({ type: "diff", path: f.rel, work: f.abs, id: String(c.id), title: `${f.rel} (agent)` });
+      } else {
+        const folder = await authorisedFolder(ctx.config, c.folder ?? "");
+        if (!folder) throw new ToolError("project_folder_not_authorised");
+        bridge.send({ type: c.type, folder, path: c.path, ...(c.line ? { line: c.line } : {}) } as BridgeCommand);
+      }
+      return { ok: true };
+    },
+    // "Import from Cursor / VS Code" into the real VS Code: what there is, then everything sent to it.
+    "POST /api/ide/vscode/import/preview": async (b) => {
+      const r = await vscodeImport(z.object({ editor: z.enum(["cursor", "vscode", "windsurf", "vscodium"]) }).parse(b).editor as EditorId);
+      return { name: r.name, settings: Object.keys(r.settings).length, keybindings: r.keybindings.length, extensions: r.extensions };
+    },
+    "POST /api/ide/vscode/import": async (b) => {
+      const o = z.object({ editor: z.enum(["cursor", "vscode", "windsurf", "vscodium"]), settings: z.boolean(), keybindings: z.boolean(), extensions: z.boolean() }).parse(b);
+      const r = await vscodeImport(o.editor as EditorId);
+      bridge.setup({ type: "apply", ...(o.settings ? { settings: r.settings } : {}), ...(o.keybindings ? { keybindings: r.keybindings } : {}), ...(o.extensions ? { extensions: r.extensions.map((x) => x.id) } : {}) });
+      return { ok: true, now: bridge.connected };
+    },
+    // Files dropped on VS Code's part of the window (the desktop app gives their real paths).
+    "POST /api/ide/vscode/drop": async (b) => {
+      const paths = z.array(z.string().min(1).max(4000)).min(1).max(50).parse(b.paths);
+      bridge.send({ type: "drop", paths });
+      return { ok: true };
+    },
+    "POST /api/ide/vscode/theme": async (b) => {
+      bridge.theme = { dark: b.dark !== false };
+      bridge.send({ type: "theme", dark: bridge.theme.dark });
+      return { ok: true };
+    },
+    "POST /api/ide/vscode/model": async (b) => {
+      const m = z.object({ model: z.string().min(1).max(200), label: z.string().max(200), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]) }).nullable().parse(b && (b as { model?: unknown }).model ? b : null);
+      bridge.model = m;
+      return { ok: true };
+    },
+    "POST /api/ide/vscode/events": async (b) => ({ events: bridge.eventsAfter(Number((b as { after?: unknown }).after) || 0), current: bridge.current, epoch: bridge.epoch }),
+    // Language servers in Projects: on unless the person turns them off.
+    "GET /api/ide/lsp": async () => ({ enabled: ctx.config.lsp?.enabled !== false, servers: LSP_SERVERS }),
+    "POST /api/ide/lsp": async (b) => {
+      ctx.config.lsp = { enabled: z.object({ enabled: z.boolean() }).parse(b).enabled };
+      await ctx.save();
+      return { enabled: ctx.config.lsp.enabled, servers: LSP_SERVERS };
+    },
+    // Import from Cursor / VS Code: read on this computer, applied by the page.
+    "GET /api/ide/import": async () => ({ editors: await findEditors() }),
+    "POST /api/ide/import/preview": async (b) => importPreview(z.object({ editor: z.enum(["cursor", "vscode", "windsurf", "vscodium"]) }).parse(b).editor as EditorId),
+    // Tab completion in Projects: a local code model, nothing leaves the computer.
+    "GET /api/ide/completion": async () => completionStatus(ctx.config.ollamaUrl, completionSettings(ctx.config.completion)),
+    "POST /api/ide/completion": async (b) => {
+      const { enabled } = z.object({ enabled: z.boolean() }).parse(b);
+      ctx.config.completion = { ...ctx.config.completion, enabled };
+      await ctx.save();
+      return completionStatus(ctx.config.ollamaUrl, completionSettings(ctx.config.completion));
+    },
+    "POST /api/ide/completion/install": async () => installCompletionModel(ctx.config.ollamaUrl, completionSettings(ctx.config.completion)),
+    "POST /api/ide/complete": async (b) => {
+      const r = z.object({ prefix: z.string().max(200_000), suffix: z.string().max(200_000).default(""), path: z.string().max(1000).optional(), language: z.string().max(60).optional() }).parse(b);
+      return inlineComplete(ctx.config.ollamaUrl, completionSettings(ctx.config.completion), r);
+    },
+    // Tab "next edit": the change that follows from the person's recent edits (same local model).
+    "POST /api/ide/next-edit": async (b) => nextEdit(ctx.config.ollamaUrl, completionSettings(ctx.config.completion), NextEditBody.parse(b)),
     "POST /api/terminal/settings": async (b) => {
       ctx.config.terminal = { enabled: z.object({ enabled: z.boolean() }).parse(b).enabled };
       await ctx.save();
@@ -422,12 +759,18 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/assistant/confirm": async (b) => assistant.confirm(b),
     "POST /api/assistant/reject": async (b) => assistant.reject(b),
     "POST /api/assistant/undo": async (b) => assistant.undo(b),
+    "POST /api/assistant/grants": async (b) => assistant.grantsView(b as { conversation?: unknown }),
+    "POST /api/assistant/revoke": async (b) => assistant.revoke(b as never),
     // Working on a local folder. Only this page reaches these: the model never does.
     "GET /api/projects": async () => projects.overview(),
     "GET /api/projects/log": async () => projects.logEntries(),
     "POST /api/projects/open": async (b) => projects.open(b),
     "POST /api/projects/state": async (b) => projects.state(b),
     "POST /api/projects/send": async (b) => projects.send(b),
+    "POST /api/projects/restore-points": async (b) => projects.restorePoints(b),
+    "POST /api/projects/restore": async (b) => projects.restoreTo(b),
+    "POST /api/projects/commit-message": async (b) => projects.commitMessage(b as never),
+    "POST /api/projects/resolve-conflict": async (b) => projects.resolveConflict(b as never),
     "POST /api/projects/mode": async (b) => projects.setMode(b),
     "POST /api/projects/limits": async (b) => projects.setLimits(b),
     "POST /api/projects/approve": async (b) => projects.approve(b),
@@ -491,13 +834,25 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       }
     },
     "POST /api/projects/close": async (b) => projects.close(b),
+    // Agents in parallel: the copy of the project of one agent (git worktree).
+    "POST /api/projects/worktree/diff": async (b) => projects.worktreeDiff(b),
+    "POST /api/projects/worktree/merge": async (b) => projects.worktreeMerge(b),
+    "POST /api/projects/worktree/discard": async (b) => projects.worktreeDiscard(b),
+    "POST /api/projects/write": async (b) => projects.writeWork(b),
     "POST /api/projects/original": async (b) => projects.original(b),
     "POST /api/projects/edit-selection": async (b) => projects.editSelection(b),
     // The editor: what the person does by hand in an authorised folder.
+    // The computer's files for the person's own page (a phone's "Choose a file"): the whole computer, as when
+    // one sits at it. Never an AI's (actions.ts NOT_FOR_AI).
+    "POST /api/pc/list": async (b) => pcFiles.list(b),
+    "POST /api/pc/read": async (b) => pcFiles.read(b),
     "POST /api/ws/tree": async (b) => workspace.tree(b),
     "POST /api/ws/read": async (b) => workspace.read(b),
     "POST /api/ws/write": async (b) => workspace.write(b),
     "POST /api/ws/create": async (b) => workspace.create(b),
+    // Files added to the project by hand: the computer's (by path, also from the phone) or sent by the page.
+    "POST /api/ws/add-files": async (b) => workspace.addFiles(b),
+    "POST /api/ws/upload": async (b) => workspace.upload(b),
     "POST /api/ws/rename": async (b) => workspace.rename(b),
     "POST /api/ws/delete": async (b) => workspace.remove(b),
     "POST /api/ws/search": async (b) => workspace.search(b),
@@ -509,6 +864,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/ws/git/push": async (b) => workspace.gitPush(b),
     "POST /api/ws/problems": async (b) => workspace.problems(b),
     "POST /api/ws/history": async (b) => workspace.history(b),
+    "POST /api/ws/replace-text": async (b) => workspace.replaceText(b),
     "POST /api/ws/version": async (b) => workspace.version(b),
     "POST /api/ws/preview": async (b) => workspace.preview(b),
     "GET /api/ws/ports": async () => ({ ports: await openPorts() }),
@@ -522,6 +878,27 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { result: await preview.command(cmd, args, cmd === "screenshot" ? 30_000 : undefined) };
     },
     "POST /api/preview/snippet": async (b) => preview.snippet(String(b.code ?? "")),
+    // The chat's AI tests the pages it writes (2026-11-30): it shows one beside the chat, looks, clicks, types,
+    // and reads what the page printed. Only the page's own frame answers, never the app's or a site's.
+    "POST /api/chat-page/state": async () => {
+      preview.watching();
+      return { opened: preview.opened, current: preview.current, chat: preview.chatShown };
+    },
+    "POST /api/chat-page/show": async (b) => {
+      const after = preview.lastLog;
+      const shown = await preview.showChatPage(z.string().min(1).max(500_000).parse(b.html));
+      if (!shown.open) throw new ToolError("chat_page_not_open");
+      const look = await preview.chatCommand("look").catch((err: Error) => ({ error: err.message }));
+      return { shown: true, page: look, console: preview.chatLogsAfter(after).map((l) => `${l.level}: ${l.text}`) };
+    },
+    "POST /api/chat-page/command": async (b) => {
+      const a = z.object({ cmd: z.enum(["look", "click", "type", "scroll"]), ref: z.number().int().min(1).max(10_000).optional(), text: z.string().max(5000).optional(), enter: z.boolean().optional(), direction: z.enum(["up", "down"]).optional() }).strict().parse(b);
+      const args = a.cmd === "type" ? { ref: a.ref, value: a.text ?? "", enter: a.enter } : a.cmd === "click" ? { ref: a.ref, text: a.text } : a.cmd === "scroll" ? { ref: a.ref, direction: a.direction } : {};
+      const after = preview.lastLog;
+      const result = await preview.chatCommand(a.cmd, args);
+      return { result, console: preview.chatLogsAfter(after).map((l) => `${l.level}: ${l.text}`) };
+    },
+    "POST /api/chat-page/console": async () => ({ page: preview.chatPage(), console: preview.chatLogsAfter(0).slice(-60).map((l) => `${l.level}: ${l.text}`) }),
     "POST /api/preview/logs": async (b) => ({ logs: preview.logsAfter(Number(b.after ?? 0)), last: preview.lastLog }),
     "POST /api/preview/serve": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
@@ -533,6 +910,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { id: s.id, url: s.url, running: s.running, output: s.output.slice(-4000), preview: shown, notFound: !!s.notFound };
     },
     "POST /api/preview/stop": async (b) => ({ ok: preview.stopServer(String(b.id ?? "")) }),
+    // One click for people who do not program: BitPull finds what the site is, gets what it needs, starts it.
+    "POST /api/preview/auto": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return startAuto(folder, { startServer: (command, cwd) => preview.startServer(command, cwd, cleanEnv()), startStatic: (root) => preview.startStatic(root) });
+    },
+    "POST /api/preview/auto/job": async (b) => autoJob(String(b.id ?? "")),
     // Sites: the person's own accounts (keys stay on this computer), publishing and services.
     "GET /api/accounts": async () => ({ accounts: await accounts() }),
     "POST /api/accounts/connect": async (b) => {
@@ -546,11 +930,21 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/accounts/page": async (b) => {
       const provider: unknown = b.provider;
       if (!isProvider(provider)) throw new ToolError("invalid_request");
-      openInBrowser(PROVIDERS[provider].tokenUrl);
-      return { ok: true, url: PROVIDERS[provider].tokenUrl };
+      // Only the provider's own fixed pages: never an address sent by the page.
+      const url = b.signup === true ? PROVIDERS[provider].signupUrl : PROVIDERS[provider].tokenUrl;
+      openInBrowser(url);
+      return { ok: true, url };
+    },
+    /** A command the person confirmed in the chat (the assistant's run_command), here on this computer. */
+    "POST /api/computer/run": async (b) => runCommand(ctx.config, { command: String(b.command ?? ""), folder: typeof b.folder === "string" ? b.folder : undefined }),
+    /** A new project in a folder that did not exist yet, with a git repository if asked; authorised at once. */
+    "POST /api/projects/create": async (b) => {
+      const p = await createProject({ name: String(b.name ?? ""), parent: typeof b.parent === "string" ? b.parent : undefined, git: b.git === true });
+      await addFolder(p.folder);
+      return p;
     },
     "POST /api/sites/new": async (b) => {
-      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" ? "react" : "static" });
+      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" || b.template === "app" ? b.template : "static" });
       await addFolder(site.folder);
       return site;
     },
@@ -591,7 +985,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/hub/files": async (b) => ({ files: await hubFiles(String(b.repo ?? "")) }),
     "POST /api/groups/stop": async (b) => ctx.client.deleteGroup(String(b.id ?? "")),
     // Shared groups: joining people, offering computers and lending are always the person's own clicks.
-    "GET /api/teams": async () => ({ teams: (await ctx.client.teams()).teams, thisComputer: ctx.config.nodeId }),
+    "GET /api/teams": async () => {
+      const r = await ctx.client.teams();
+      return { teams: r.teams, ssoJoinable: r.ssoJoinable ?? [], seatsAvailable: !!r.seatsAvailable, thisComputer: ctx.config.nodeId };
+    },
+    "POST /api/teams/sso/required": async (b) => ctx.client.setTeamSsoRequired(String(b.team ?? ""), b.required === true),
+    "POST /api/teams/sso/scim-token": async (b) => ctx.client.newScimToken(String(b.team ?? "")),
+    "POST /api/teams/audit": async (b) => ctx.client.teamAudit(String(b.team ?? "")),
+    "POST /api/teams/usage": async (b) => ctx.client.teamUsage(String(b.team ?? "")),
+    "POST /api/teams/seats": async (b) => ctx.client.teamSeatsCheckout(String(b.team ?? ""), z.number().int().min(1).max(50).parse(b.seats), typeof b.lang === "string" ? b.lang : undefined),
+    "POST /api/teams/join-sso": async (b) => ctx.client.joinTeamBySso(String(b.team ?? ""), ctx.config.nodeId),
     // Making or joining a group brings this computer into it: every member offers at least one.
     "POST /api/teams": async (b) => ctx.client.createTeam(String(b.name ?? "").slice(0, 60), ctx.config.nodeId),
     "POST /api/teams/join": async (b) => ctx.client.joinTeam(teamCode(String(b.code ?? "")), ctx.config.nodeId),
@@ -600,12 +1003,132 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/teams/invite": async (b) => ctx.client.newTeamInvite(String(b.team ?? "")),
     "POST /api/teams/leave": async (b) => ctx.client.leaveTeam(String(b.team ?? ""), b.member ? String(b.member) : "me"),
     "POST /api/teams/start": async (b) => startTeamCopy(ctx, String(b.team ?? ""), String(b.model ?? "")),
+    // The creator and administrators: shared rules, administrators, company login (SSO).
+    "POST /api/teams/rules": async (b) => ctx.client.setTeamRules(String(b.team ?? ""), z.object({ instructions: z.string().max(8000).optional(), privacy: z.boolean().optional() }).parse({ instructions: b.instructions, privacy: b.privacy })),
+    "POST /api/teams/role": async (b) => ctx.client.setTeamRole(String(b.team ?? ""), String(b.member ?? ""), b.admin === true),
+    "POST /api/teams/sso": async (b) => ctx.client.teamSso(String(b.team ?? "")),
+    "POST /api/teams/sso/save": async (b) => {
+      const o = z.object({ domain: z.string().max(253), issuer: z.string().max(500), clientId: z.string().min(1).max(500), clientSecret: z.string().max(2000).optional() }).parse(b);
+      return ctx.client.setTeamSso(String(b.team ?? ""), o);
+    },
+    "POST /api/teams/sso/verify": async (b) => ctx.client.verifyTeamSso(String(b.team ?? "")),
+    "POST /api/teams/sso/remove": async (b) => ctx.client.removeTeamSso(String(b.team ?? "")),
     "GET /api/network": async () => ({ computers: await myNetwork(ctx) }),
     "POST /api/network": async (b) => ({ computers: await setInNetwork(ctx, String(b.id ?? ""), b.inNetwork === true) }),
   };
 
-  const terminal = terminalSocket({ config: () => ctx.config, port: () => boundPort });
-  const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort });
+  const terminals = new Terminals();
+  const terminal = terminalSocket({ config: () => ctx.config, port: () => boundPort, terminals });
+  // When the person last used a page of BitPull (the desktop app installs an update only when they are away).
+  let lastUse = Date.now();
+  const lsp = lspSocket({ config: () => ctx.config, port: () => boundPort });
+  // Webhook calls collected from bitpull.cloud: each one starts its agent file, in the background, on this computer.
+  const hookTimer = setInterval(() => void collectHookCalls(), 30_000);
+  hookTimer.unref?.();
+  let collecting = false;
+  async function collectHookCalls() {
+    const mine = ctx.config.hooks ?? [];
+    if (collecting || !mine.length || !ctx.config.token || !ctx.config.nodeId) return;
+    collecting = true;
+    try {
+      const { events } = await ctx.client.takeHookEvents(ctx.config.nodeId);
+      for (const e of events) {
+        const h = mine.find((x) => x.id === e.hookId);
+        if (!h) continue;
+        try {
+          const a = await readAgentFile(h.folder, h.agent);
+          const ev = JSON.parse(e.payload) as { source?: string; body?: string };
+          // A comment BitPull wrote itself does not start the agent again.
+          if (isOwnReply(String(ev.source ?? ""), String(ev.body ?? ""))) continue;
+          const v = (await projects.open({ folder: h.folder, model: h.model, modelName: h.modelName, paid: h.paid, rented: h.rented, placement: h.placement, mode: a.mode, remoteConfirmed: true, background: true })) as { id: string };
+          projects.setTitle(v.id, `${a.name} · ${h.name}`);
+          await projects.send({ id: v.id, text: agentMessage(a, { event: { source: String(ev.source ?? "webhook"), body: String(ev.body ?? ""), at: e.at } }) });
+          // Its answer goes back to the issue, the pull request or the Slack channel, when it ends.
+          const target = h.reply === false ? null : replyTarget(String(ev.source ?? ""), String(ev.body ?? ""));
+          if (target) void projects.whenDone(v.id).then((said) => (said ? sendReply(target, said) : false)).catch(() => false);
+        } catch (err) {
+          console.error("webhook agent", h.name, (err as Error).message);
+        }
+      }
+    } catch {
+      /* offline: next time */
+    } finally {
+      collecting = false;
+    }
+  }
+  // The real VS Code in Projects (VSCodium), and BitPull's extension inside it.
+  const bridge = new VscodeBridge();
+  const vscodium = new VscodiumServer({
+    env: () => ({ BITPULL_BRIDGE_URL: `http://127.0.0.1:${boundPort}`, BITPULL_BRIDGE_TOKEN: bridge.token }),
+    bridge: async () => {
+      const out: Record<string, Buffer> = {};
+      for (const f of ["package.json", "extension.js"]) {
+        const data = await uiAsset(`vscode-bridge/${f}`);
+        if (data) out[f] = data;
+      }
+      return out;
+    },
+    port: () => ctx.config.vscode?.port,
+    language: () => ctx.config.language,
+    onPort: (port) => {
+      ctx.config.vscode = { ...ctx.config.vscode, port };
+      void ctx.save();
+    },
+  });
+  /** VS Code's door keeps one port (its settings live in the window, per address); chosen the first time. */
+  const vscodePort = async () => {
+    if (!ctx.config.vscode?.port) {
+      const port = await new Promise<number>((resolve, reject) => {
+        const s = netServer();
+        s.on("error", reject);
+        s.listen(0, "127.0.0.1", () => {
+          const p = (s.address() as { port: number }).port;
+          s.close(() => resolve(p));
+        });
+      });
+      ctx.config.vscode = { ...ctx.config.vscode, port };
+      // Kept in memory even if it cannot be written now: it is saved with the next change.
+      await Promise.resolve(ctx.save?.()).catch(() => undefined);
+    }
+    return ctx.config.vscode!.port!;
+  };
+  const vsState = { state: "idle" as "idle" | "installing" | "starting" | "ready" | "failed", progress: 0, error: null as string | null };
+  const vscodeStatus = () => {
+    const info = vscodium.info;
+    return {
+      supported: !!vscodiumTarget(),
+      enabled: ctx.config.vscode?.enabled === true,
+      installed: vscodiumInstalled(),
+      state: info ? "ready" : vsState.state === "ready" ? "idle" : vsState.state,
+      progress: vsState.progress,
+      error: vsState.error,
+      // On 127.0.0.1 (the dashboard's own site, so the browser keeps VS Code's access cookie inside the window);
+      // the dashboard's cookie is HttpOnly, for /ui/ only, so VS Code never sees it.
+      url: info ? `http://127.0.0.1:${info.port}/${info.secret}/?tkn=${info.token}` : null,
+      port: info?.port ?? null,
+    };
+  };
+  const startVscode = () => {
+    if (vscodium.info || vsState.state === "installing" || vsState.state === "starting") return;
+    vsState.error = null;
+    void (async () => {
+      try {
+        if (!vscodiumInstalled()) {
+          vsState.state = "installing";
+          await installVscodium((p) => (vsState.progress = p));
+        }
+        vsState.state = "starting";
+        bridge.reset();
+        await vscodium.start();
+        vsState.state = "ready";
+      } catch (err) {
+        vsState.state = "failed";
+        vsState.error = (err as Error).message.slice(0, 300);
+      }
+    })();
+  };
+  const browser = new BrowserBridge({ config: () => ctx.config, save: () => ctx.save() });
+  const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort() });
   // What the app's chat changes in the schedule is marked as the chat's.
   const assistant = new Assistant(ctx, (route, body) => routes[route]!(route.startsWith("POST /api/schedule/save") ? { ...(body as object), by: "chat" } : (body ?? {})), hooks.assistant);
 
@@ -614,6 +1137,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       // Blocks DNS-rebinding: only requests addressed to localhost are served.
       if (!allowedHost(req.headers.host)) return send(res, 403, { error: "forbidden_host" });
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
+      // Any page request counts as the person using BitPull, except the app's own question about updates.
+      if (url.pathname !== "/api/update/safe") lastUse = Date.now();
 
       // The pages: each with its own nonce, under a policy that runs no script from elsewhere.
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/ide")) {
@@ -621,7 +1146,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         const html = url.pathname === "/" ? await dashboardHtml() : ide && withBuild(ide, await uiBuild(APP_VERSION));
         if (!html) return send(res, 404, { error: "not_found" });
         const n = nonce();
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", "content-security-policy": contentPolicy(n, { ide: url.pathname === "/ide" }), "referrer-policy": "no-referrer" });
+        // VS Code's port is only allowed in the page's rules: without one (or if it cannot be saved), the classic editor stays.
+        const vsPort = url.pathname === "/ide" && ctx.config.vscode?.enabled === true && vscodiumTarget() ? await vscodePort().catch(() => undefined) : undefined;
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store", "content-security-policy": contentPolicy(n, { ide: url.pathname === "/ide", vscodePort: vsPort }), "referrer-policy": "no-referrer" });
         return res.end(withNonce(html, n));
       }
       // The editor's files: only for a page that showed the token (it got a cookie for this).
@@ -698,6 +1225,65 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         return send(res, 404, { error: { message: "not found" } });
       }
 
+      // The browser extension asking to be joined: a code that the person confirms in the app (no token yet).
+      if (req.method === "POST" && url.pathname === "/api/browser/pair") return send(res, 200, browser.pairRequest((await readJson(req)) as never));
+      if (req.method === "POST" && url.pathname === "/api/browser/pair/status") return send(res, 200, browser.pairStatus((await readJson(req)) as never));
+      // BitPull's extension inside VSCodium: its own token, only these addresses, only from this computer.
+      if (url.pathname.startsWith("/bridge/")) {
+        const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
+        if (!local || !safeEqual(String(req.headers["x-bitpull-bridge"] ?? ""), bridge.token)) return send(res, 401, { error: "unauthorized" });
+        const body = req.method === "POST" ? ((await readJson(req)) as Record<string, unknown>) : {};
+        if (req.method === "GET" && url.pathname === "/bridge/poll") return send(res, 200, { cmd: await bridge.poll() });
+        if (req.method === "POST" && url.pathname === "/bridge/event") {
+          const type = body.type === "ask" || body.type === "ready" ? body.type : "active";
+          return send(res, 200, bridge.event({ type, path: body.path as string, line: body.line as number, selection: body.selection as string, folder: body.folder as string }));
+        }
+        if (req.method === "POST" && url.pathname === "/bridge/complete") {
+          const r = z.object({ prefix: z.string().max(200_000), suffix: z.string().max(200_000).default(""), path: z.string().max(1000).optional(), language: z.string().max(60).optional() }).parse(body);
+          return send(res, 200, await inlineComplete(ctx.config.ollamaUrl, completionSettings(ctx.config.completion), r));
+        }
+        // VS Code's AI buttons, with the model chosen in BitPull's panel.
+        if (req.method === "POST" && (url.pathname === "/bridge/commit-message" || url.pathname === "/bridge/resolve-conflict" || url.pathname === "/bridge/inline-edit")) {
+          if (!bridge.model) return send(res, 400, { error: "project_needs_model" });
+          const folder = String(body.folder ?? "");
+          const one = { ...bridge.model, folder, remoteConfirmed: body.remoteConfirmed === true };
+          try {
+            const r =
+              url.pathname === "/bridge/commit-message"
+                ? await projects.commitMessage(one as never)
+                : url.pathname === "/bridge/inline-edit"
+                  ? await projects.inlineEdit({ ...one, path: body.path, selection: body.selection, instruction: body.instruction, context: body.context })
+                  : await projects.resolveConflict({ ...one, path: String(body.path ?? "") } as never);
+            return send(res, 200, r);
+          } catch (err) {
+            return send(res, 400, { error: (err as Error).message.slice(0, 300) });
+          }
+        }
+        if (req.method === "GET" && url.pathname === "/bridge/strings") {
+          // The words the extension shows, in the person's language (its own and BitPull's error messages).
+          const read = async (lang: string) => JSON.parse(((await uiAsset(`i18n/${lang}.json`)) ?? Buffer.from("{}")).toString()) as Record<string, string>;
+          const en = await read("en");
+          const mine = { ...en, ...(await read(/^[a-z]{2}$/.test(ctx.config.language ?? "") ? ctx.config.language! : "en").catch(() => ({}))) };
+          const strings = Object.fromEntries(Object.entries(mine).filter(([k]) => k.startsWith("vsx.") || k.startsWith("pj.err.")));
+          return send(res, 200, { strings, theme: bridge.theme, model: bridge.model ? { label: bridge.model.label, leaves: !!bridge.model.paid || !!bridge.model.rented || bridge.model.placement !== "mine" } : null });
+        }
+        if (req.method === "POST" && url.pathname === "/bridge/next-edit") return send(res, 200, await nextEdit(ctx.config.ollamaUrl, completionSettings(ctx.config.completion), NextEditBody.parse(body)));
+        if (req.method === "GET" && url.pathname === "/bridge/before") {
+          const o = await projects.original({ id: url.searchParams.get("id") ?? "", path: url.searchParams.get("path") ?? "" });
+          return send(res, 200, { before: o.before ?? "" });
+        }
+        if (req.method === "GET" && url.pathname === "/bridge/setup") {
+          const cmd = bridge.pendingSetup;
+          bridge.pendingSetup = null;
+          return send(res, 200, { cmd });
+        }
+        if (req.method === "POST" && url.pathname === "/bridge/applied") {
+          const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(10_000, Math.floor(v))) : 0);
+          bridge.event({ type: "applied", done: { settings: n(body.settings), extensions: n(body.extensions), of: n(body.of), keybindings: n(body.keybindings) } });
+          return send(res, 200, { ok: true });
+        }
+        return send(res, 404, { error: "not_found" });
+      }
       if (!safeEqual(String(req.headers["x-bitpull-token"] ?? ""), ctx.config.controlToken)) return send(res, 401, { error: "unauthorized" });
       // A file dropped on the window, for the chat: only one that was dropped, for a few minutes.
       if (req.method === "GET" && url.pathname === "/api/drop/file") {
@@ -717,7 +1303,11 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         const stop = new AbortController();
         const keep = keepTurn(body);
         if (keep?.turn) chatTurns.set(keep.turn, stop);
-        res.on("close", () => !res.writableEnded && stop.abort());
+        const since = Date.now();
+        if (keep) answering.set(keep.chat, { since, ...(keep.turn ? { turn: keep.turn } : {}) });
+        // A page that went away (Projects opened) does not stop the answer: the computer keeps it in the chat.
+        // "Stop" goes through /api/chat/cancel with the turn.
+        res.on("close", () => !res.writableEnded && !keep && stop.abort());
         res.writeHead(200, { "content-type": "application/x-ndjson", "x-content-type-options": "nosniff", "cache-control": "no-store" });
         const started = Date.now();
         let text = "";
@@ -733,6 +1323,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
           if (!stop.signal.aborted) res.write(`${JSON.stringify({ error: (err as Error).message })}\n`);
         } finally {
           if (keep?.turn) chatTurns.delete(keep.turn);
+          if (keep && answering.get(keep.chat)?.since === since) answering.delete(keep.chat);
         }
         // From a phone: the answer is saved here before the page hears it is complete.
         const last = finished as { tokensPerSecond?: unknown } | null;
@@ -744,23 +1335,50 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!handler) return send(res, 404, { error: "not_found" });
       // Only the name of the action, and only if the person turned the statistics on.
       if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
-      return send(res, 200, await handler(req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" ? 40_000_000 : undefined) : {}));
+      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : undefined) : {};
+      if (req.headers["x-bitpull-keepalive"] !== "1") return send(res, 200, await handler(input));
+      // The desktop window gives up on a request silent for 60 seconds ("BitPull does not answer" while a rented
+      // GPU was starting, ~4 minutes: owner's report, 2026-11-29). For pages that ask: after 15 seconds the
+      // answer starts, with spaces (JSON allows them) every 15 seconds; a failure then comes as { failed }.
+      let early = false;
+      let beat: NodeJS.Timeout | null = null;
+      const every = Number(process.env.BITPULL_KEEPALIVE_MS) || 15_000;
+      const wait = setTimeout(() => {
+        early = true;
+        res.writeHead(200, { "content-type": "application/json", "x-content-type-options": "nosniff", "cache-control": "no-store" });
+        res.write(" ");
+        beat = setInterval(() => res.write(" "), every);
+      }, every);
+      try {
+        const out = await handler(input);
+        clearTimeout(wait);
+        if (!early) return send(res, 200, out);
+        return void res.end(JSON.stringify(out));
+      } catch (err) {
+        clearTimeout(wait);
+        if (!early) throw err;
+        const [status, body] = failure(err);
+        return void res.end(JSON.stringify({ ...body, failed: status }));
+      } finally {
+        if (beat) clearInterval(beat);
+      }
     } catch (err) {
-      if (err instanceof z.ZodError) return send(res, 400, { error: "invalid_request", details: err.issues.map((i) => i.message) });
-      if (err instanceof ToolError || err instanceof ApiError) return send(res, 400, { error: err.message });
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return send(res, 400, { error: "not found on disk" });
-      console.error(err);
-      return send(res, 500, { error: "internal" });
+      const [status, body] = failure(err);
+      return send(res, status, body);
     }
   });
   server.on("upgrade", (req, socket, head) => {
-    if (!terminal.handleUpgrade(req, socket, head)) socket.destroy();
+    if (!browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
   });
   const stopUsage = startUsageReports(ctx);
   server.on("close", () => {
     stopUsage();
     scheduler.stop();
     terminal.close();
+    lsp.close();
+    clearInterval(hookTimer);
+    vscodium.stop();
+    browser.close();
     preview.close();
     remote.stop();
   });

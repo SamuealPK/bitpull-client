@@ -23,8 +23,10 @@ async function start(replies: string[], terminal = true) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-quick-")));
   const seen: { role: string; content: string }[][] = [];
   const script = [...replies];
+  let answer: ((messages: { role: string; content: string }[]) => string) | null = null;
   const model: ProjectOptions["model"] = async (r) => {
     seen.push(r.messages);
+    if (answer) return { content: answer(r.messages) };
     return { content: script.shift() ?? '{"action":"done","message":"finished"}' };
   };
   const config = { folders: [root], controlToken: "secret-token", controlPort: 0, lending: { sandbox: "auto" }, terminal: { enabled: terminal } };
@@ -45,7 +47,7 @@ async function start(replies: string[], terminal = true) {
       await new Promise((r) => setTimeout(r, 15));
     }
   };
-  return { root, seen, api, open, until, config };
+  return { root, seen, api, open, until, config, reply: (f: (messages: { role: string; content: string }[]) => string) => void (answer = f) };
 }
 
 const skill = (dir: string, name: string, text: string) => {
@@ -188,6 +190,22 @@ describe("session commands", () => {
     expect((await p.api("/api/projects/context", { id })).body.messages).toBe(2);
     expect((await p.api("/api/projects/state", { id, after: 0 })).body.events.some((e: any) => e.kind === "notice" && e.code === "compacted")).toBe(true);
     expect((await p.api("/api/projects/rename", { id, title: "Login\u0007 fix" })).body.title).toBe("Login fix");
+  });
+
+  it("a long session summarises its older part by itself and keeps the last messages", async () => {
+    const p = await start([]);
+    // Summaries answer as summaries, every other step is done.
+    p.reply((messages) => (/Summarise this for yourself/.test(messages.at(-1)!.content) ? "SUMMARY-OF-THE-START" : '{"action":"done","message":"ok"}'));
+    const id = await p.open();
+    for (let i = 1; i <= 6; i++) {
+      await p.api("/api/projects/send", { id, text: `part ${i} ${"x".repeat(6000)}` });
+      await p.until(id, ["done"]);
+    }
+    expect(p.seen.some((m) => /Summarise this for yourself/.test(m.at(-1)!.content))).toBe(true);
+    const last = p.seen.at(-1)!;
+    expect(last[0]!.content).toContain("SUMMARY-OF-THE-START");
+    expect(last.at(-1)!.content).toContain("part 6");
+    expect((await p.api("/api/projects/state", { id, after: 0 })).body.events.some((e: any) => e.kind === "notice" && e.code === "compacted")).toBe(true);
   });
 
   it("/btw answers on the side and leaves the conversation as it was", async () => {

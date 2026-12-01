@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "Lets the AI in your BitPull app read and use the sites you allow, in its own tab. Speaks only to the app on this computer."
+  },
+  "intro": {
+    "message": "Join this browser to the BitPull app on this computer, so its AI can use the sites you allow."
+  },
+  "link": {
+    "message": "Join to BitPull"
+  },
+  "confirmInApp": {
+    "message": "Confirm in the BitPull app that the code is the same:"
+  },
+  "waiting": {
+    "message": "Waiting for your confirmation in the app…"
+  },
+  "connected": {
+    "message": "Joined to BitPull."
+  },
+  "linkedOffline": {
+    "message": "Joined to BitPull (the app is not open right now)."
+  },
+  "howItWorks": {
+    "message": "The AI works in a tab grouped as “BitPull”, only on the sites you allow in the chat. Closing Chrome’s bar stops it."
+  },
+  "unlink": {
+    "message": "Unlink"
+  },
+  "noApp": {
+    "message": "The BitPull app does not answer: open it on this computer and try again."
+  },
+  "denied": {
+    "message": "Refused in the app."
+  },
+  "expired": {
+    "message": "The code expired: try again."
+  },
+  "advanced": {
+    "message": "Advanced"
+  },
+  "port": {
+    "message": "App port"
+  }
+}

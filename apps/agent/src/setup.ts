@@ -10,6 +10,7 @@ import { modelsFor, type Platform } from "@bitpull/core";
 import { installLemonade, lemonade, lemonadeAsset, lemonadeExe } from "./lemonade.js";
 import { DOCKER_LOGIN_BROKEN, lastSandboxCheck } from "./sandbox.js";
 import { ollamaModels } from "./worker.js";
+import { managedOllama, managedOllamaExe } from "./ollama.js";
 
 const exec = promisify(execFile);
 
@@ -142,6 +143,11 @@ export interface Task {
 /** Long operations started from the dashboard (downloads, model pulls), with their progress. */
 const tasks = new Map<string, Task>();
 export const listTasks = () => [...tasks.values()];
+/** A task started elsewhere (Ollama put in place for Tab completion), shown with the others. */
+export function addTask(task: Task): Task {
+  tasks.set(task.id, task);
+  return task;
+}
 
 export async function setupStatus(ollamaUrl: string) {
   const os = platform();
@@ -155,6 +161,7 @@ export async function setupStatus(ollamaUrl: string) {
   const ollamaRunning = (await fetch(new URL("/api/version", ollamaUrl), { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false));
   const ollamaInstalled =
     ollamaRunning ||
+    !!managedOllamaExe() ||
     (await has("ollama")) ||
     (os === "darwin" && existsSync("/Applications/Ollama.app")) ||
     (os === "win32" && windowsCandidates().ollama.some((d) => existsSync(join(d, "ollama.exe"))));
@@ -188,6 +195,31 @@ export async function setupStatus(ollamaUrl: string) {
 /** Opens a web page in the default browser. */
 export function openInBrowser(url: string) {
   openFile(url);
+}
+
+/** The desktop app's id, as the system knows it (tauri.conf.json "identifier"). */
+export const APP_BUNDLE_ID = "app.bitpull.desktop";
+
+/**
+ * A microphone refused by mistake (owner's report, 2026-11-29): on macOS the system forgets that answer for
+ * BitPull only, so the next request asks again. Elsewhere there is nothing to forget: the settings open.
+ */
+export async function resetMicrophone(): Promise<{ reset: boolean }> {
+  if (platform() !== "darwin") return { reset: false };
+  try {
+    await exec("tccutil", ["reset", "Microphone", APP_BUNDLE_ID], { timeout: 10_000 });
+    return { reset: true };
+  } catch {
+    return { reset: false };
+  }
+}
+
+/** The system's microphone settings, where BitPull can be allowed by hand. */
+export function openMicrophoneSettings() {
+  if (platform() === "darwin") openFile("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+  else if (platform() === "win32") openFile("ms-settings:privacy-microphone");
+  else return { opened: false };
+  return { opened: true };
 }
 
 function openFile(path: string) {
@@ -224,8 +256,68 @@ export function downloadInstaller(inst: Installer): Task {
   return task;
 }
 
+/** Ollama installed by the person (the app on macOS or Windows, or the command on the PATH). */
+export function officialOllama(): boolean {
+  const os = platform();
+  return (os === "darwin" && existsSync("/Applications/Ollama.app")) || (os === "win32" && windowsCandidates().ollama.some((d) => existsSync(join(d, "ollama.exe"))));
+}
+
+/** Docker's engine answers (not only its window): the server's version, or null. */
+export async function dockerEngine(run: typeof exec = exec): Promise<string | null> {
+  try {
+    const { stdout } = await run("docker", ["version", "--format", "{{.Server.Version}}"], { timeout: 10_000, windowsHide: true });
+    return String(stdout).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function waitFor(check: () => Promise<unknown>, ms: number, every = 3000): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, every))) if (await check()) return true;
+  return !!(await check());
+}
+
+/**
+ * Starts Docker and says whether its engine really answers. Docker Desktop can stay open with its engine dead
+ * (seen on the owner's Mac, 2026-11-28: open for 11 days, "open -a Docker" only showed the window, and even
+ * "docker desktop restart" could not stop it): then it is closed, by force if needed, and opened again.
+ * Nothing runs in a dead engine, so nothing is lost.
+ */
+export async function startDocker(o: { run?: typeof exec; launch?: () => void; restart?: () => Promise<void>; firstWait?: number; restartWait?: number } = {}): Promise<{ running: boolean; restarted: boolean; detail: string }> {
+  const engine = () => dockerEngine(o.run);
+  if (await engine()) return { running: true, restarted: false, detail: "Docker's engine was already running." };
+  (o.launch ?? (() => startApp("docker")))();
+  if (await waitFor(engine, o.firstWait ?? 45_000)) return { running: true, restarted: false, detail: "Docker started; its engine answers." };
+  if (platform() === "linux" && !o.restart) return { running: false, restarted: false, detail: "On Linux start Docker with: sudo systemctl start docker" };
+  await (o.restart ?? restartDockerDesktop)().catch(() => undefined);
+  if (await waitFor(engine, o.restartWait ?? 120_000)) return { running: true, restarted: true, detail: "Docker Desktop was stuck (its engine did not answer): it was closed and opened again, and its engine now answers." };
+  return { running: false, restarted: true, detail: "Docker Desktop did not start its engine even after a restart. Open Docker Desktop and read its message (an update to install, terms to accept, not enough disk space), or restart the computer." };
+}
+
+/** Closes Docker Desktop (by force when it does not answer) and opens it again. */
+async function restartDockerDesktop() {
+  const quiet = (cmd: string, args: string[]) => exec(cmd, args, { timeout: 30_000, windowsHide: true }).catch(() => undefined);
+  if (platform() === "darwin") {
+    await quiet("osascript", ["-e", 'quit app "Docker Desktop"']);
+    await quiet("osascript", ["-e", 'quit app "Docker"']);
+    await new Promise((r) => setTimeout(r, 8000));
+    await quiet("pkill", ["-TERM", "-f", "/Applications/Docker.app/"]);
+    await new Promise((r) => setTimeout(r, 4000));
+    await quiet("pkill", ["-KILL", "-f", "/Applications/Docker.app/"]);
+    await new Promise((r) => setTimeout(r, 2000));
+  } else if (platform() === "win32") {
+    await quiet("docker", ["desktop", "stop", "--force"]);
+    await quiet("taskkill", ["/F", "/IM", "Docker Desktop.exe"]);
+    await quiet("taskkill", ["/F", "/IM", "com.docker.backend.exe"]);
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+  startApp("docker");
+}
+
 /** Starts Docker Desktop or Ollama when they are installed but not running. */
-export function startApp(id: "docker" | "ollama") {
+export function startApp(id: "docker" | "ollama", ollamaUrl = "http://127.0.0.1:11434") {
+  // The Ollama BitPull put in ~/.bitpull runs under the agent, without a window.
+  if (id === "ollama" && managedOllamaExe() && !officialOllama()) return void managedOllama.start(ollamaUrl);
   if (platform() === "darwin") spawn("open", ["-a", id === "docker" ? "Docker" : "Ollama"], { stdio: "ignore", detached: true }).unref();
   else if (platform() === "win32") {
     const c = windowsCandidates();

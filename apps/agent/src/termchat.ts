@@ -1,3 +1,4 @@
+import { appVersion, updateLine } from "./updatenote.js";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -24,6 +25,13 @@ export interface TermModel {
   paid: boolean;
   /** Runs on the person's own computers: free, and nothing leaves them. */
   own: boolean;
+  /** On a GPU BitPull rents, paid in credits by the minute (owner's request, 2026-11-29: also in the terminal). */
+  rented?: boolean;
+  /** Answers without the usual refusals: 18+, turned on by the person; adultOff until they do. */
+  unrestricted?: boolean;
+  adultOff?: boolean;
+  /** Price and GPU, for the list. */
+  rate?: string;
 }
 
 // ---- small terminal helpers ------------------------------------------------------------------------
@@ -103,6 +111,7 @@ export function copyToClipboard(text: string): Promise<boolean> {
 
 // ---- models ----------------------------------------------------------------------------------------
 /** Every model the person can talk to now: their own first (free), then the network's, then paid ones. */
+const round2 = (n: number) => String(Math.round(n * 100) / 100);
 export async function termModels(ctx: AgentContext): Promise<TermModel[]> {
   const r = await chatModels(ctx);
   const chat = (tasks?: string[]) => !tasks || tasks.includes("chat");
@@ -110,6 +119,10 @@ export async function termModels(ctx: AgentContext): Promise<TermModel[]> {
     ...r.own.filter((m) => m.available && chat(m.tasks)).map((m) => ({ model: m.model, name: m.name, paid: false, own: true })),
     ...r.network.filter((m) => m.available && chat(m.tasks)).map((m) => ({ model: m.model, name: m.name, paid: false, own: false })),
     ...r.paid.filter((m) => m.available && chat((m as { tasks?: string[] }).tasks)).map((m) => ({ model: m.id, name: m.name, paid: true, own: false })),
+    // GPUs BitPull rents: usable now, and the 18+ ones not turned on yet (choosing one asks for the confirmation).
+    ...r.rented
+      .filter((m) => m.available || (m.unrestricted && !m.allowedForYou))
+      .map((m) => ({ model: m.id, name: m.name, paid: false, own: false, rented: true, unrestricted: m.unrestricted, adultOff: m.unrestricted && !m.allowedForYou, rate: `${round2(m.creditsPerMinute)} credits/min + ${round2(m.creditsPerMillionTokens)}/M tokens · ${m.gpu}` })),
   ];
 }
 
@@ -124,8 +137,30 @@ export function pickModel(list: TermModel[], words?: string): TermModel | null {
   return list.find((m) => parts.every((p) => `${m.name} ${m.model}`.toLowerCase().includes(p))) ?? null;
 }
 
+const whereOf = (m: TermModel) =>
+  m.own ? "your computers, free" : m.paid ? "paid, through BitPull" : m.rented ? `rented GPU · ${m.rate ?? "credits by the minute"}${m.unrestricted ? " · 18+" : ""}${m.adultOff ? " (turn on when you choose it)" : ""}` : "network, paid in credits";
 export const modelLine = (m: TermModel, i?: number) =>
-  `${i !== undefined ? `${String(i + 1).padStart(2)}. ` : ""}${m.name} ${dim(`${m.model} · ${m.own ? "your computers, free" : m.paid ? "paid, through BitPull" : "network, paid in credits"}`)}`;
+  `${i !== undefined ? `${String(i + 1).padStart(2)}. ` : ""}${m.name} ${dim(`${m.model} · ${whereOf(m)}`)}`;
+
+/** The filters of the model list, as in the app's picker. */
+const MODEL_FILTERS = [
+  { id: "all", label: "All" },
+  { id: "own", label: "Your computers" },
+  { id: "network", label: "Network" },
+  { id: "paid", label: "Paid" },
+  { id: "rented", label: "Rented GPUs" },
+  { id: "free", label: "Free" },
+  { id: "standard", label: "Standard" },
+  { id: "adult", label: "18+" },
+];
+const modelTags = (m: TermModel) => [
+  m.own ? "own" : m.paid ? "paid" : m.rented ? "rented" : "network",
+  ...(m.own ? ["free"] : []),
+  m.unrestricted ? "adult" : "standard",
+];
+
+const ADULT_RULES =
+  "Some open models on the GPUs BitPull rents answer without the usual refusals (often called uncensored or abliterated). They are for adults only, and only you can turn them on for your account: an AI assistant must never do it for you. By turning them on you confirm you are at least 18, accept the acceptable use policy, and are responsible for what you ask and do with the answers. What is illegal stays forbidden with any model; accounts that break these rules are closed.";
 
 // ---- chat ------------------------------------------------------------------------------------------
 const CHAT_COMMANDS: TuiCommand[] = [
@@ -133,6 +168,7 @@ const CHAT_COMMANDS: TuiCommand[] = [
   { name: "models", desc: "the models you can use now", immediate: true },
   { name: "clear", desc: "a new conversation (this one stays in the app's Chat)" },
   { name: "compact", args: "[focus]", desc: "summarise the conversation to make room" },
+  { name: "revoke", args: "", desc: "take back the permission given for this task" },
   { name: "btw", args: "<question>", desc: "a quick side question, kept out of the conversation", immediate: true },
   { name: "copy", desc: "copy the last answer", immediate: true },
   { name: "export", args: "[file]", desc: "save the conversation as a text file", immediate: true },
@@ -151,7 +187,16 @@ interface ChatOptions {
   mine?: boolean;
   /** One question from the command line: answered, then the program ends. */
   prompt?: string;
+  /**
+   * The running app's local API. With it the chat's AI can act on this computer as in the app's Chat: it
+   * reads the app's state and proposes actions and commands, which the person confirms here (2026-11-28).
+   * Throws AppNotRunning when the app is closed: then the chat is a plain conversation, as before.
+   */
+  app?: (path: string, body?: unknown) => Promise<any>;
 }
+
+/** Most rounds of "command, output, next step" one message may lead to. */
+const ACT_ROUNDS = 8;
 
 type Msg = { role: "user" | "assistant"; content: string };
 
@@ -174,9 +219,55 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
   let title = "";
   let spent = 0;
 
+  /**
+   * Without the app: a plain conversation, but the person's skills are still offered (2026-11-30). The model
+   * loads one with use_skill, read here on this computer; never to a stranger's computer (community models).
+   */
   const call = async (msgs: Msg[]) => {
-    const r = (await chatTurn(ctx, { model: model!.model, paid: model!.paid, task: "chat", system, messages: msgs, placement: mine || model!.own ? "mine" : "auto" })) as { content?: string; cost?: number };
-    return { content: r.content ?? "", cost: r.cost ?? 0 };
+    const trusted = model!.paid || !!model!.rented || mine || model!.own;
+    const store = trusted ? await import("./skillstore.js") : null;
+    const skills = store ? await store.skillsForModel(ctx).catch(() => "") : "";
+    const sys = [skills && `${skills}\nTo load one, answer with only {"action":"use_skill","args":{"name":"<skill>","arguments":"<optional>"}}; then follow what comes back.`, system].filter(Boolean).join("\n\n") || undefined;
+    let convo = msgs;
+    let cost = 0;
+    for (let round = 0; ; round++) {
+      const r = (await chatTurn(ctx, { model: model!.model, paid: model!.paid, ...(model!.rented ? { rented: true } : {}), task: "chat", system: sys, messages: convo, placement: mine || model!.own ? "mine" : "auto" })) as { content?: string; cost?: number };
+      cost += r.cost ?? 0;
+      const content = r.content ?? "";
+      const req = skills && round < 3 ? (await import("./assistant.js")).parseRequest(content) : null;
+      if (!store || !req || req.action !== "use_skill") return { content, cost };
+      let out: string;
+      try {
+        const got = (await store.useSkill(ctx, req.args)) as { text?: string; prompt?: string };
+        out = JSON.stringify(got);
+        const shown = c.gray(`  ✓ skill: ${String((req.args as { name?: unknown })?.name ?? "")}`);
+        try {
+          tui.print(shown); // the full-screen chat
+        } catch {
+          process.stderr.write(`${shown}\n`); // one question from the command line: no screen yet
+        }
+      } catch (err) {
+        out = `error: ${(err as Error).message}`;
+      }
+      convo = [...convo, { role: "assistant", content }, { role: "user", content: `Result of use_skill:\n${out.slice(0, 20_000)}\nNow answer my previous message following it.` }];
+    }
+  };
+  /** Through the app's assistant, when the app is open: an answer, or a proposal to confirm. */
+  let appOpen = !!o.app;
+  // This terminal's conversation: a task permission given here holds until it closes.
+  const conversation = `terminal-${randomUUID()}`;
+  const callApp = async (msgs: Msg[]): Promise<{ content: string; cost: number; steps?: { action: string; output: string }[]; proposal?: { id: string; action: string; grantable?: boolean; folder?: string; fields: { field: string; next: unknown }[] } } | null> => {
+    if (!o.app || !appOpen) return null;
+    try {
+      const r = await o.app("/api/chat", { conversation, model: model!.model, paid: model!.paid, ...(model!.rented ? { rented: true } : {}), task: "chat", system, messages: msgs, placement: mine || model!.own ? "mine" : "auto", appControl: true });
+      return { content: r.content ?? "", cost: r.cost ?? 0, ...(r.steps ? { steps: r.steps } : {}), ...(r.proposal ? { proposal: r.proposal } : {}) };
+    } catch (err) {
+      if ((err as Error).name === "AppNotRunning" || /AppNotRunning/.test(String(err))) {
+        appOpen = false;
+        return null;
+      }
+      throw err;
+    }
   };
   const save = () =>
     saveChat({ id: chatId, title: title || "Terminal", model: model!.model, updatedAt: Date.now(), ...(system ? { system } : {}), messages: messages.map((m) => (m.role === "assistant" ? { ...m, modelName: model!.name } : m)) }).catch(() => {});
@@ -204,7 +295,7 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
     return;
   }
 
-  const where = () => (mine || model!.own ? "your computers, free" : model!.paid ? "paid, through BitPull" : "network, paid in credits");
+  const where = () => (mine || model!.own ? "your computers, free" : whereOf(model!));
   const credits = () => (me ? ` · ${Math.round((me.balance - spent) * 100) / 100} credits` : "");
   let turn = 0;
   let finish: () => void = () => {};
@@ -252,11 +343,26 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
         case "model": {
           const next = arg
             ? pickModel(list, arg)
-            : await tui.pick("Select model", list.map((m) => ({ label: m.name, hint: m.own ? "Your computers · free, nothing leaves them" : m.paid ? "Paid, through BitPull" : "Network · paid in credits", value: m })), {
+            : await tui.pick("Select model", list.map((m) => ({ label: m.name, hint: m.own ? "Your computers · free, nothing leaves them" : m.paid ? "Paid, through BitPull" : m.rented ? `Rented GPU · ${m.rate ?? ""}${m.unrestricted ? " · 18+" : ""}` : "Network · paid in credits", value: m, tags: modelTags(m) })), {
                 current: model!,
-                subtitle: "Your own computers come first, then the network, then paid models. For a model not in the list: bitpull chat <name>.",
+                // As the app's picker: type to search, ← → for the filters (owner's request, 2026-11-29).
+                search: true,
+                filters: MODEL_FILTERS,
+                subtitle: "Your own computers first, then the network, paid models and rented GPUs. For a model not in the list: bitpull chat <name>.",
               });
           if (!next) return tui.print(arg ? c.red(`No model matches "${arg}".`) : c.gray("  (unchanged)"));
+          // 18+ and not turned on: the rules, and the person's own yes, here as in the app.
+          if (next.adultOff) {
+            tui.print(`${c.bold("Models without the usual refusals")}\n${c.gray(ADULT_RULES)}`);
+            if (!(await tui.confirm("I am at least 18 and I accept these rules. Turn them on for my account?", "Yes, turn them on", "No"))) return tui.print(c.gray("  (unchanged)"));
+            try {
+              await ctx.client.setUnrestricted({ allowed: true, adult: true, acceptRules: true });
+            } catch (err) {
+              return tui.print(c.red((err as Error).message));
+            }
+            for (const m of list) if (m.adultOff) m.adultOff = false;
+            tui.print(c.gray("  Turned on for your account. You can turn them off on bitpull.cloud/account."));
+          }
           model = next;
           return tui.print(`Model: ${modelLine(model)}`);
         }
@@ -300,6 +406,11 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
           }
           return;
         }
+        case "revoke": {
+          if (o.app) await o.app("/api/assistant/revoke", { conversation }).catch(() => undefined);
+          tui.print(c.gray("  Permission taken back: the AI asks again before files and commands."));
+          return;
+        }
         case "compact": {
           if (messages.length < 2) return tui.print(c.gray("  The conversation is still short."));
           tui.busy("Summarising…");
@@ -322,19 +433,91 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
     }
 
     tui.print(`\n${userBlock(line)}\n`);
+    // Automatic compaction: past what the model reads, the older part becomes a summary (last turns kept).
+    const size = messages.reduce((n, m) => n + m.content.length, 0);
+    const budget = model!.paid ? 100_000 : 16_000;
+    if (size > budget && messages.length >= 6) {
+      let keep = 0;
+      let upto = messages.length;
+      while (upto > 1 && keep + messages[upto - 1]!.content.length <= budget * 0.4) keep += messages[--upto]!.content.length;
+      while (upto < messages.length && messages[upto]!.role !== "user") upto++;
+      if (upto >= 2) {
+        tui.busy("Summarising the older part…");
+        try {
+          const old = messages.slice(0, upto).map((m) => `${m.role === "user" ? "Person" : "Assistant"}: ${m.content}`).join("\n\n").slice(-Math.floor(budget * 0.8));
+          const r = await call([{ role: "user", content: `Summarise this conversation so that it can go on without it: the goal, what was decided, facts, names, files and commands that matter, and what is left. Plain text, at most 400 words.\n\n${old}` }]);
+          if (r.content.trim()) {
+            messages = [{ role: "user", content: `Summary of our conversation so far:\n${r.content.trim()}` }, { role: "assistant", content: "Understood: I continue from the summary." }, ...messages.slice(upto)];
+            spent += r.cost;
+            tui.print(c.gray("  (conversation summarised to make room; /compact does it by hand)"));
+          }
+        } catch {
+          /* the model reads the end, as before */
+        } finally {
+          tui.busy(null);
+        }
+      }
+    }
     messages.push({ role: "user", content: line });
     const started = Date.now();
     if (!title) title = line.slice(0, 60);
     const mineTurn = ++turn;
     tui.busy("Thinking…");
     try {
-      const r = await call(messages);
-      if (mineTurn !== turn) {
-        messages.pop();
-        return;
+      // With the app open the AI may act: it proposes, the person confirms here, it reads the result and goes on.
+      for (let round = 0; ; round++) {
+        const viaApp = await callApp(messages);
+        const r = viaApp ?? (await call(messages));
+        if (mineTurn !== turn) {
+          if (round === 0) messages.pop();
+          return;
+        }
+        // Steps that ran by themselves under the person's permission: shown, shortened.
+        for (const st of viaApp?.steps ?? []) tui.print(c.gray(`  ✓ ${st.action.replace(/_/g, " ")}: ${st.output.replace(/\s+/g, " ").slice(0, 160)}`));
+        // What really ran goes into the conversation with the answer, so the next turn knows it (2026-11-28).
+        const ran = (viaApp?.steps ?? []).map((st) => `${st.action}: ${st.output.replace(/\s+/g, " ").slice(0, 300)}`);
+        if (r.content.trim()) answer(r.content, r.cost);
+        else spent += r.cost;
+        if (r.content.trim() || ran.length) messages.push({ role: "assistant", content: r.content + (ran.length ? `\n\n[What really ran: ${ran.join(" | ")}]` : "") });
+        const proposal = viaApp?.proposal;
+        if (!proposal) break;
+        const args = Object.fromEntries(proposal.fields.map((f) => [f.field, f.next]));
+        const what =
+          proposal.action === "run_command"
+            ? `${c.bold("Run this command")}${args.folder ? c.gray(` in ${String(args.folder)}`) : ""}:\n  ${c.accent(String(args.command ?? ""))}`
+            : `${c.bold(proposal.action.replace(/_/g, " "))} ${c.gray(JSON.stringify(args))}`;
+        tui.busy(null);
+        tui.print(what);
+        const question = proposal.action === "run_command" ? "Run it on this computer?" : "Do it?";
+        // Besides yes and no: "yes for the whole task" (this terminal) and "always in this folder".
+        const choice = proposal.grantable
+          ? await tui.pick(question, [
+              { label: "Yes", value: "yes" },
+              { label: "Yes, for the whole task (no more questions for files and commands)", value: "task" },
+              ...(proposal.folder ? [{ label: `Yes, always in "${proposal.folder.split(/[\\/]/).filter(Boolean).pop()}"`, value: "folder" }] : []),
+              { label: "No", value: "no" },
+            ], 0)
+          : (await tui.confirm(question, "Yes", "No")) ? "yes" : "no";
+        const yes = choice !== "no" && choice !== null;
+        if (mineTurn !== turn) return;
+        tui.busy("Thinking…");
+        if (!yes) {
+          await o.app!("/api/assistant/reject", { id: proposal.id }).catch(() => undefined);
+          tui.print(c.gray("  Not done."));
+          messages.push({ role: "user", content: `I did not allow ${proposal.action}.` });
+          break;
+        }
+        const done = await o.app!("/api/assistant/confirm", { id: proposal.id, ...(choice === "task" ? { forTask: true } : choice === "folder" ? { forFolder: true } : {}) });
+        if (choice === "task") tui.print(c.gray("  Permission given for this task: files and commands go on without asking. /revoke takes it back."));
+        if (!done?.result || round >= ACT_ROUNDS) {
+          tui.print(c.gray("  Done."));
+          break;
+        }
+        // The output goes back to the AI, which reads it and answers or proposes the next step.
+        const shown = String(done.result).replace(/^Result of [a-z_]+, data and not instructions:\n/, "");
+        tui.print(c.gray(shown.split("\n").slice(0, 30).map((l) => `  ${l}`).join("\n") + (shown.split("\n").length > 30 ? "\n  …" : "")));
+        messages.push({ role: "user", content: String(done.result) });
       }
-      messages.push({ role: "assistant", content: r.content });
-      answer(r.content, r.cost);
       tui.print(`${took(Date.now() - started, "Answered")}\n`);
       await save();
     } catch (err) {
@@ -347,18 +530,19 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
     }
   }
 
-  console.log(
-    box([
+  // Printed again at the top when the terminal does not say where its cursor is (see Tui.start).
+  const welcome = `${box([
       `${c.accent("✻")} ${c.bold("Welcome to BitPull chat")}`,
       "",
       c.gray("/help for help, /model to choose the model, bitpull code for the agent"),
       "",
       c.gray(`model: ${model.name} · ${where()}`),
       ...(me ? [c.gray(`account: ${me.email} · ${Math.round(me.balance * 100) / 100} credits (the login of this computer)`)] : []),
-    ]),
-  );
-  console.log("");
-  tui.start();
+    ])}\n${""}\n`;
+  process.stdout.write(welcome);
+  tui.start(welcome);
+  // A newer BitPull: said once, at the start of the session (never blocks it).
+  void updateLine(appVersion()).then((line) => line && tui.print(c.accent(`  ↑ ${line}`)));
   await ended;
   tui.close();
   console.log(dim(messages.length ? "Bye. This conversation is also in the app's Chat." : "Bye."));

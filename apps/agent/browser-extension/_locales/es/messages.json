@@ -1,0 +1,47 @@
+{
+  "name": {
+    "message": "BitPull"
+  },
+  "description": {
+    "message": "Permite que la IA de tu app BitPull lea y use los sitios que autorices, en su propia pestaña. Solo habla con la app de este ordenador."
+  },
+  "intro": {
+    "message": "Conecta este navegador a la app BitPull de este ordenador para que su IA use los sitios que autorices."
+  },
+  "link": {
+    "message": "Conectar a BitPull"
+  },
+  "confirmInApp": {
+    "message": "Confirma en la app BitPull que el código es el mismo:"
+  },
+  "waiting": {
+    "message": "Esperando tu confirmación en la app…"
+  },
+  "connected": {
+    "message": "Conectado a BitPull."
+  },
+  "linkedOffline": {
+    "message": "Conectado a BitPull (la app no está abierta ahora)."
+  },
+  "howItWorks": {
+    "message": "La IA trabaja en una pestaña del grupo “BitPull”, solo en los sitios que autorices en el chat. Al cerrar la barra de Chrome se detiene."
+  },
+  "unlink": {
+    "message": "Desconectar"
+  },
+  "noApp": {
+    "message": "La app BitPull no responde: ábrela en este ordenador y vuelve a intentarlo."
+  },
+  "denied": {
+    "message": "Rechazado en la app."
+  },
+  "expired": {
+    "message": "El código caducó: inténtalo de nuevo."
+  },
+  "advanced": {
+    "message": "Avanzado"
+  },
+  "port": {
+    "message": "Puerto de la app"
+  }
+}

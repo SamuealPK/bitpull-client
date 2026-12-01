@@ -1,6 +1,7 @@
 import { exec } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 import { authorisedFolder, bitpullHome, type Config } from "./config.js";
 import { commandRisk } from "./projects.js";
@@ -16,6 +17,10 @@ import { ToolError } from "./tools.js";
  *   .bitpull/plugins/<p>/skills/<name>/SKILL.md  /p:name, also found by its short name
  *
  * With the same name the person's beats the project's, and a skill beats an older command.
+ *
+ * The same skills written for other tools are read too, so whoever comes from them finds theirs (2026-11-30):
+ *   <project>/.claude/skills, <project>/.agents/skills, ~/.claude/skills, ~/.agents/skills
+ * below BitPull's own folders of the same kind.
  */
 
 export interface Skill {
@@ -25,6 +30,8 @@ export interface Skill {
   argumentHint?: string;
   arguments: string[];
   source: "user" | "project" | "plugin" | "command";
+  /** Written for another tool: "claude" or "agents" (their folders, read as they are). */
+  from?: "claude" | "agents";
   plugin?: string;
   /** Only the person can run it (deploy, commit, messages). */
   disableModelInvocation: boolean;
@@ -100,14 +107,26 @@ async function readSkill(file: string, name: string, source: Skill["source"], pl
   };
 }
 
-async function skillsIn(root: string, source: Skill["source"], plugin?: string): Promise<Skill[]> {
+async function skillsIn(root: string, source: Skill["source"], plugin?: string, from?: Skill["from"]): Promise<Skill[]> {
   const base = join(root, "skills");
   if (!(await isDir(base))) return [];
   const out: Skill[] = [];
   for (const e of await readdir(base, { withFileTypes: true })) {
     if (!e.isDirectory()) continue;
     const s = await readSkill(join(base, e.name, SKILL_FILE), e.name, source, plugin);
-    if (s) out.push(s);
+    if (s) out.push(from ? { ...s, from } : s);
+  }
+  return out;
+}
+
+/** Skill folders of other tools, in the project and the person's home, weakest first. */
+async function otherToolsSkills(project: string | null): Promise<Skill[]> {
+  // Tests point it elsewhere: they never read the person's own folders.
+  const home = process.env.BITPULL_OTHER_TOOLS_HOME ?? homedir();
+  const out: Skill[] = [];
+  for (const [dir, from] of [[".agents", "agents"], [".claude", "claude"]] as const) {
+    if (project) out.push(...(await skillsIn(join(project, dir), "project", undefined, from)));
+    out.push(...(await skillsIn(join(home, dir), "user", undefined, from)));
   }
   return out;
 }
@@ -148,6 +167,7 @@ export async function listSkills(cfg: Config, folder?: string): Promise<Skill[]>
   const projectRoot = project ? join(project, ".bitpull") : null;
   // From the weakest to the strongest: a later one with the same name wins.
   const layers = [
+    ...(await otherToolsSkills(project)),
     ...(projectRoot ? await commandsIn(projectRoot) : []),
     ...(await commandsIn(user)),
     ...(projectRoot ? await pluginsIn(projectRoot) : []),
@@ -247,7 +267,8 @@ export async function expandSkill(cfg: Config, opts: { folder?: string; name: st
   if (shellParts.length && !folder) throw new ToolError("skill_needs_folder");
   // A command that came with a project (or its plugins) runs commands only once the person has said yes
   // to it as it is written: a cloned repository cannot run anything by itself. The person's own are theirs.
-  const own = !relative(bitpullHome(), skill.file).startsWith("..");
+  // A skill installed from the catalog is someone else's work even in the person's folder: it asks too.
+  const own = !relative(bitpullHome(), skill.file).startsWith("..") && !(await (await import("./skillstore.js")).fromCatalog(skill.file));
   if (shellParts.length && !own && !(await trusted()).includes(fingerprint(skill.file, raw))) {
     throw new SkillTrustError(skill.name, shellParts.map((m) => (m[1] ?? m[2] ?? "").trim()));
   }

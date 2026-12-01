@@ -37,11 +37,26 @@ function uiFiles() {
   // The terminal and its component, served the same way.
   out.push(["terminal.js", join(here, "ui", "terminal.js")]);
   out.push(["ide-terminal.js", join(here, "ui", "ide-terminal.js")]);
+  // The language servers' side of the editor.
+  out.push(["ide-lsp.js", join(here, "ui", "ide-lsp.js")]);
+  // BitPull's extension inside the real VS Code (VSCodium) of Projects.
+  for (const f of ["package.json", "extension.js"]) out.push([`vscode-bridge/${f}`, join(here, "ui", "vscode-bridge", f)]);
   // Dropping on the window and the quick commands of the composers, shared by the dashboard and Projects.
   out.push(["drop.js", join(here, "ui", "drop.js")]);
   out.push(["quick.js", join(here, "ui", "quick.js")]);
+  // The model picker of the chats and of Projects.
+  out.push(["modelpicker.js", join(here, "ui", "modelpicker.js")]);
   // The chat's microphone and spoken conversation.
   out.push(["voice.js", join(here, "ui", "voice.js")]);
+  // The skills that come with the app (copied to ~/.bitpull/skills the first time, then the person's).
+  for (const e of readdirSync(join(here, "ui", "bundled-skills"), { withFileTypes: true })) {
+    if (e.isDirectory()) out.push([`bundled-skills/${e.name}/SKILL.md`, join(here, "ui", "bundled-skills", e.name, "SKILL.md")]);
+  }
+  out.push(["bundled-skills/index.json", join(here, "ui", "bundled-skills", "index.json")]);
+  // The Skills page.
+  out.push(["skills.js", join(here, "ui", "skills.js")]);
+  // The computer's files and the copy/paste sheet for a phone.
+  out.push(["pcfiles.js", join(here, "ui", "pcfiles.js")]);
   // The script the preview's proxy adds to the pages of a site under development.
   out.push(["preview-inject.js", join(here, "ui", "preview-inject.js")]);
   // File icon themes (Seti, VS Code's, MIT) and VS Code's codicons for the arrows, with their licences.
@@ -61,6 +76,16 @@ function uiFiles() {
   return out;
 }
 const files = uiFiles();
+// BitPull's browser extension, loaded by hand into Chrome / Edge / Brave until it is in their stores.
+const extDir = join(here, "browser-extension");
+const extFiles = [];
+(function walk(d, rel) {
+  for (const n of readdirSync(d)) {
+    const p = join(d, n);
+    if (statSync(p).isDirectory()) walk(p, rel ? `${rel}/${n}` : n);
+    else extFiles.push([rel ? `${rel}/${n}` : n, p]);
+  }
+})(extDir, "");
 console.log(`Dashboard files: ${files.length}, ${(files.reduce((n, [, p]) => n + statSync(p).size, 0) / 1e6).toFixed(1)} MB`);
 const require = createRequire(import.meta.url);
 // The app version (set from the release tag in CI) is shown in the dashboard.
@@ -111,7 +136,7 @@ if (process.argv.includes("--npm")) {
         description: "BitPull (bitpull.cloud): share signed, AI-readable code, computing power and open AI models with AI tools through MCP. CLI and MCP server.",
         mcpName: "io.github.SamuealPK/bitpull",
         bin: { bitpull: "bitpull.cjs" },
-        files: ["bitpull.cjs", "README.md", "ui"],
+        files: ["bitpull.cjs", "README.md", "ui", "browser-extension"],
         engines: { node: ">=20" },
         homepage: "https://bitpull.cloud",
         repository: { type: "git", url: "git+https://github.com/SamuealPK/bitpull-releases.git" },
@@ -127,6 +152,8 @@ if (process.argv.includes("--npm")) {
     mkdirSync(dirname(join(out, "ui", rel)), { recursive: true });
     copyFileSync(src, join(out, "ui", rel));
   }
+  rmSync(join(out, "browser-extension"), { recursive: true, force: true });
+  cpSync(extDir, join(out, "browser-extension"), { recursive: true });
   console.log(`npm package ready in ${out} (version ${npmVersion}). Publish with: cd ${out} && npm publish`);
   process.exit(0);
 }
@@ -139,6 +166,9 @@ const exe = join(dist, `bitpull-agent-${triple}${process.platform === "win32" ? 
 
 // The dashboard's files travel inside the executable (Node 20.12 or newer reads them with node:sea).
 const assets = Object.fromEntries(files.map(([rel, src]) => [`ui/${rel}`, src]));
+for (const [rel, src] of extFiles) assets[`browser-extension/${rel}`] = src;
+writeFileSync(join(dist, "browser-extension-files.json"), JSON.stringify({ version, files: extFiles.map(([rel]) => rel) }));
+assets["browser-extension/.files"] = join(dist, "browser-extension-files.json");
 writeFileSync(join(dist, "sea-config.json"), JSON.stringify({ main: join(dist, "bitpull-agent.cjs"), output: join(dist, "sea-prep.blob"), disableExperimentalSEAWarning: true, assets }));
 execFileSync(process.execPath, ["--experimental-sea-config", join(dist, "sea-config.json")], { stdio: "inherit" });
 copyFileSync(process.execPath, exe);

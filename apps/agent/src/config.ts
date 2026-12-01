@@ -2,7 +2,7 @@ import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import { generateBoxKeys, generateNodeKeys, type BoxKeys, type NodeKeys } from "@bitpull/core";
+import { generateBoxKeys, generateNodeKeys, type BoxKeys, type GpuClass, type NodeKeys } from "@bitpull/core";
 
 export interface PublishedRepo {
   id: string;
@@ -23,7 +23,7 @@ export interface LendingRules {
   /** Disk space, in GB, that jobs for others may fill with their files; 5 GB always stay free on top. */
   maxDiskGb: number;
   /** GPU class the user declares for this computer. */
-  gpu: "none" | "consumer" | "high" | "datacenter";
+  gpu: GpuClass;
   /** Run container jobs (needs a sandbox runtime: Apple Container, Docker with Kata or gVisor, or Docker). */
   containers: boolean;
   /** Sandbox runtime: "auto" picks the strongest one that passes the isolation probe. */
@@ -41,6 +41,8 @@ export interface LendingRules {
   aiLimits: AiLimits;
   /** Keep the computer awake while it runs a job for someone (the display can still turn off). */
   keepAwake: boolean;
+  /** Lending for a while, then the rules from before again (see lendwindow.ts). */
+  window?: import("./lendwindow.js").LendWindow | null;
 }
 
 export interface AiLimit {
@@ -96,10 +98,39 @@ export interface Config {
   aiControl?: { enabled: boolean; auto: boolean };
   /** The person's own terminal in the dashboard: off until they turn it on. */
   terminal?: { enabled: boolean };
+  /** Tab completion in Projects, with a small local code model (see complete.ts). */
+  completion?: import("./complete.js").CompletionSaved;
+  /** Language servers in Projects (definition, references, rename…): on unless turned off. */
+  lsp?: { enabled?: boolean };
+  /** Content hashes of projects' .bitpull/hooks.json the person said yes to. */
+  trustedHooks?: string[];
+  /** Webhooks that start an agent file of a project on this computer (the address lives on bitpull.cloud). */
+  hooks?: { id: string; name: string; folder: string; agent: string; model: string; modelName?: string; paid?: boolean; rented?: boolean; placement: "auto" | "mine"; reply?: boolean }[];
+  /** The real VS Code in Projects (VSCodium): on unless turned off; its port stays the same (its settings live per address). */
+  vscode?: { enabled?: boolean; port?: number };
   /** The person's phones as screen and keyboard of this computer: off until turned on here. */
   remote?: import("./remote.js").RemoteSettings;
   /** Anonymous usage statistics: off until the person turns them on; a random id, never the account. */
   usageStats?: { enabled: boolean; install?: string };
+  /** false: the app does not install the speech engine and a Whisper model by itself (default on, 2026-11-28). */
+  voiceAuto?: boolean;
+  /**
+   * Folders where the person said "remember it": the chat's AI reads, writes and runs commands there without
+   * asking each time (owner's request, 2026-11-28). Taken back with one click; never money, publishing or sudo.
+   */
+  aiFolderGrants?: string[];
+  /** Skills that came with BitPull and the person removed: never put back (skillstore.ts). */
+  skillsRemoved?: string[];
+  /** BitPull's skills also in Claude Code, Codex and other agents (linked, never copied). On unless false (owner's choice, 2026-11-30). */
+  skillsShare?: boolean;
+  /** The version whose update reminder the person put off ("remind me later"), until their next new chat. */
+  updateLater?: string | null;
+  /** The person's browser joined through BitPull's extension (only the token's hash), see browser.ts. */
+  browserLink?: import("./browser.js").BrowserLink | null;
+  /** Sites where the AI may read and act in that browser, allowed by the person one by one. */
+  browserSites?: string[];
+  /** Times the app tried to set the voice up by itself and failed (it stops at three). */
+  voiceSetupTries?: number;
 }
 
 export const DEFAULT_LENDING: LendingRules = {
@@ -167,12 +198,20 @@ export async function loadConfig(home = bitpullHome()): Promise<Config> {
   if (/^https:\/\/bitpull\.onrender\.com\/?$/.test(cfg.coordinatorUrl)) cfg.coordinatorUrl = "https://bitpull.cloud";
   if (process.env.BITPULL_COORDINATOR) cfg.coordinatorUrl = process.env.BITPULL_COORDINATOR;
   await saveConfig(cfg, home);
+  // A robot's token from the environment (CI): used, never written to the file.
+  const robot = process.env.BITPULL_TOKEN;
+  if (robot && /^[\w-]{20,200}$/.test(robot)) {
+    Object.defineProperty(cfg, "fileToken", { value: cfg.token, enumerable: false, writable: true });
+    cfg.token = robot;
+  }
   return cfg;
 }
 
 export async function saveConfig(cfg: Config, home = bitpullHome()): Promise<void> {
   await mkdir(home, { recursive: true, mode: 0o700 });
-  await writeFile(configPath(home), JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  const robot = process.env.BITPULL_TOKEN;
+  const toSave = robot && cfg.token === robot ? { ...cfg, token: (cfg as { fileToken?: string }).fileToken } : cfg;
+  await writeFile(configPath(home), JSON.stringify(toSave, null, 2), { mode: 0o600 });
 }
 
 /** Where other nodes reach this one: its public address, or the coordinator relay. */
@@ -192,6 +231,12 @@ export function isInside(root: string, path: string): boolean {
  * Returns the real path, or null when it is outside every authorised folder.
  */
 export async function authorisedFolder(cfg: Config, folder: string): Promise<string | null> {
+  // An AI names an authorised folder by its last part ("site"): the one with that name, if only one has it.
+  if (folder && !/[\\/]/.test(folder) && !/^[A-Za-z]:/.test(folder) && folder !== "~") {
+    const named = cfg.folders.filter((f) => f.split(/[\\/]/).filter(Boolean).pop() === folder);
+    if (named.length !== 1) return null;
+    folder = named[0]!;
+  }
   let real: string;
   try {
     real = await realpath(folder);

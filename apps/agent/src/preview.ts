@@ -49,7 +49,9 @@ interface Proxy {
 interface Page {
   id: string;
   ws: WebSocket;
-  proxy: Proxy;
+  /** The site's proxy; null for a page written in the chat (`snippet` is then its id). */
+  proxy: Proxy | null;
+  snippet?: string;
   url: string;
   title: string;
   seen: number;
@@ -63,7 +65,9 @@ export interface DevServer {
   started: number;
   running: boolean;
   output: string;
-  child: ChildProcess;
+  /** The program serving the site; none for BitPull's own server of a static folder. */
+  child?: ChildProcess;
+  stop?: () => void;
   /** The shell could not find the program that starts the site. */
   notFound?: boolean;
 }
@@ -98,6 +102,9 @@ export function injectScript(html: string, key: string): string {
   if (head) return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length);
   const doc = /<html[^>]*>/i.exec(html);
   if (doc) return html.slice(0, doc.index + doc[0].length) + tag + html.slice(doc.index + doc[0].length);
+  // After a doctype, never before it: the page would lose its standards mode.
+  const type = /^\s*<!doctype[^>]*>/i.exec(html);
+  if (type) return type[0] + tag + html.slice(type[0].length);
   return tag + html;
 }
 
@@ -106,14 +113,21 @@ export class PreviewHub {
   private pages = new Map<string, Page>();
   private logs: PreviewLog[] = [];
   private nextLog = 1;
-  private waiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
+  /** Each command waits for the one page it was sent to: another page cannot answer for it. */
+  private waiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout; page: string }>();
   private servers = new Map<string, DevServer>();
   private listeners = new Set<(e: { kind: "open"; url: string; target: string } | { kind: "page" }) => void>();
   /** The address the person or the AI opened last. */
   current: { url: string; target: string } | null = null;
-  /** Pages written by an AI in the chat (an HTML or SVG block), shown on their own address. */
-  private snippets = new Map<string, { html: string; type: string }>();
-  private snippetServer: { server: Server; port: number } | null = null;
+  /** Pages written by an AI in the chat (an HTML or SVG block), shown on their own address, each with its own key. */
+  private snippets = new Map<string, { html: string; type: string; key: string }>();
+  private snippetServer: { server: Server; port: number; wss: WebSocketServer } | null = null;
+  /** What the chat's pages printed (console, errors): apart from the sites' log, which MCP tools read. */
+  private chatLogs: PreviewLog[] = [];
+  /** The page the chat's AI asked to show last (chat_page_show): the chat's preview follows it. */
+  chatShown: { url: string; n: number } | null = null;
+  /** When the app's page last asked for the state: an AI waits for a chat page only when someone shows it. */
+  private watched = 0;
   /** How many times a preview was opened: a page sees that someone (the AI, an MCP tool) opened one. */
   opened = 0;
 
@@ -248,8 +262,10 @@ export class PreviewHub {
     socket.on("error", () => up.destroy());
   }
 
-  private attach(proxy: Proxy, ws: WebSocket) {
-    const page: Page = { id: randomUUID(), ws, proxy, url: "", title: "", seen: Date.now() };
+  private attach(proxy: Proxy | null, ws: WebSocket, snippet?: string) {
+    const page: Page = { id: randomUUID(), ws, proxy, ...(snippet ? { snippet } : {}), url: "", title: "", seen: Date.now() };
+    // A chat page's messages go to the chat's own log: never mixed with a site's, read by other AIs.
+    const into = proxy ? this.logs : this.chatLogs;
     this.pages.set(page.id, page);
     ws.on("message", (data) => {
       let m: { type?: string; id?: string; ok?: boolean; result?: unknown; error?: string; level?: string; text?: string; url?: string; title?: string };
@@ -262,14 +278,14 @@ export class PreviewHub {
       if (m.type === "hello" || m.type === "nav") {
         page.url = String(m.url ?? "").slice(0, 2000);
         page.title = String(m.title ?? "").slice(0, 300);
-        if (m.type === "hello") this.log("page", `opened ${page.url}`);
+        if (m.type === "hello") this.log("page", `opened ${page.url}`, into);
         for (const fn of this.listeners) fn({ kind: "page" });
       } else if (m.type === "log") {
         const level = (["log", "info", "warn", "error", "network"] as const).find((l) => l === m.level) ?? "log";
-        this.log(level, String(m.text ?? ""));
+        this.log(level, String(m.text ?? ""), into);
       } else if (m.type === "reply" && m.id) {
         const w = this.waiting.get(m.id);
-        if (!w) return;
+        if (!w || w.page !== page.id) return;
         this.waiting.delete(m.id);
         clearTimeout(w.timer);
         if (m.ok) w.resolve(m.result);
@@ -282,17 +298,18 @@ export class PreviewHub {
     });
   }
 
-  private log(level: PreviewLog["level"], text: string) {
+  private log(level: PreviewLog["level"], text: string, into = this.logs) {
     // The proxy and the page may both notice the same failed request.
-    const last = this.logs[this.logs.length - 1];
+    const last = into[into.length - 1];
     if (last && last.level === level && last.text === maskSecrets(text.slice(0, 2000)) && Date.now() - last.at < 2000) return;
-    this.logs.push({ n: this.nextLog++, at: Date.now(), level, text: maskSecrets(text.slice(0, 2000)) });
-    if (this.logs.length > LOG_LIMIT) this.logs.splice(0, this.logs.length - LOG_LIMIT);
+    into.push({ n: this.nextLog++, at: Date.now(), level, text: maskSecrets(text.slice(0, 2000)) });
+    if (into.length > LOG_LIMIT) into.splice(0, into.length - LOG_LIMIT);
   }
 
-  private newestPage(): Page | null {
+  /** The newest page of a site (`chat` false) or of the chat (`chat` true): the two never answer for each other. */
+  private newestPage(chat = false): Page | null {
     let best: Page | null = null;
-    for (const p of this.pages.values()) if (!best || p.seen > best.seen) best = p;
+    for (const p of this.pages.values()) if (!p.proxy === chat && (!best || p.seen > best.seen)) best = p;
     return best;
   }
 
@@ -310,14 +327,18 @@ export class PreviewHub {
   async command(cmd: string, args: Record<string, unknown> = {}, ms = COMMAND_MS): Promise<unknown> {
     const page = this.newestPage();
     if (!page) throw new ToolError("preview_not_open");
+    return this.ask(page, cmd, args, ms);
+  }
+
+  private ask(page: Page, cmd: string, args: Record<string, unknown>, ms: number): Promise<unknown> {
     const id = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         reject(new ToolError("preview_timeout"));
       }, ms);
-      this.waiting.set(id, { resolve, reject, timer });
-      page.ws.send(JSON.stringify({ id, cmd, ...args }));
+      this.waiting.set(id, { resolve, reject, timer, page: page.id });
+      page.ws.send(JSON.stringify({ ...args, id, cmd }));
     });
   }
 
@@ -330,54 +351,130 @@ export class PreviewHub {
     return this.nextLog - 1;
   }
 
+  /** The port of the preview open now (its proxy), for a phone's requests (remote.ts "/__pv/"), or null. */
+  currentPort(): number | null {
+    if (!this.current) return null;
+    const m = /^http:\/\/localhost:(\d+)\//.exec(this.current.url);
+    return m ? Number(m[1]) : null;
+  }
+
   state() {
     const page = this.newestPage();
     return {
       current: this.current,
       opened: this.opened,
       page: page ? { url: page.url, title: page.title } : null,
-      pages: this.pages.size,
-      servers: [...this.servers.values()].map(({ child: _c, output, ...s }) => ({ ...s, output: output.slice(-4000) })),
+      pages: [...this.pages.values()].filter((p) => p.proxy).length,
+      servers: [...this.servers.values()].map(({ child: _c, stop: _s, output, ...s }) => ({ ...s, output: output.slice(-4000) })),
       logs: this.logs.slice(-50),
+      // The page the chat's AI wants shown: the chat's preview opens it (its address only, never its code).
+      chat: this.chatShown,
     };
+  }
+
+  /** The app's page asked for the state: someone is there to show a chat page. */
+  watching() {
+    this.watched = Date.now();
   }
 
   // ---- pages written in the chat ---------------------------------------------------------------------
 
   /**
    * Keeps an HTML (or SVG) page an AI wrote in the chat and returns its address on "localhost": another
-   * host than the dashboard, and shown in a frame without its origin (sandbox without allow-same-origin),
-   * so its scripts reach nothing of the app. The id is random; the newest 50 pages are kept, in memory.
+   * host and port than the dashboard, and shown in a frame without its origin (sandbox without
+   * allow-same-origin; the response's own CSP sandbox keeps it so even if opened in a tab), so its scripts
+   * reach nothing of the app. The id is random; the newest 50 pages are kept, in memory.
+   *
+   * An HTML page gets the preview's script, so that the chat's AI can look at it, click and type in it and
+   * read its errors (2026-11-30). Its channel answers only to that page's own key, and only commands go
+   * to it: look, click, type, scroll. Nothing it sends is more than data for the model.
    */
-  async snippet(code: string): Promise<{ url: string }> {
+  async snippet(code: string): Promise<{ url: string; id: string }> {
     if (!code.trim() || code.length > 2_000_000) throw new ToolError("snippet_invalid");
     const svg = /^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code);
     const id = randomBytes(18).toString("base64url");
-    this.snippets.set(id, { html: code, type: svg ? "image/svg+xml" : "text/html; charset=utf-8" });
+    const key = randomBytes(24).toString("base64url");
+    this.snippets.set(id, { html: svg ? code : injectScript(code, key), type: svg ? "image/svg+xml" : "text/html; charset=utf-8", key });
     while (this.snippets.size > 50) this.snippets.delete(this.snippets.keys().next().value!);
     if (!this.snippetServer) {
-      const handle = (req: IncomingMessage, res: ServerResponse) => {
+      const own = (host: string | undefined) => {
         const port = this.snippetServer?.port ?? 0;
-        const host = req.headers.host;
-        if (host !== `localhost:${port}` && host !== `127.0.0.1:${port}` && host !== `[::1]:${port}`) return void res.writeHead(403).end();
+        return host === `localhost:${port}` || host === `127.0.0.1:${port}` || host === `[::1]:${port}`;
+      };
+      const handle = async (req: IncomingMessage, res: ServerResponse) => {
+        if (!own(req.headers.host)) return void res.writeHead(403).end();
+        if (req.method === "GET" && (req.url === `${CONTROL_PATH}inject.js` || req.url === `${CONTROL_PATH}html-to-image.js`)) {
+          const js = await uiAsset(req.url === `${CONTROL_PATH}inject.js` ? "preview-inject.js" : "vendor/html-to-image.js");
+          return void res.writeHead(js ? 200 : 404, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" }).end(js ?? "");
+        }
         const m = /^\/s\/([A-Za-z0-9_-]{20,})$/.exec(req.url ?? "");
         const page = m ? this.snippets.get(m[1]!) : undefined;
         if (!page || req.method !== "GET") return void res.writeHead(404).end();
-        res.writeHead(200, { "content-type": page.type, "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" });
+        res.writeHead(200, {
+          "content-type": page.type,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          // Without an origin wherever it is opened: no storage or cookies of its own, nothing shared with others.
+          "content-security-policy": "sandbox allow-scripts allow-forms allow-modals allow-popups",
+        });
         res.end(page.html);
       };
-      const server = createServer(handle);
+      const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000 });
+      const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+        const url = new URL(req.url ?? "/", "http://x");
+        const k = url.searchParams.get("k") ?? "";
+        const entry = [...this.snippets.entries()].find(([, v]) => v.key === k);
+        // The page is without origin ("null"): its key, which only that page carries, is what lets it in.
+        if (!own(req.headers.host) || url.pathname !== `${CONTROL_PATH}ws` || !entry || String(req.headers.origin ?? "") !== "null") return socket.destroy();
+        wss.handleUpgrade(req, socket, head, (ws) => this.attach(null, ws, entry[0]));
+      };
+      const server = createServer((req, res) => void handle(req, res));
+      server.on("upgrade", upgrade);
       const port = await new Promise<number>((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", () => resolve((server.address() as { port: number }).port));
       });
-      const v6 = createServer(handle);
+      const v6 = createServer((req, res) => void handle(req, res));
+      v6.on("upgrade", upgrade);
       v6.on("error", () => undefined);
       v6.listen(port, "::1");
       server.on("close", () => v6.close());
-      this.snippetServer = { server, port };
+      this.snippetServer = { server, port, wss };
     }
-    return { url: `http://localhost:${this.snippetServer.port}/s/${id}` };
+    return { url: `http://localhost:${this.snippetServer.port}/s/${id}`, id };
+  }
+
+  /** The chat's AI shows a page it wrote: the chat's preview opens it, and the AI waits for it to be there. */
+  async showChatPage(code: string, ms = 25_000): Promise<{ url: string; id: string; open: boolean }> {
+    const shown = await this.snippet(code);
+    this.chatShown = { url: shown.url, n: (this.chatShown?.n ?? 0) + 1 };
+    // Nobody is looking at the chat (a phone, the app closed): no reason to wait.
+    if (Date.now() - this.watched > 15_000) return { ...shown, open: false };
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if ([...this.pages.values()].some((p) => p.snippet === shown.id)) return { ...shown, open: true };
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return { ...shown, open: false };
+  }
+
+  /** Asks the chat's page open now to look, click, type or scroll. */
+  async chatCommand(cmd: "look" | "click" | "type" | "scroll", args: Record<string, unknown> = {}): Promise<unknown> {
+    const page = this.newestPage(true);
+    if (!page) throw new ToolError("chat_page_not_open");
+    return this.ask(page, cmd, args, COMMAND_MS);
+  }
+
+  /** What the chat's pages printed after `after`. */
+  chatLogsAfter(after = 0) {
+    return this.chatLogs.filter((l) => l.n > after);
+  }
+
+  /** The chat's page open now, if any. */
+  chatPage() {
+    const page = this.newestPage(true);
+    return page ? { url: page.url, title: page.title } : null;
   }
 
   // ---- dev servers ------------------------------------------------------------------------------------
@@ -398,7 +495,8 @@ export class PreviewHub {
     env = withPath(env);
     const windows = process.platform === "win32";
     const child = windows
-      ? spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      ? // shell: cmd.exe /d /s /c "command" word for word, so quoted paths with spaces survive.
+        spawn(command, { shell: true, cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
       : spawn("/bin/sh", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const note = prepared.installedNode ? `BitPull uses its own Node.js ${PORTABLE_NODE.version}${prepared.oldNode ? ` (this computer has ${prepared.oldNode}, too old for this project)` : " (none found on this computer)"}.\n` : "";
     const s: DevServer = { id: randomUUID(), command, cwd, url: null, started: Date.now(), running: true, output: note, child };
@@ -425,10 +523,21 @@ export class PreviewHub {
     return s;
   }
 
+  /** BitPull's own server for a folder of HTML, CSS and JavaScript: nothing to install. */
+  async startStatic(root: string): Promise<DevServer> {
+    for (const s of this.servers.values()) if (s.running && s.cwd === root && !s.child) return s;
+    const { serveStatic } = await import("./siteauto.js");
+    const srv = await serveStatic(root);
+    const s: DevServer = { id: randomUUID(), command: "BitPull", cwd: root, url: srv.url, started: Date.now(), running: true, output: "", stop: srv.close };
+    this.servers.set(s.id, s);
+    return s;
+  }
+
   stopServer(id: string) {
     const s = this.servers.get(id);
     if (!s) return false;
-    killTree(s.child);
+    if (s.child) killTree(s.child);
+    s.stop?.();
     s.running = false;
     this.servers.delete(id);
     return true;
@@ -436,7 +545,10 @@ export class PreviewHub {
 
   /** Stops everything: servers, proxies, pages. */
   close() {
-    for (const s of this.servers.values()) killTree(s.child);
+    for (const s of this.servers.values()) {
+      if (s.child) killTree(s.child);
+      s.stop?.();
+    }
     this.servers.clear();
     for (const w of this.waiting.values()) clearTimeout(w.timer);
     this.waiting.clear();
@@ -447,9 +559,12 @@ export class PreviewHub {
       p.server.closeAllConnections?.();
     }
     this.proxies.clear();
+    this.snippetServer?.wss.close();
     this.snippetServer?.server.close();
+    this.snippetServer?.server.closeAllConnections?.();
     this.snippetServer = null;
     this.snippets.clear();
+    this.chatLogs = [];
   }
 }
 

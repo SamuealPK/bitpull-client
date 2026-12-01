@@ -1,3 +1,4 @@
+import type { GpuClass } from "@bitpull/core";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
@@ -32,7 +33,7 @@ import {
   type SecretFinding,
   type SignedRelease,
 } from "@bitpull/core";
-import { ApiError, isGitHubRepo, type CoordinatorClient, type FileLimits, type GitHubRepoDetail, type GitHubSource, type JobView, type Placement, type RepoDetail, type RepoHost, type RepoSummary } from "./client.js";
+import { ApiError, isGitHubRepo, type CoordinatorClient, type FileLimits, type GitHubRepoDetail, type GitHubSource, type JobView, type Placement, type RentedCatalog, type RentedStartup, type RepoDetail, type RepoHost, type RepoSummary } from "./client.js";
 import { authorisedFolder, bitpullHome, isInside, nodeAddress, type Config } from "./config.js";
 import { wavSeconds } from "./aitasks.js";
 import { deviceHash } from "./device.js";
@@ -410,13 +411,27 @@ export async function deliverPendingKeys(ctx: AgentContext): Promise<number> {
 }
 
 /** Waits for a job to finish, handing over its key when a node picks it up. */
-export async function waitForJob(ctx: AgentContext, id: string, timeoutMs: number, pollMs = 1000): Promise<JobView> {
+export async function waitForJob(ctx: AgentContext, id: string, timeoutMs: number, pollMs = 1000, onUpdate?: (job: JobView) => void): Promise<JobView> {
   const end = Date.now() + timeoutMs;
   const key = await loadJobKey(ctx, id);
+  let last: JobView | null = null;
   for (;;) {
-    const job = await ctx.client.getJob(id);
-    if (key) await answerKeyRequests(ctx, job, key);
-    if (["done", "failed", "canceled"].includes(job.status) || Date.now() > end) return openJob(ctx, job);
+    try {
+      const job = await ctx.client.getJob(id);
+      last = job;
+      onUpdate?.(job);
+      if (key) await answerKeyRequests(ctx, job, key);
+      if (["done", "failed", "canceled"].includes(job.status) || Date.now() > end) return openJob(ctx, job);
+    } catch (err) {
+      // One slow or lost check must not end a wait of minutes (a rented GPU starting, 2026-11-28): the job
+      // goes on on the server. Only a refusal from the server, or the end of the wait, stops it; a server
+      // restarting (5xx) is waited for too.
+      const refused = err instanceof ApiError && err.status < 500;
+      if (refused || Date.now() > end) {
+        if (last && !refused) return openJob(ctx, last);
+        throw err;
+      }
+    }
     await sleep(pollMs);
   }
 }
@@ -435,7 +450,7 @@ export interface RunJobInput {
   inputs?: Record<string, string>;
   cpus?: number;
   memoryMb?: number;
-  gpu?: "none" | "consumer" | "high" | "datacenter";
+  gpu?: GpuClass;
   timeoutSec?: number;
   deterministic?: boolean;
   /** "vm": only on computers that give each job its own virtual machine. */
@@ -531,6 +546,21 @@ export function tierOf(model: string): ModelTier {
  * Routing: picks the open model to use. An explicit model wins; otherwise the
  * most available model of the requested tier, falling back to smaller tiers.
  */
+/** Price, GPU and availability of a model on a GPU BitPull rents, before asking it. */
+export async function rentedQuote(ctx: AgentContext, model: string) {
+  const q = await ctx.client.rentedQuote(model);
+  const why: Record<string, string> = {
+    rented_off: "BitPull's rented GPUs are not available right now.",
+    model_too_big: "The model needs more GPU memory than the GPUs BitPull rents: choose a smaller version.",
+    unrestricted_not_allowed: "This model answers without the usual refusals. Only adults can use it, after turning it on themselves: in the app (tap the model in the model picker) or on their account page (bitpull.cloud/account).",
+  };
+  return {
+    ...q,
+    ...(q.reason ? { explanation: why[q.reason] ?? q.reason } : {}),
+    howToPay: "Bought credits only: per minute while your request runs (split with others using the same machine) plus per million tokens. Community computers lending the model answer first, at their usual lower price.",
+  };
+}
+
 export async function chooseModel(ctx: AgentContext, model?: string, tier: ModelTier = "small"): Promise<string> {
   if (model) return model;
   const models = (await ctx.client.models()).models.filter((m) => supportsTask(m.model, "chat"));
@@ -547,11 +577,15 @@ const modelName = (id: string) => catalogModel(id)?.name ?? groupModel(id)?.name
 
 /** Everything the person can talk to now: their group, the open models online, the platform's paid ones. */
 export async function chatModels(ctx: AgentContext) {
-  const [{ groups }, network, paid, me] = await Promise.all([
+  const [{ groups }, network, paid, me, rentedCatalog] = await Promise.all([
     ctx.client.groups().catch(() => ({ groups: [] })),
     openModelsFor(ctx).catch(() => []),
     ctx.client.aiModels().then((r) => r.models, () => []),
     ctx.client.me().catch(() => null),
+    // Servers before 2026-11-28, or rented GPUs off: no list, nothing breaks.
+    Promise.resolve()
+      .then(() => ctx.client.rentedCatalog())
+      .catch(() => ({ available: false, models: [] }) as RentedCatalog),
   ]);
   const online = (me?.nodes ?? []).filter((n) => n.online);
   const ready = groups.filter((g) => g.states[g.hostNodeId]?.state === "ready");
@@ -573,9 +607,18 @@ export async function chatModels(ctx: AgentContext) {
   const paidUsable = Math.max(0, Math.min(me?.paidCredits ?? 0, balance - (me?.heldCredits ?? 0)));
   const mine = groups.find((g) => !g.teamId);
   const host = mine?.states[mine.hostNodeId];
+  // Rented GPUs take bought credits (the first free minutes only on a machine already on).
+  const rented = rentedCatalog.models.map((m) => ({
+    ...m,
+    model: m.id,
+    tasks: ["chat"],
+    available: m.allowedForYou && (paidUsable > 0 || ((rentedCatalog.freeSecondsLeft ?? 0) > 0 && m.machine === "ready")),
+  }));
   return {
     own,
     network: community,
+    rented,
+    rentedOn: rentedCatalog.available,
     paid: paid.map((m) => ({ ...m, available: paidUsable >= (m.creditsPerImage ?? 0) && paidUsable > 0 })),
     status: { balance, paidUsable, computersOnline: online.length, computers: me?.nodes.length ?? 0, groupState: ready.length ? "ready" : (host?.state ?? null) },
   };
@@ -711,6 +754,15 @@ export interface AskInput {
   tier?: ModelTier;
   maxTokens?: number;
   temperature?: number;
+  /**
+   * Allow a GPU BitPull rents when no community computer offers the model (from 0.1.47): any open model
+   * Ollama can run, paid with bought credits for the time and the tokens.
+   */
+  rented?: boolean;
+  /** Told how far a rented GPU is in starting, while the question waits for it. */
+  onStartup?: (startup: RentedStartup) => void;
+  /** Told the job's id as soon as it is submitted (the app's picker cancels a rented GPU's start with it). */
+  onJob?: (id: string) => void;
 }
 
 /** Default wait for answers from open models; models often run on a lender's processor. */
@@ -750,12 +802,16 @@ export async function askOpenModel(ctx: AgentContext, input: AskInput, waitMs = 
     submitEncrypted(
       ctx,
       "inference",
-      { model, maxTokens: input.maxTokens ?? 1024, promptChars },
+      { model, maxTokens: input.maxTokens ?? 1024, promptChars, ...(input.rented ? { rented: true } : {}) },
       { messages: input.messages, ...(input.temperature !== undefined ? { temperature: input.temperature } : {}) },
       input.placement,
     );
   const job = await whenGroupReady(ctx, submit);
-  const done = await waitForJob(ctx, job.id, waitMs, 500);
+  input.onJob?.(job.id);
+  const done = await waitForJob(ctx, job.id, waitMs, input.rented ? 1500 : 500, (j) => j.startup && input.onStartup?.(j.startup));
+  if ((done.status === "running" || done.status === "queued") && input.rented) {
+    throw new ToolError(`The answer is not ready yet (job ${done.id}): a rented GPU may still be starting and loading the model, which takes a few minutes for big models. It is not lost: check later with job_status.`);
+  }
   if (done.status === "running" || done.status === "queued") {
     throw new ToolError(`The model is still working on a lender's computer (job ${done.id}). It is not lost: check later with job_status, or "bitpull ask" again.`);
   }

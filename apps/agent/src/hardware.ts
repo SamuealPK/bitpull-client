@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { cpus, platform, totalmem } from "node:os";
 import { promisify } from "node:util";
+import { gpuClassOf as coreGpuClassOf, type GpuClass } from "@bitpull/core";
 import { freeDiskBytes } from "./sandbox.js";
 
 const run = promisify(execFile);
@@ -22,7 +23,7 @@ export interface MachineInfo {
   lendableMemoryMb: number;
   gpus: GpuInfo[];
   /** The closest of the rule's GPU classes, from what was found. */
-  gpuClass: "none" | "consumer" | "high" | "datacenter";
+  gpuClass: GpuClass;
   freeDiskBytes: number | null;
   /** False when the graphics cards could not be read: then the page says so instead of "none". */
   gpuKnown: boolean;
@@ -86,19 +87,7 @@ async function linuxGpus(): Promise<GpuInfo[] | null> {
 }
 
 /** The rule's GPU class that matches a card: what jobs asking for a GPU may expect from it. */
-export function gpuClassOf(gpus: GpuInfo[]): MachineInfo["gpuClass"] {
-  let best = 0;
-  for (const g of gpus) {
-    const n = g.name.toLowerCase();
-    const mem = g.memoryMb ?? 0;
-    let c = 0;
-    if (/\b(h100|h200|b100|b200|a100|a800|h800|l40|l4\b|a40|a30|a10\b|v100|mi\d{3}|tesla)/.test(n)) c = 3;
-    else if (/(rtx\s?(3090|4080|4090|5080|5090)|titan|rx\s?7900|m\d (max|ultra)|radeon pro w)/.test(n) || mem >= 16 * 1024) c = 2;
-    else if (/(nvidia|geforce|rtx|gtx|radeon|arc\b|apple m\d|apple)/.test(n) || mem >= 2048 || (g.cores ?? 0) > 0) c = 1;
-    best = Math.max(best, c);
-  }
-  return (["none", "consumer", "high", "datacenter"] as const)[best]!;
-}
+export const gpuClassOf = (gpus: GpuInfo[]): GpuClass => coreGpuClassOf(gpus);
 
 let cached: { at: number; value: Promise<MachineInfo> } | null = null;
 

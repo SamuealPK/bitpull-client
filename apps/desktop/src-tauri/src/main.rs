@@ -303,9 +303,62 @@ fn update_status(state: &str, version: Option<&str>, message: Option<&str>) {
     let _ = std::fs::write(bitpull_home().join("update-status.json"), body.to_string());
 }
 
-/// Checks the downloads repository for a newer signed version; installs it and restarts.
-/// The agent is inside the app, so it is updated too.
-async fn update_if_available(app: &AppHandle) {
+/// An update already downloaded, waiting for a moment when installing it does not interrupt the person.
+static PENDING_UPDATE: Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>> = Mutex::new(None);
+
+/// Asks the agent whether BitPull may restart now (nobody used it for a while, no shell, agent, answer or
+/// lent job running). Without an agent to ask, only when the window is not on screen.
+fn safe_to_restart(app: &AppHandle) -> bool {
+    let window_shown = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false);
+    let Some(cfg) = read_config() else { return !window_shown };
+    let addr = SocketAddr::from(([127, 0, 0, 1], cfg.control_port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else { return !window_shown };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let req = format!(
+        "GET /api/update/safe HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-bitpull-token: {}\r\nConnection: close\r\n\r\n",
+        cfg.control_port, cfg.control_token
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut body = String::new();
+    let _ = stream.read_to_string(&mut body);
+    // An agent too old to know the question answers 404: then only with the window away.
+    if body.starts_with("HTTP/1.1 404") {
+        return !window_shown;
+    }
+    body.contains("\"safe\":true")
+}
+
+/// Installs the downloaded update and starts the new version.
+fn install_and_restart(app: &AppHandle, update: &tauri_plugin_updater::Update, bytes: &[u8]) {
+    let version = update.version.clone();
+    update_status("installing", Some(&version), None);
+    // Stop the agent first: a running job is handed to another computer by the network.
+    if let Some(mut child) = app.state::<Agent>().0.lock().unwrap().take() {
+        let _ = child.kill();
+    }
+    match update.install(bytes) {
+        Ok(()) => {
+            update_status("restarting", Some(&version), None);
+            app.restart();
+        }
+        Err(e) => update_status("error", Some(&version), Some(&e.to_string())),
+    }
+}
+
+/// Checks the downloads repository for a newer signed version and downloads it. `now` (the person pressed
+/// "Update"): installs it and restarts at once. Otherwise it waits (see the loop in main) until BitPull is not
+/// in use, or until the person quits: an update never restarts the app in the middle of their work.
+async fn update_if_available(app: &AppHandle, now: bool) {
+    if now {
+        let pending = PENDING_UPDATE.lock().unwrap().take();
+        if let Some((update, bytes)) = pending {
+            return install_and_restart(app, &update, &bytes);
+        }
+    } else if PENDING_UPDATE.lock().unwrap().is_some() {
+        return;
+    }
     update_status("checking", None, None);
     let updater = match app.updater() {
         Ok(u) => u,
@@ -317,17 +370,56 @@ async fn update_if_available(app: &AppHandle) {
         Err(e) => return update_status("error", None, Some(&e.to_string())),
     };
     let version = update.version.clone();
-    update_status("installing", Some(&version), None);
-    // Stop the agent first: a running job is handed to another computer by the network.
-    if let Some(mut child) = app.state::<Agent>().0.lock().unwrap().take() {
-        let _ = child.kill();
+    update_status("downloading", Some(&version), None);
+    let bytes = match update.download(|_, _| {}, || {}).await {
+        Ok(b) => b,
+        Err(e) => return update_status("error", Some(&version), Some(&e.to_string())),
+    };
+    if now {
+        return install_and_restart(app, &update, &bytes);
     }
-    match update.download_and_install(|_, _| {}, || {}).await {
-        Ok(()) => {
-            update_status("restarting", Some(&version), None);
-            app.restart();
-        }
-        Err(e) => update_status("error", Some(&version), Some(&e.to_string())),
+    update_status("ready", Some(&version), None);
+    *PENDING_UPDATE.lock().unwrap() = Some((update, bytes));
+}
+
+/// A downloaded update, installed when BitPull is not in use (checked every minute).
+fn install_pending_if_idle(app: &AppHandle) {
+    if PENDING_UPDATE.lock().unwrap().is_none() || !safe_to_restart(app) {
+        return;
+    }
+    let pending = PENDING_UPDATE.lock().unwrap().take();
+    if let Some((update, bytes)) = pending {
+        install_and_restart(app, &update, &bytes);
+    }
+}
+
+/// "Quit": a downloaded update is installed on the way out, so the next start is the new version.
+fn install_pending_on_quit() {
+    let pending = PENDING_UPDATE.lock().unwrap().take();
+    if let Some((update, bytes)) = pending {
+        update_status("installing", Some(&update.version), None);
+        let _ = update.install(&bytes);
+    }
+}
+
+#[derive(Deserialize)]
+struct WindowTheme {
+    dark: bool,
+    color: String,
+}
+
+/// "#rrggbb" to the window's colour, and dark or light for the bar's text and buttons.
+fn apply_window_theme(app: &AppHandle, text: &str) {
+    let Ok(theme) = serde_json::from_str::<WindowTheme>(text) else { return };
+    let hex = theme.color.trim_start_matches('#');
+    if hex.len() != 6 {
+        return;
+    }
+    let Ok(rgb) = u32::from_str_radix(hex, 16) else { return };
+    let color = tauri::window::Color(((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8, 255);
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_theme(Some(if theme.dark { tauri::Theme::Dark } else { tauri::Theme::Light }));
+        let _ = w.set_background_color(Some(color));
     }
 }
 
@@ -371,10 +463,14 @@ fn main() {
                     "open" => show_window(app),
                     "update" => {
                         let h = app.clone();
-                        tauri::async_runtime::spawn(async move { update_if_available(&h).await });
+                        tauri::async_runtime::spawn(async move { update_if_available(&h, true).await });
                     }
                     "quit" => {
                         QUITTING.store(true, Ordering::SeqCst);
+                        if let Some(mut child) = app.state::<Agent>().0.lock().unwrap().take() {
+                            let _ = child.kill();
+                        }
+                        install_pending_on_quit();
                         app.exit(0);
                     }
                     _ => {}
@@ -400,6 +496,23 @@ fn main() {
                 }
             });
 
+            // The window's bar takes BitPull's colours (owner's request, 2026-11-29): the page tells the agent its
+            // theme, the agent writes it here, and the bar (transparent on macOS) shows the window's colour.
+            let themed = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                let file = bitpull_home().join("window-theme.json");
+                let mut last = String::new();
+                loop {
+                    if let Ok(text) = std::fs::read_to_string(&file) {
+                        if text != last {
+                            last = text.clone();
+                            apply_window_theme(&themed, &text);
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                }
+            });
+
             // "Check for updates" pressed in the dashboard: the agent leaves a request file here.
             let requests = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -407,16 +520,25 @@ fn main() {
                 loop {
                     if request.exists() {
                         let _ = std::fs::remove_file(&request);
-                        update_if_available(&requests).await;
+                        update_if_available(&requests, true).await;
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 }
             });
 
+            // Every 6 hours: look for a new version and download it; it is installed when BitPull is not in use.
+            let idle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    update_if_available(&handle).await;
+                    update_if_available(&handle, false).await;
                     tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+                }
+            });
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let h = idle.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || install_pending_if_idle(&h)).await;
                 }
             });
             Ok(())

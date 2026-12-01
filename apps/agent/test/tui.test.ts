@@ -19,3 +19,15 @@ describe("keys from terminals with the kitty keyboard protocol", () => {
     expect(fromCsiU({ name: "a", sequence: "a" })).toEqual({ name: "a", sequence: "a" });
   });
 });
+
+describe("the conversation in full screen", () => {
+  it("cuts long lines at the terminal's width and keeps their colour on the next row", async () => {
+    const { wrapAnsi } = await import("../src/tui.js");
+    expect(wrapAnsi("", 10)).toEqual([""]);
+    expect(wrapAnsi("abcdefghij", 4)).toEqual(["abcd\x1b[0m", "efgh\x1b[0m", "ij"]);
+    const rows = wrapAnsi("\x1b[31mredredred\x1b[0m", 3);
+    expect(rows).toHaveLength(3);
+    expect(rows[1]!.startsWith("\x1b[31m")).toBe(true);
+    expect(wrapAnsi("\x1b[1mhi\x1b[0m ok", 10)).toEqual(["\x1b[1mhi\x1b[0m ok"]);
+  });
+});

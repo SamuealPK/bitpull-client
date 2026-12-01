@@ -37,7 +37,7 @@ export const assetType = (rel: string) => TYPES[extname(rel).toLowerCase()] ?? n
 
 type Sea = { isSea(): boolean; getAsset(key: string): ArrayBuffer };
 let sea: Sea | null | undefined;
-function seaModule(): Sea | null {
+export function seaModule(): Sea | null {
   if (sea !== undefined) return sea;
   try {
     const m = createRequire(import.meta.url)("node:sea") as Sea;
@@ -136,7 +136,7 @@ export const nonce = () => randomBytes(16).toString("base64");
  * nonce, so text from a model or a file can never become code: that matters even more with a terminal.
  */
 /** The page's rules. `ide`: the Projects page, which compiles grammars and shows the preview. */
-export function contentPolicy(n: string, opts: { ide?: boolean } = {}): string {
+export function contentPolicy(n: string, opts: { ide?: boolean; vscodePort?: number } = {}): string {
   return [
     "default-src 'none'",
     // Projects compiles VS Code's grammar engine (WebAssembly); JavaScript is never made from text.
@@ -150,7 +150,8 @@ export function contentPolicy(n: string, opts: { ide?: boolean } = {}): string {
     // The chat and Projects show previews of sites and pages on this computer: the preview's proxy and its
     // pages, on "localhost" (another host than the dashboard's 127.0.0.1, so they share nothing with it).
     // Nothing on the internet is ever framed.
-    "frame-src http://localhost:*",
+    // Projects also shows the real VS Code, through BitPull's door on its own fixed port (and that port only).
+    `frame-src http://localhost:*${opts.ide && opts.vscodePort ? ` http://127.0.0.1:${opts.vscodePort}` : ""}`,
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
@@ -166,7 +167,7 @@ export const withNonce = (html: string, n: string) => html.replace(/<script>/g, 
  * changes: the webview keeps them for a year and never asks again, so opening the editor costs no network
  * time after the first visit. Without the prefix they are checked each time (ETag, 304 when unchanged).
  */
-const PAGE_FILES = ["ide.html", "ide.js", "ide.css", "terminal.js", "ide-terminal.js", "monaco/vs/loader.js", "monaco/vs/editor/editor.main.js"];
+const PAGE_FILES = ["ide.html", "ide.js", "ide.css", "terminal.js", "ide-terminal.js", "ide-lsp.js", "monaco/vs/loader.js", "monaco/vs/editor/editor.main.js"];
 const tags = new Map<string, string>();
 let build: string | null = null;
 const fixed = () => !!seaModule() || process.env.NODE_ENV === "production";

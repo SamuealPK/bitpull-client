@@ -2,7 +2,26 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
-import { maskSecrets } from "@bitpull/core";
+import {
+  DomainError,
+  fillWorkerAnnotations,
+  isVercelDeploymentId,
+  isWorkerVersionId,
+  liveWorkerVersion,
+  maskSecrets,
+  normalizeHostname,
+  record,
+  registeredDomain,
+  SITE_VERSIONS_MAX,
+  SITE_VERSIONS_SHOWN,
+  workerAnnotations,
+  workerVersionList,
+  type DnsRecord,
+  type DomainState,
+  type SiteVersion,
+  type WorkerDeployment,
+  type WorkerVersionItem,
+} from "@bitpull/core";
 import { bitpullHome } from "./config.js";
 import { cleanEnv, isSecretPath } from "./projects.js";
 import { PORTABLE_NODE, prepareCommand } from "./toolpath.js";
@@ -15,19 +34,22 @@ import { ToolError } from "./tools.js";
  * them, nor the site's files. Every call goes from this computer straight to the provider.
  */
 
-export type Provider = "cloudflare" | "vercel" | "supabase" | "neon" | "upstash";
-export const PROVIDERS: Record<Provider, { kind: "hosting" | "database" | "redis"; name: string; tokenUrl: string; instant: boolean; needsEmail?: boolean }> = {
+export type Provider = "bitpull" | "cloudflare" | "vercel" | "supabase" | "neon" | "upstash";
+export const PROVIDERS: Record<Provider, { kind: "hosting" | "database" | "redis"; name: string; tokenUrl: string; signupUrl: string; instant: boolean; needsEmail?: boolean }> = {
+  // Hosted by BitPull itself: no account or key of the person's own, only their BitPull login.
+  bitpull: { kind: "hosting", name: "BitPull", tokenUrl: "https://bitpull.cloud/for/creators", signupUrl: "https://bitpull.cloud/signup", instant: false },
   cloudflare: {
     kind: "hosting",
     name: "Cloudflare",
     // Prefilled: the token page opens with the one permission needed (Workers Scripts: Edit) already chosen.
     tokenUrl: `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }, { key: "account_settings", type: "read" }]))}&accountId=*&zoneId=all&name=${encodeURIComponent("BitPull")}`,
+    signupUrl: "https://dash.cloudflare.com/sign-up",
     instant: false,
   },
-  vercel: { kind: "hosting", name: "Vercel", tokenUrl: "https://vercel.com/account/tokens", instant: false },
-  supabase: { kind: "database", name: "Supabase", tokenUrl: "https://supabase.com/dashboard/account/tokens", instant: false },
-  neon: { kind: "database", name: "Neon", tokenUrl: "https://console.neon.tech/app/settings/api-keys", instant: true },
-  upstash: { kind: "redis", name: "Upstash", tokenUrl: "https://console.upstash.com/account/api", instant: true, needsEmail: true },
+  vercel: { kind: "hosting", name: "Vercel", tokenUrl: "https://vercel.com/account/tokens", signupUrl: "https://vercel.com/signup", instant: false },
+  supabase: { kind: "database", name: "Supabase", tokenUrl: "https://supabase.com/dashboard/account/tokens", signupUrl: "https://supabase.com/dashboard/sign-up", instant: false },
+  neon: { kind: "database", name: "Neon", tokenUrl: "https://console.neon.tech/app/settings/api-keys", signupUrl: "https://console.neon.tech/signup", instant: true },
+  upstash: { kind: "redis", name: "Upstash", tokenUrl: "https://console.upstash.com/account/api", signupUrl: "https://console.upstash.com/login", instant: true, needsEmail: true },
 };
 export const isProvider = (p: unknown): p is Provider => typeof p === "string" && p in PROVIDERS;
 
@@ -60,9 +82,28 @@ async function writeSecret(file: string, value: unknown) {
 const loadAccounts = () => readJson<Partial<Record<Provider, Account>>>(accountsFile(), {});
 
 /** The connected accounts, without their keys. */
+/** What BitPull's own hosting needs from the logged-in BitPull account (set by the dashboard). */
+export interface HostingClient {
+  hostingStart(body: { site?: string; name: string; manifest: Record<string, { hash: string; size: number }> }): Promise<{ site: string; jwt: string; buckets: string[][]; uploadUrl: string }>;
+  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean }): Promise<{ site: string; url: string; expiresAt?: string | null }>;
+  hostingDomainAdd?(site: string, hostname: string): Promise<DomainState & { site: string }>;
+  hostingDomainCheck?(hostname: string): Promise<DomainState & { site: string }>;
+  hostingDomainRemove?(hostname: string): Promise<unknown>;
+  hostingVersions?(site: string, limit?: number): Promise<{ versions: SiteVersion[] }>;
+  hostingRollback?(site: string, version: string): Promise<{ already?: boolean }>;
+}
+let hostingClient: () => HostingClient | null = () => null;
+export function setHostingClient(get: () => HostingClient | null) {
+  hostingClient = get;
+}
+
 export async function accounts() {
   const a = await loadAccounts();
-  return (Object.keys(PROVIDERS) as Provider[]).map((p) => ({ provider: p, ...PROVIDERS[p], connected: !!a[p], label: a[p]?.label ?? null, connectedAt: a[p]?.connectedAt ?? null }));
+  return (Object.keys(PROVIDERS) as Provider[]).map((p) =>
+    p === "bitpull"
+      ? { provider: p, ...PROVIDERS[p], connected: !!hostingClient(), label: "BitPull", connectedAt: null }
+      : { provider: p, ...PROVIDERS[p], connected: !!a[p], label: a[p]?.label ?? null, connectedAt: a[p]?.connectedAt ?? null },
+  );
 }
 
 // ---- talking to the providers ----------------------------------------------------------------------
@@ -102,6 +143,7 @@ const UPSTASH = "https://api.upstash.com";
 
 /** Checks a key with the provider, then keeps it on this computer. */
 export async function connect(provider: Provider, input: { token?: unknown; email?: unknown }) {
+  if (provider === "bitpull") throw new ToolError("invalid_request");
   const token = String(input.token ?? "").trim();
   const email = String(input.email ?? "").trim();
   if (token.length < 8 || token.length > 2000 || /\s/.test(token)) throw new ToolError("account_bad_key");
@@ -163,8 +205,8 @@ async function account(provider: Provider): Promise<Account> {
 // ---- what was published, per folder ------------------------------------------------------------------
 
 export interface SiteRecord {
-  hosting?: { provider: "cloudflare" | "vercel"; name: string; url: string; projectId?: string; at: string };
-  services: { service: Provider; mode: "account" | "instant"; name: string; vars: string[]; claimUrl?: string; expiresAt?: string; at: string }[];
+  hosting?: { provider: "bitpull" | "cloudflare" | "vercel"; name: string; url: string; projectId?: string; at: string; domains?: DomainState[] };
+  services: { service: Provider; mode: "account" | "instant"; name: string; vars: string[]; claimUrl?: string; expiresAt?: string; at: string; ref?: string; migrations?: string[] }[];
 }
 interface SitesFile {
   sites: Record<string, SiteRecord>;
@@ -176,6 +218,49 @@ const loadSites = () => readJson<SitesFile>(sitesFile(), { sites: {} });
 export async function siteInfo(folder: string): Promise<SiteRecord> {
   return (await loadSites()).sites[folder] ?? { services: [] };
 }
+/**
+ * Every site this computer published, with its folder, plus the sites BitPull hosts for the account that no
+ * folder here knows (published from another computer, or a folder forgotten since): the panel's "My sites".
+ */
+export async function publishedSites(
+  list: { id: string; url: string; status: string; created_at: string; updated_at: string; expires_at?: string | null; bytes: number }[] | null,
+  hostedDomains: { enabled: boolean; domains: (DomainState & { site: string })[] } = { enabled: false, domains: [] },
+) {
+  const hosted = list ?? [];
+  const out: { folder: string | null; provider: "bitpull" | "cloudflare" | "vercel"; name: string; url: string; at: string; expiresAt: string | null; status: string; domains: DomainState[]; domainsOk: boolean }[] = [];
+  const ofSite = (id: string) => hostedDomains.domains.filter((d) => d.site === id).map(({ site: _site, ...d }) => d);
+  const seen = new Set<string>();
+  for (const [folder, s] of Object.entries((await loadSites()).sites)) {
+    if (!s.hosting) continue;
+    const h = s.hosting.provider === "bitpull" ? hosted.find((x) => x.id === s.hosting!.name) : undefined;
+    if (h) seen.add(h.id);
+    // A BitPull site that the server no longer has was deleted (by its owner elsewhere, or after its 5 days).
+    const gone = s.hosting.provider === "bitpull" && list !== null && !h;
+    const bp = s.hosting.provider === "bitpull";
+    out.push({
+      folder,
+      provider: s.hosting.provider,
+      name: s.hosting.name,
+      url: s.hosting.url,
+      at: h?.updated_at ?? s.hosting.at,
+      expiresAt: h?.expires_at ?? null,
+      status: gone ? "gone" : h?.status ?? "live",
+      domains: bp ? ofSite(s.hosting.name) : s.hosting.domains ?? [],
+      domainsOk: bp ? hostedDomains.enabled : true,
+    });
+  }
+  for (const h of hosted)
+    if (!seen.has(h.id) && h.status !== "pending") out.push({ folder: null, provider: "bitpull", name: h.id, url: h.url, at: h.updated_at, expiresAt: h.expires_at ?? null, status: h.status, domains: ofSite(h.id), domainsOk: hostedDomains.enabled });
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+/** Forgets the published site of a folder (it was deleted on the provider's side). */
+export async function forgetPublished(folder: string) {
+  await saveSite(folder, (s) => {
+    delete s.hosting;
+  });
+}
+
 async function saveSite(folder: string, change: (s: SiteRecord, f: SitesFile) => void) {
   const f = await loadSites();
   const s = f.sites[folder] ?? { services: [] };
@@ -211,6 +296,8 @@ export async function collectFiles(dir: string, skip: Set<string> = new Set()): 
       const rel = relative(dir, abs).split(sep).join("/");
       if (e.name.startsWith(".") && e.name !== ".well-known") continue;
       if (isSecretPath(rel) || /(^|\/)\.env/.test(rel)) continue;
+      // The agent's notes about the site are not part of the site.
+      if (rel === "BITPULL.md") continue;
       if (e.isDirectory()) {
         if (!SKIP_DIRS.has(e.name) && !skip.has(rel)) await walk(abs);
       } else if (e.isFile()) {
@@ -357,6 +444,82 @@ async function freeName(base: string, taken: (name: string) => Promise<boolean>)
 
 const WORKER = "export default { fetch(request, env) { return env.ASSETS.fetch(request); } };\n";
 
+/** The files Cloudflare does not have yet, in the groups it asked for; returns the token that completes the upload. */
+async function uploadAssets(url: string, session: { jwt: string; buckets?: string[][] }, byHash: Map<string, { abs: string; rel: string }>, say: (line: string) => void): Promise<string> {
+  let completion = session.jwt;
+  const buckets = session.buckets ?? [];
+  for (const [i, bucket] of buckets.entries()) {
+    const form = new FormData();
+    for (const hash of bucket) {
+      const f = byHash.get(hash);
+      if (!f) continue;
+      form.append(hash, new Blob([(await readFile(f.abs)).toString("base64")], { type: MIME[extname(f.rel).toLowerCase()] ?? "application/octet-stream" }), hash);
+    }
+    say(`Uploading ${i + 1}/${buckets.length}`);
+    const r = await call(url, { method: "POST", headers: bearer(session.jwt), body: form, timeoutMs: 300_000 });
+    if (r.result?.jwt) completion = r.result.jwt;
+  }
+  return completion;
+}
+
+/** Hashes the site's files the way Cloudflare names them. */
+async function assetManifest(files: { rel: string; abs: string; size: number }[]) {
+  const manifest: Record<string, { hash: string; size: number }> = {};
+  const byHash = new Map<string, { abs: string; rel: string }>();
+  for (const f of files) {
+    const hash = cloudflareHash(await readFile(f.abs), f.rel);
+    manifest[`/${f.rel}`] = { hash, size: f.size };
+    byHash.set(hash, f);
+  }
+  return { manifest, byHash };
+}
+
+/**
+ * On BitPull's own hosting: the server checks the limits and opens the upload; the files go from this
+ * computer straight to Cloudflare with a token valid only for this upload.
+ */
+async function publishBitpull(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"]) {
+  const client = hostingClient();
+  if (!client) throw new ToolError("not_logged_in");
+  const dir = await buildSite(folder, say);
+  const files = await collectFiles(dir);
+  if (!files.some((f) => f.rel === "index.html")) throw new ToolError("no_index_html");
+  const { manifest, byHash } = await assetManifest(files);
+  say(`BitPull: ${files.length} files`);
+  const fresh = () => client.hostingStart({ name: projectName(folder), manifest });
+  // A site removed in the meantime (by its owner on another computer) is simply published anew.
+  const session = previous?.provider === "bitpull" ? await client.hostingStart({ site: previous.name, name: projectName(folder), manifest }).catch((e) => (e?.code === "hosting_not_found" ? fresh() : Promise.reject(e))) : await fresh();
+  // The files go only to Cloudflare's upload address, whatever the answer says.
+  if (!session.uploadUrl.startsWith(`${CF}/accounts/`)) throw new ToolError("hosting_provider_error");
+  const completion = await uploadAssets(session.uploadUrl, session, byHash, say);
+  const r = await client.hostingFinish({ site: session.site, completion, files: files.length, bytes: files.reduce((n, f) => n + f.size, 0), spa: !files.some((f) => f.rel === "404.html") });
+  // Pay as you go, or more sites than the plan keeps: the site is deleted on this date unless a plan covers it.
+  if (r.expiresAt) say(`BitPull: this site will be deleted on ${new Date(r.expiresAt).toISOString().slice(0, 10)} unless you choose a plan (Base, Pro or Max) before then.`);
+  return { name: r.site, url: r.url, expiresAt: r.expiresAt ?? undefined };
+}
+
+/** Names to try for a new account's workers.dev address: from the account's name, then with a number. */
+export function workersSubdomainNames(label: string, random: () => number = Math.random): string[] {
+  const base = label.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "") || "my-sites";
+  return [base, ...Array.from({ length: 3 }, () => `${base.slice(0, 33)}-${Math.floor(1000 + random() * 9000)}`)];
+}
+
+/**
+ * A new Cloudflare account has no workers.dev address until the dashboard's Workers page is opened once.
+ * Creating it here saves people that detour; if Cloudflare refuses, the person is told what to do.
+ */
+async function createWorkersSubdomain(base: string, a: Account, say: (line: string) => void): Promise<string | undefined> {
+  for (const subdomain of workersSubdomainNames(a.label)) {
+    const r = await call(`${base}/subdomain`, { method: "PUT", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ subdomain }) }).catch(() => null);
+    const made = r?.result?.subdomain as string | undefined;
+    if (made) {
+      say(`Cloudflare: created your address ${made}.workers.dev`);
+      return made;
+    }
+  }
+  return undefined;
+}
+
 async function publishCloudflare(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"]) {
   const a = await account("cloudflare");
   const dir = await buildSite(folder, say);
@@ -368,40 +531,25 @@ async function publishCloudflare(folder: string, say: (line: string) => void, pr
     previous?.provider === "cloudflare"
       ? previous.name
       : await freeName(projectName(folder), async (n) => !!(await call(`${base}/scripts/${n}/settings`, { headers: bearer(a.token) }).catch(() => null)));
-  const manifest: Record<string, { hash: string; size: number }> = {};
-  const byHash = new Map<string, { abs: string; rel: string }>();
-  for (const f of files) {
-    const hash = cloudflareHash(await readFile(f.abs), f.rel);
-    manifest[`/${f.rel}`] = { hash, size: f.size };
-    byHash.set(hash, f);
-  }
+  const { manifest, byHash } = await assetManifest(files);
   say(`Cloudflare: ${files.length} files`);
   const session = (await call(`${base}/scripts/${name}/assets-upload-session`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ manifest }) })).result as { jwt: string; buckets: string[][] };
-  let completion = session.jwt;
-  for (const [i, bucket] of (session.buckets ?? []).entries()) {
-    const form = new FormData();
-    for (const hash of bucket) {
-      const f = byHash.get(hash);
-      if (!f) continue;
-      form.append(hash, new Blob([(await readFile(f.abs)).toString("base64")], { type: MIME[extname(f.rel).toLowerCase()] ?? "application/octet-stream" }), hash);
-    }
-    say(`Cloudflare: uploading ${i + 1}/${session.buckets.length}`);
-    const r = await call(`${base}/assets/upload?base64=true`, { method: "POST", headers: bearer(session.jwt), body: form, timeoutMs: 300_000 });
-    if (r.result?.jwt) completion = r.result.jwt;
-  }
+  const completion = await uploadAssets(`${base}/assets/upload?base64=true`, session, byHash, say);
   const spa = !files.some((f) => f.rel === "404.html");
   const metadata = {
     main_module: "worker.js",
     compatibility_date: "2026-10-01",
     assets: { jwt: completion, config: { not_found_handling: spa ? "single-page-application" : "404-page", html_handling: "auto-trailing-slash" } },
     bindings: [{ name: "ASSETS", type: "assets" }],
+    // Each upload is a Cloudflare version: marked as BitPull's, with its size, for "Versions".
+    annotations: workerAnnotations(files.length, files.reduce((n, f) => n + f.size, 0)),
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
   form.append("worker.js", new Blob([WORKER], { type: "application/javascript+module" }), "worker.js");
   await call(`${base}/scripts/${name}`, { method: "PUT", headers: bearer(a.token), body: form, timeoutMs: 120_000 });
   const sub = await call(`${base}/subdomain`, { headers: bearer(a.token) }).catch(() => null);
-  const subdomain = sub?.result?.subdomain as string | undefined;
+  const subdomain = (sub?.result?.subdomain as string | undefined) ?? (await createWorkersSubdomain(base, a, say));
   if (!subdomain) throw new ToolError("cloudflare_no_subdomain");
   await call(`${base}/scripts/${name}/subdomain`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ enabled: true }) });
   return { name, url: `https://${name}.${subdomain}.workers.dev` };
@@ -444,7 +592,15 @@ async function publishVercel(folder: string, say: (line: string) => void, previo
   let d = await call(`${VERCEL}/v13/deployments?skipAutoDetectionConfirmation=1`, {
     method: "POST",
     headers: bearer(a.token, { "content-type": "application/json" }),
-    body: JSON.stringify({ name, project: project.id, files: list, target: "production", projectSettings: { framework: s.framework, buildCommand: null, outputDirectory: null, installCommand: null } }),
+    body: JSON.stringify({
+      name,
+      project: project.id,
+      files: list,
+      target: "production",
+      // Shown in "Versions": published by BitPull, when and how big.
+      meta: { bitpull: "1", bitpullPublishedAt: new Date().toISOString(), bitpullFiles: String(files.length), bitpullBytes: String(files.reduce((n, f) => n + f.size, 0)) },
+      projectSettings: { framework: s.framework, buildCommand: null, outputDirectory: null, installCommand: null },
+    }),
   });
   say("Vercel: building…");
   const end = Date.now() + 15 * 60_000;
@@ -453,6 +609,14 @@ async function publishVercel(folder: string, say: (line: string) => void, previo
     d = await call(`${VERCEL}/v13/deployments/${d.id}`, { headers: bearer(a.token) });
   }
   if (d.readyState !== "READY") throw new ToolError(`vercel_build_failed: ${d.readyState} ${d.errorMessage ?? ""} ${d.inspectorUrl ?? ""}`.trim());
+  // After a rollback Vercel stops putting new production deployments online by itself: publishing the
+  // current files is what the person asked for, so this one is promoted (which also ends the rolled-back state).
+  const info = await call(`${VERCEL}/v9/projects/${project.id}?rollbackInfo=true`, { headers: bearer(a.token) }).catch(() => null);
+  if (info?.lastAliasRequest?.type === "rollback") {
+    say("Vercel: putting the new version online (the site had been put back to an earlier version)");
+    await call(`${VERCEL}/v10/projects/${project.id}/promote/${d.id}`, { method: "POST", headers: bearer(a.token) });
+    if (previous?.provider === "vercel" && previous.url) return { name, url: previous.url, projectId: project.id as string };
+  }
   const aliases = [...(d.alias ?? []), ...(d.automaticAliases ?? [])] as string[];
   const best = aliases.find((x) => x === `${name}.vercel.app`) ?? aliases.filter((x) => x.endsWith(".vercel.app")).sort((x, y) => x.length - y.length)[0] ?? d.url;
   return { name, url: `https://${best}`, projectId: project.id as string };
@@ -462,6 +626,25 @@ async function publishVercel(folder: string, say: (line: string) => void, previo
 
 const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
 const area = () => (/^(America|US|Canada|Brazil|Chile|Mexico)\//.test(zone()) ? "americas" : /^(Asia|Australia|Pacific|Indian)\//.test(zone()) ? "apac" : "emea");
+
+/** The SQL files of supabase/migrations, by name, run one after the other; the first failure stops and says which. */
+export async function applySupabaseMigrations(folder: string, run: (query: string) => Promise<void>, skip: Set<string> = new Set()): Promise<string[]> {
+  const dir = join(folder, "supabase", "migrations");
+  const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /^[\w.-]+\.sql$/.test(n)).sort();
+  const done: string[] = [];
+  for (const n of names.slice(0, 200)) {
+    if (skip.has(n)) continue;
+    const query = await readFile(join(dir, n), "utf8");
+    if (!query.trim()) continue;
+    try {
+      await run(query);
+    } catch (err) {
+      throw new ToolError(`supabase_migration_failed: ${n}: ${(err as Error).message.slice(0, 300)}`);
+    }
+    done.push(n);
+  }
+  return done;
+}
 
 async function supabaseService(folder: string, say: (line: string) => void) {
   const a = await account("supabase");
@@ -486,6 +669,12 @@ async function supabaseService(folder: string, say: (line: string) => void) {
   const secret = keys.find((k) => k.type === "secret") ?? keys.find((k) => k.name === "service_role");
   if (!pub) throw new ToolError("supabase_no_keys");
   const url = `https://${p.ref}.supabase.co`;
+  // The project's own tables (an app made with "New app" has them): every file of supabase/migrations, in order.
+  const applied = await applySupabaseMigrations(folder, async (query) => {
+    await call(`${SUPABASE}/v1/projects/${p.ref}/database/query`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ query }) });
+  });
+  if (applied.length) say(`Supabase: applied ${applied.join(", ")}`);
+  const migrations = applied;
   const vars: Record<string, string> = {
     VITE_SUPABASE_URL: url,
     VITE_SUPABASE_ANON_KEY: pub.api_key,
@@ -493,7 +682,7 @@ async function supabaseService(folder: string, say: (line: string) => void) {
     ...(secret ? { SUPABASE_SERVICE_ROLE_KEY: secret.api_key } : {}),
     SUPABASE_DB_PASSWORD: password,
   };
-  return { name, vars, mode: "account" as const };
+  return { name, vars, mode: "account" as const, ref: p.ref as string, migrations };
 }
 
 async function neonService(folder: string, instant: boolean, say: (line: string) => void) {
@@ -592,17 +781,301 @@ export function deployJob(id: string): DeployJob {
   return j;
 }
 
+/** Takes a site hosted by BitPull off the internet and forgets it for this folder. */
+export async function unpublishBitpull(folder: string, remove: (site: string) => Promise<unknown>) {
+  const hosting = (await siteInfo(folder)).hosting;
+  if (hosting?.provider !== "bitpull") throw new ToolError("hosting_not_found");
+  await remove(hosting.name);
+  await saveSite(folder, (s) => {
+    delete s.hosting;
+  });
+  return { ok: true };
+}
+
+// ---- the person's own domain on a published site -------------------------------------------------------
+//
+// BitPull's hosting: the server adds it (Cloudflare for SaaS on BitPull's zone) and says which CNAME to create.
+// Cloudflare (the person's account): a Workers Custom Domain; the domain must be on that same Cloudflare
+// account, then Cloudflare creates the DNS record and the certificate by itself.
+// Vercel: the domain is added to the project; Vercel says which A or CNAME record to create.
+
+type Hosted = NonNullable<SiteRecord["hosting"]>;
+
+/** The published site a domain goes on: a folder's, or a BitPull site known only by its name. */
+async function hostedSite(folder: string | null, site: string | null): Promise<Hosted> {
+  if (folder) {
+    const h = (await siteInfo(folder)).hosting;
+    if (!h) throw new ToolError("site_not_published");
+    return h;
+  }
+  if (site && /^[a-z0-9-]{1,80}$/.test(site)) return { provider: "bitpull", name: site, url: "", at: "" };
+  throw new ToolError("invalid_request");
+}
+
+function hostname(input: unknown): string {
+  try {
+    return normalizeHostname(String(input ?? ""));
+  } catch (err) {
+    if (err instanceof DomainError) throw new ToolError(err.code);
+    throw err;
+  }
+}
+
+/** Whether the address already answers over HTTPS (DNS and certificate in place). */
+async function answersHttps(host: string): Promise<boolean> {
+  try {
+    await fetch(`https://${host}/`, { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function bitpullDomains() {
+  const c = hostingClient();
+  if (!c) throw new ToolError("not_logged_in");
+  if (!c.hostingDomainAdd || !c.hostingDomainCheck || !c.hostingDomainRemove) throw new ToolError("domains_unavailable");
+  return c as Required<HostingClient>;
+}
+const withoutSite = ({ site: _site, ...d }: DomainState & { site?: string }): DomainState => d;
+
+/** Cloudflare: attaches the domain to the site's Worker (the same call again is harmless: it is the check too). */
+async function cloudflareDomain(h: Hosted, host: string): Promise<DomainState> {
+  const a = await account("cloudflare");
+  try {
+    await call(`${CF}/accounts/${a.accountId}/workers/domains`, { method: "PUT", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ hostname: host, service: h.name, environment: "production" }) });
+  } catch (err) {
+    const msg = (err as Error).message;
+    if (msg.startsWith("key_refused")) throw new ToolError("cloudflare_domain_permission");
+    // The domain is not on this Cloudflare account: the person adds it there first (free plan is enough).
+    if (/zone/i.test(msg)) return { hostname: host, status: "needs_zone", records: [], zone: registeredDomain(host) };
+    if (/cname|already|exist|conflict/i.test(msg)) return { hostname: host, status: "error", records: [], error: "cloudflare_domain_record_exists" };
+    throw err;
+  }
+  return { hostname: host, status: (await answersHttps(host)) ? "active" : "certificate", records: [] };
+}
+
+/** Vercel: the records Vercel wants, and whether they are there. */
+async function vercelDomain(h: Hosted, host: string, add: boolean): Promise<DomainState> {
+  const a = await account("vercel");
+  const project = encodeURIComponent(h.projectId ?? h.name);
+  if (add) {
+    try {
+      await call(`${VERCEL}/v10/projects/${project}/domains`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ name: host }) });
+    } catch (err) {
+      const msg = (err as Error).message;
+      // Already on this project: fine. On another project or account: say so.
+      if (!/answered 409/.test(msg) || !(await call(`${VERCEL}/v9/projects/${project}/domains/${host}`, { headers: bearer(a.token) }).catch(() => null))) {
+        if (/answered 409/.test(msg)) throw new ToolError("domain_taken");
+        throw err;
+      }
+    }
+  }
+  const d = await call(`${VERCEL}/v9/projects/${project}/domains/${host}`, { headers: bearer(a.token) }).catch((err: Error) => {
+    if (/answered 404/.test(err.message)) throw new ToolError("domain_not_found");
+    throw err;
+  });
+  let verified = !!d.verified;
+  if (!verified) verified = !!(await call(`${VERCEL}/v9/projects/${project}/domains/${host}/verify`, { method: "POST", headers: bearer(a.token) }).catch(() => null))?.verified;
+  const cfg = await call(`${VERCEL}/v6/domains/${host}/config?projectIdOrName=${project}`, { headers: bearer(a.token) }).catch(() => null);
+  const best = <T,>(list: { rank: number | string; value: T }[] | undefined) => [...(list ?? [])].sort((x, y) => Number(x.rank) - Number(y.rank))[0]?.value;
+  const records: DnsRecord[] = [];
+  if (registeredDomain(host) === host) {
+    const ip = best<string[]>(cfg?.recommendedIPv4)?.[0] ?? "76.76.21.21";
+    records.push(record("A", host, ip, host));
+  } else {
+    records.push(record("CNAME", host, String(best<string>(cfg?.recommendedCNAME) ?? "cname.vercel-dns.com").replace(/\.$/, ""), host));
+  }
+  if (!verified) for (const v of (d.verification ?? []) as { type: string; domain: string; value: string }[]) if (v.type === "TXT") records.push(record("TXT", v.domain, v.value, host));
+  const status = !verified || !cfg || cfg.misconfigured ? "dns" : (await answersHttps(host)) ? "active" : "certificate";
+  return { hostname: host, status, records };
+}
+
+/** Keeps the last known state of a folder's domains (BitPull's are kept by the server). */
+async function rememberDomain(folder: string | null, state: DomainState | null, host: string) {
+  if (!folder) return;
+  await saveSite(folder, (s) => {
+    if (!s.hosting || s.hosting.provider === "bitpull") return;
+    const list = (s.hosting.domains ?? []).filter((d) => d.hostname !== host);
+    if (state) list.push(state);
+    s.hosting.domains = list;
+  });
+}
+
+/** The person's own domain on a published site: adds it and says which records to create at the registrar. */
+export async function addDomain(target: { folder?: string | null; site?: string | null }, input: unknown): Promise<DomainState> {
+  const h = await hostedSite(target.folder ?? null, target.site ?? null);
+  const host = hostname(input);
+  const state = h.provider === "bitpull" ? withoutSite(await bitpullDomains().hostingDomainAdd(h.name, host)) : h.provider === "cloudflare" ? await cloudflareDomain(h, host) : await vercelDomain(h, host, true);
+  await rememberDomain(target.folder ?? null, state, host);
+  return state;
+}
+
+/** Where the domain stands now: waiting for DNS, the certificate, active, or the error. */
+export async function checkDomain(target: { folder?: string | null; site?: string | null }, input: unknown): Promise<DomainState> {
+  const h = await hostedSite(target.folder ?? null, target.site ?? null);
+  const host = hostname(input);
+  if (h.provider !== "bitpull" && !(h.domains ?? []).some((d) => d.hostname === host)) throw new ToolError("domain_not_found");
+  const state = h.provider === "bitpull" ? withoutSite(await bitpullDomains().hostingDomainCheck(host)) : h.provider === "cloudflare" ? await cloudflareDomain(h, host) : await vercelDomain(h, host, false);
+  await rememberDomain(target.folder ?? null, state, host);
+  return state;
+}
+
+/** Takes the domain off the site (the site stays at its own address). */
+export async function removeDomain(target: { folder?: string | null; site?: string | null }, input: unknown) {
+  const h = await hostedSite(target.folder ?? null, target.site ?? null);
+  const host = hostname(input);
+  if (h.provider === "bitpull") await bitpullDomains().hostingDomainRemove(host);
+  else if (h.provider === "cloudflare") {
+    const a = await account("cloudflare");
+    const list = (await call(`${CF}/accounts/${a.accountId}/workers/domains?hostname=${encodeURIComponent(host)}`, { headers: bearer(a.token) })).result as { id: string; hostname: string; service: string }[] | undefined;
+    for (const d of list ?? []) if (d.hostname === host && d.service === h.name) await call(`${CF}/accounts/${a.accountId}/workers/domains/${d.id}`, { method: "DELETE", headers: bearer(a.token) });
+  } else {
+    const a = await account("vercel");
+    await call(`${VERCEL}/v9/projects/${encodeURIComponent(h.projectId ?? h.name)}/domains/${host}`, { method: "DELETE", headers: bearer(a.token) }).catch((err: Error) => {
+      if (!/answered 404/.test(err.message)) throw err;
+    });
+  }
+  await rememberDomain(target.folder ?? null, null, host);
+  return { ok: true };
+}
+
+// ---- versions of a published site, and putting an earlier one back online --------------------------------
+//
+// From the providers' own history (nothing is copied here): Cloudflare Workers versions and deployments
+// (BitPull's hosting asks its server, which does the same on BitPull's account); Vercel production deployments.
+
+export interface SiteVersions {
+  provider: "bitpull" | "cloudflare" | "vercel";
+  versions: SiteVersion[];
+  /** Vercel: the site was put back to an earlier deployment (the next publish puts the new one online). */
+  rolledBack?: boolean;
+}
+
+const versionLimit = (n: unknown) => Math.max(1, Math.min(SITE_VERSIONS_MAX, Number(n) || SITE_VERSIONS_SHOWN));
+
+/** A provider's refusal in words: the version is gone, the plan does not allow it, or what the provider said. */
+function rollbackError(err: unknown, provider: "cloudflare" | "vercel"): never {
+  const msg = (err as Error).message ?? String(err);
+  if (err instanceof ToolError && !(err instanceof ProviderError)) throw err;
+  if (msg.startsWith("key_refused")) {
+    if (provider === "vercel" && /plan|hobby|upgrade|previous/i.test(msg)) throw new ToolError("vercel_rollback_plan");
+    throw new ToolError(`rollback_key_refused_${provider}`);
+  }
+  if (/answered 402/.test(msg)) throw new ToolError("vercel_rollback_plan");
+  if (/answered 409/.test(msg)) throw new ToolError("rollback_busy");
+  if (/answered (404|410)/.test(msg)) throw new ToolError("version_not_found");
+  throw new ToolError(`rollback_refused: ${msg.replace(/^[^:]*answered \d+:\s*/, "").slice(0, 300)}`);
+}
+
+/** Cloudflare (the person's account): the Worker's deployable versions and its deployments, latest first. */
+async function cloudflareHistory(a: Account, name: string) {
+  const base = `${CF}/accounts/${a.accountId}/workers/scripts/${encodeURIComponent(name)}`;
+  const [v, d] = await Promise.all([call(`${base}/versions?deployable=true`, { headers: bearer(a.token) }), call(`${base}/deployments`, { headers: bearer(a.token) })]);
+  return { base, items: ((v.result?.items ?? []) as WorkerVersionItem[]).filter((x) => isWorkerVersionId(x.id)), deployments: (d.result?.deployments ?? []) as WorkerDeployment[] };
+}
+
+async function vercelProject(a: Account, h: Hosted) {
+  return call(`${VERCEL}/v9/projects/${encodeURIComponent(h.projectId ?? h.name)}?rollbackInfo=true`, { headers: bearer(a.token) });
+}
+
+/** Vercel: the project's production deployments that are ready, newest first, and which one is live. */
+async function vercelVersions(a: Account, h: Hosted, limit: number): Promise<SiteVersions> {
+  const project = await vercelProject(a, h);
+  const r = await call(`${VERCEL}/v7/deployments?projectId=${encodeURIComponent(project.id)}&target=production&state=READY&limit=${limit}`, { headers: bearer(a.token) });
+  const list = ((r.deployments ?? []) as any[]).filter((x) => isVercelDeploymentId(x.uid)).sort((x, y) => Number(y.created ?? y.createdAt ?? 0) - Number(x.created ?? x.createdAt ?? 0));
+  const last = project.lastAliasRequest;
+  const live: string | undefined = project.targets?.production?.id ?? (last?.jobStatus === "succeeded" ? last.toDeploymentId : undefined) ?? list[0]?.uid;
+  const versions = list.slice(0, limit).map((x): SiteVersion => {
+    const meta = (x.meta ?? {}) as Record<string, string>;
+    const ours = meta.bitpull === "1";
+    const files = Number(meta.bitpullFiles);
+    const bytes = Number(meta.bitpullBytes);
+    const message = meta.githubCommitMessage ?? meta.gitlabCommitMessage ?? meta.bitbucketCommitMessage;
+    return {
+      id: x.uid,
+      at: new Date(Number(x.created ?? x.createdAt ?? 0)).toISOString(),
+      via: ours ? "bitpull" : "other",
+      ...(x.creator?.username ? { by: String(x.creator.username) } : {}),
+      ...(!ours && message ? { message: String(message).slice(0, 300) } : {}),
+      ...(ours && Number.isFinite(files) && Number.isFinite(bytes) ? { files, bytes } : {}),
+      live: x.uid === live,
+    };
+  });
+  return { provider: "vercel", versions, ...(last?.type === "rollback" ? { rolledBack: true } : {}) };
+}
+
+/** The versions of a published site (a folder's, or a BitPull site by its name), newest first. */
+export async function siteVersions(target: { folder?: string | null; site?: string | null }, limit?: unknown): Promise<SiteVersions> {
+  const h = await hostedSite(target.folder ?? null, target.site ?? null);
+  const n = versionLimit(limit);
+  if (h.provider === "bitpull") {
+    const c = hostingClient();
+    if (!c) throw new ToolError("not_logged_in");
+    if (!c.hostingVersions) throw new ToolError("versions_unavailable");
+    return { provider: "bitpull", versions: (await c.hostingVersions(h.name, n)).versions };
+  }
+  if (h.provider === "cloudflare") {
+    const a = await account("cloudflare");
+    const { base, items, deployments } = await cloudflareHistory(a, h.name);
+    await fillWorkerAnnotations(items, n, async (id) => (await call(`${base}/versions/${id}`, { headers: bearer(a.token) })).result);
+    return { provider: "cloudflare", versions: workerVersionList(items, deployments, { limit: n, showAuthor: true }) };
+  }
+  return vercelVersions(await account("vercel"), h, n);
+}
+
+/**
+ * Puts an earlier version back online. The site keeps its address and its own domains; a later
+ * "Publish changes" publishes the folder's files as a new version, as usual.
+ */
+export async function siteRollback(target: { folder?: string | null; site?: string | null }, version: unknown): Promise<{ provider: string; version: string; already?: boolean }> {
+  const h = await hostedSite(target.folder ?? null, target.site ?? null);
+  const id = String(version ?? "");
+  if (h.provider === "bitpull") {
+    if (!isWorkerVersionId(id)) throw new ToolError("version_not_found");
+    const c = hostingClient();
+    if (!c) throw new ToolError("not_logged_in");
+    if (!c.hostingRollback) throw new ToolError("versions_unavailable");
+    const r = await c.hostingRollback(h.name, id);
+    return { provider: "bitpull", version: id, ...(r.already ? { already: true } : {}) };
+  }
+  if (h.provider === "cloudflare") {
+    if (!isWorkerVersionId(id)) throw new ToolError("version_not_found");
+    const a = await account("cloudflare");
+    const { base, items, deployments } = await cloudflareHistory(a, h.name);
+    const v = items.find((x) => x.id === id);
+    // Cloudflare keeps the 100 most recent versions and any younger than 30 days: older ones cannot come back.
+    if (!v) throw new ToolError("version_not_found");
+    if (liveWorkerVersion(deployments) === id) return { provider: "cloudflare", version: id, already: true };
+    await call(`${base}/deployments`, {
+      method: "POST",
+      headers: bearer(a.token, { "content-type": "application/json" }),
+      body: JSON.stringify({ strategy: "percentage", versions: [{ version_id: id, percentage: 100 }], annotations: { "workers/message": `Put back online with BitPull${v.number ? `: version ${v.number}` : ""}` } }),
+    }).catch((err) => rollbackError(err, "cloudflare"));
+    return { provider: "cloudflare", version: id };
+  }
+  if (!isVercelDeploymentId(id)) throw new ToolError("version_not_found");
+  const a = await account("vercel");
+  const now = await vercelVersions(a, h, SITE_VERSIONS_MAX);
+  if (now.versions.find((v) => v.id === id)?.live) return { provider: "vercel", version: id, already: true };
+  const project = await vercelProject(a, h);
+  await call(`${VERCEL}/v1/projects/${encodeURIComponent(project.id)}/rollback/${id}?description=${encodeURIComponent("Put back online with BitPull")}`, { method: "POST", headers: bearer(a.token) }).catch((err) => rollbackError(err, "vercel"));
+  return { provider: "vercel", version: id };
+}
+
 /** Starts publishing a folder; the job's lines say how it goes. */
 export function startPublish(folder: string, provider: Provider): DeployJob {
-  if (provider !== "cloudflare" && provider !== "vercel") throw new ToolError("not_a_hosting_provider");
+  if (provider !== "bitpull" && provider !== "cloudflare" && provider !== "vercel") throw new ToolError("not_a_hosting_provider");
+  const host = provider;
   return track("publish", folder, provider, async (say) => {
     const previous = (await siteInfo(folder)).hosting;
-    const r = provider === "cloudflare" ? await publishCloudflare(folder, say, previous) : await publishVercel(folder, say, previous);
+    const r = provider === "bitpull" ? await publishBitpull(folder, say, previous) : provider === "cloudflare" ? await publishCloudflare(folder, say, previous) : await publishVercel(folder, say, previous);
     await saveSite(folder, (s) => {
-      s.hosting = { provider, name: r.name, url: r.url, projectId: (r as { projectId?: string }).projectId, at: new Date().toISOString() };
+      const domains = s.hosting?.provider === host && s.hosting.name === r.name ? s.hosting.domains : undefined;
+      s.hosting = { provider: host, name: r.name, url: r.url, projectId: (r as { projectId?: string }).projectId, at: new Date().toISOString(), ...(domains?.length ? { domains } : {}) };
     });
     say(`Published: ${r.url}`);
-    return { url: r.url, name: r.name };
+    return { url: r.url, name: r.name, expiresAt: (r as { expiresAt?: string }).expiresAt };
   });
 }
 
@@ -614,13 +1087,32 @@ export function startService(folder: string, provider: Provider, instant: boolea
     const r = provider === "supabase" ? await supabaseService(folder, say) : provider === "neon" ? await neonService(folder, instant, say) : await upstashService(folder, instant, say);
     await writeEnv(folder, r.vars);
     const names = Object.keys(r.vars);
-    const extra = r as { claimUrl?: string; expiresAt?: string };
+    const extra = r as { claimUrl?: string; expiresAt?: string; ref?: string; migrations?: string[] };
     await saveSite(folder, (s) => {
       s.services = s.services.filter((x) => x.service !== provider);
-      s.services.push({ service: provider, mode: r.mode, name: r.name, vars: names, claimUrl: extra.claimUrl, expiresAt: extra.expiresAt, at: new Date().toISOString() });
+      s.services.push({ service: provider, mode: r.mode, name: r.name, vars: names, claimUrl: extra.claimUrl, expiresAt: extra.expiresAt, at: new Date().toISOString(), ...(extra.ref ? { ref: extra.ref, migrations: extra.migrations ?? [] } : {}) });
     });
     say(`${PROVIDERS[provider].name}: ready. Written to .env.local: ${names.join(", ")}`);
     return { vars: names, claimUrl: extra.claimUrl, expiresAt: extra.expiresAt, name: r.name };
+  });
+}
+
+/** The new files of supabase/migrations, applied to the Supabase project this folder already has. */
+export function startSupabaseMigrate(folder: string): DeployJob {
+  return track("service", folder, "supabase", async (say) => {
+    const svc = (await siteInfo(folder)).services.find((x) => x.service === "supabase");
+    if (!svc?.ref) throw new ToolError("supabase_not_connected");
+    const a = await account("supabase");
+    const before = new Set(svc.migrations ?? []);
+    const done = await applySupabaseMigrations(folder, async (query) => {
+      await call(`${SUPABASE}/v1/projects/${svc.ref}/database/query`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ query }) });
+    }, before);
+    await saveSite(folder, (s) => {
+      const x = s.services.find((y) => y.service === "supabase");
+      if (x) x.migrations = [...before, ...done];
+    });
+    say(done.length ? `Supabase: applied ${done.join(", ")}` : "Supabase: no new migrations");
+    return { vars: [], name: svc.name };
   });
 }
 

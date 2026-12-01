@@ -123,6 +123,18 @@ export function defaultShell(): { file: string; args: string[] } {
 }
 
 /**
+ * What Shift+Enter (or Alt+Enter) types when the program did not ask for the kitty keyboard protocol:
+ * a new line instead of running the line. bash and sh insert one with Ctrl+V Ctrl+J; zsh and fish with
+ * Esc+Enter, which is also what Claude Code, Codex, Gemini CLI and "bitpull chat" read as a new line.
+ * `foreground` is the name of the program in front (node-pty's `process`).
+ */
+export function newlineInput(foreground: string | undefined, platform: NodeJS.Platform = process.platform): string {
+  const name = (foreground ?? "").split(/[\\/]/).pop()!.replace(/\.exe$/i, "").replace(/^-/, "").toLowerCase();
+  if (platform !== "win32" && (name === "bash" || name === "sh" || name === "dash")) return "\x16\n";
+  return "\x1b\r";
+}
+
+/**
  * Starts a real shell the way the terminal does, types a command and waits for its answer. It tells
  * apart the three ways a terminal can fail: the component does not load, the shell never prints, or
  * what is typed never reaches the shell.
@@ -350,6 +362,7 @@ type FromPage =
   | { t: "attach"; id: number; cols?: number; rows?: number }
   | { t: "open"; ref?: number; cwd: string; cols?: number; rows?: number }
   | { t: "in"; id: number; d: string }
+  | { t: "newline"; id: number }
   | { t: "resize"; id: number; cols: number; rows: number }
   | { t: "close"; id: number };
 
@@ -553,6 +566,7 @@ export function terminalSocket(o: TerminalServerOptions) {
       const s = typeof id === "number" ? terminals.get(owner, id) : undefined;
       if (!s || links.get(s.id)?.ws !== ws) return send({ t: "error", error: "no_terminal" });
       if (m.t === "in" && typeof m.d === "string") s.pty.write(m.d);
+      else if (m.t === "newline") s.pty.write(newlineInput(s.pty.process));
       else if (m.t === "resize") resize(links.get(s.id)!, s, m.cols, m.rows);
       else if (m.t === "close") {
         if (links.get(s.id)?.phone) toWatchers({ t: "wend", id: s.id });

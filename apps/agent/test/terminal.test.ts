@@ -7,7 +7,7 @@ import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { startControlServer } from "../src/control.js";
-import { loadPty, terminalSocket } from "../src/terminal.js";
+import { loadPty, newlineInput, terminalSocket } from "../src/terminal.js";
 import { RemoteControl } from "../src/remote.js";
 
 const TOKEN = "local-control-token-1234567890";
@@ -395,5 +395,18 @@ describe("a phone's shells", () => {
     // A name that tries to pass for another phone's is dropped.
     const forged = JSON.parse((r as any).withToken(JSON.stringify({ t: "auth", token: "phone", keep: "other-phone.abcdefghijklmnop1234" }), "phone-id-1"));
     expect(forged).toEqual({ t: "auth", token: "real-token" });
+  });
+});
+
+describe("Shift+Enter in the app's terminal", () => {
+  it("types what the program in front reads as a new line", () => {
+    expect(newlineInput("bash", "darwin")).toBe("\x16\n");
+    expect(newlineInput("-bash", "linux")).toBe("\x16\n");
+    expect(newlineInput("/bin/sh", "linux")).toBe("\x16\n");
+    expect(newlineInput("zsh", "darwin")).toBe("\x1b\r");
+    expect(newlineInput("claude", "darwin")).toBe("\x1b\r");
+    expect(newlineInput("node", "linux")).toBe("\x1b\r");
+    expect(newlineInput("powershell.exe", "win32")).toBe("\x1b\r");
+    expect(newlineInput(undefined, "darwin")).toBe("\x1b\r");
   });
 });

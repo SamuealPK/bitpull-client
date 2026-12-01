@@ -17,6 +17,16 @@
     get(k, d) { try { const v = localStorage.getItem(`bitpull.ide.${k}`); return v === null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem(`bitpull.ide.${k}`, JSON.stringify(v)); } catch { /* private mode */ } },
   };
+  /** The real VS Code in the middle of Projects, when it runs (see "the real VS Code" below). */
+  const vs = { on: false, url: null, folderShown: null, after: 0, timer: null, current: {}, checks: 0 };
+  /** Settled once the page knows whether VS Code is in the middle (the import offer waits for it). */
+  let vsDecided;
+  const vsDecision = new Promise((r) => { vsDecided = r; });
+  // VS Code was on last time: its place is ready at once, so the classic editor does not flash first.
+  if (!PHONE && store.get("vscodeOn", false) && $("ide")) {
+    $("ide").classList.add("vscode");
+    vs.on = true;
+  }
 
   /** Builds an element: attributes, then children (strings become text). */
   function el(tag, attrs, ...kids) {
@@ -36,12 +46,13 @@
   // ---- icons: BitPull's own, drawn as lines ------------------------------------------------------------
   const NS = "http://www.w3.org/2000/svg";
   const ICONS = {
-    back: ["M10 4 6 8l4 4"], folder: ["M2 4.5h4.5l1.5 1.5h6v7H2z"], "chevron-down": ["M4 6l4 4 4-4"], "chevron-right": ["M6 4l4 4-4 4"],
+    back: ["M10 4 6 8l4 4"], book: ["M3 3h4.5a1.5 1.5 0 0 1 1.5 1.5V13a1 1 0 0 0-1-1H3z", "M13 3H9.5A1.5 1.5 0 0 0 8 4.5V13a1 1 0 0 1 1-1h4z"], folder: ["M2 4.5h4.5l1.5 1.5h6v7H2z"], "chevron-down": ["M4 6l4 4 4-4"], "chevron-right": ["M6 4l4 4-4 4"],
     search: ["M7 3a4 4 0 1 1 0 8a4 4 0 1 1 0-8z", "M10 10l3.5 3.5"], "layout-left": ["M2 3h12v10H2z", "M6 3v10", "M2.5 3.5h3v9h-3z"],
     "layout-bottom": ["M2 3h12v10H2z", "M2 9.5h12", "M2.5 10h11v2.5h-11z"], "layout-right": ["M2 3h12v10H2z", "M10 3v10", "M10.5 3.5h3v9h-3z"],
     gear: ["M8 5.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z", "M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"],
     files: ["M4 2h5l3 3v9H4z", "M9 2v3h3", "M2 4v11h8"], git: ["M5 3a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3z", "M5 10a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3z", "M11 5a1.5 1.5 0 1 1 0 3a1.5 1.5 0 1 1 0-3z", "M5 6v4M11 8c0 2-6 1-6 2"],
     "new-file": ["M4 2h5l3 3v9H4z", "M9 2v3h3", "M8 8v4M6 10h4"], "new-folder": ["M2 4.5h4.5l1.5 1.5h6v7H2z", "M8 8v3.5M6.25 9.75h3.5"],
+    "add-files": ["M2.5 10.5v3h11v-3", "M8 2.5v8M5 5.5l3-3 3 3"], attach: ["M10.5 4.5 5.8 9.2a1.4 1.4 0 0 0 2 2l5-5a2.8 2.8 0 0 0-4-4l-5 5a4.2 4.2 0 0 0 6 6l4.2-4.2"],
     refresh: ["M13 8a5 5 0 1 1-1.5-3.5", "M13 3v2.5h-2.5"], collapse: ["M3 3h10v10H3z", "M5.5 8h5"], split: ["M2 3h12v10H2z", "M8 3v10"],
     more: ["M3.5 8h.01M8 8h.01M12.5 8h.01"], problems: ["M8 2a6 6 0 1 1 0 12a6 6 0 1 1 0-12z", "M8 5v3.5M8 11h.01"], output: ["M3 4h10M3 7h10M3 10h7M3 13h5"],
     terminal: ["M2 3h12v10H2z", "M4.5 6.5 6.5 8l-2 1.5M8 10h3"], ports: ["M8 2a6 6 0 1 1 0 12a6 6 0 1 1 0-12z", "M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12"],
@@ -123,19 +134,22 @@
   /** A known error's words, or the error as it came. */
   function explain(err) {
     const m = String((err && err.message) || err).replace(/^Error:\s*/, "");
-    for (const p of ["ide.err.", "pj.err."]) if (dict[p + m] !== undefined || fallback[p + m] !== undefined) return t(p + m);
+    for (const p of ["ide.err.", "pj.err.", "ver.err."]) if (dict[p + m] !== undefined || fallback[p + m] !== undefined) return t(p + m);
     // "code: details": the code in words, then the details as they came.
     const code = m.split(":")[0];
     if (code !== m && (dict[`ide.err.${code}`] !== undefined || fallback[`ide.err.${code}`] !== undefined)) return `${t(`ide.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;
+    if (code !== m && (dict[`ver.err.${code}`] !== undefined || fallback[`ver.err.${code}`] !== undefined)) return `${t(`ver.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;
     if (/Failed to fetch|NetworkError|Load failed/.test(m)) return t("ide.err.app_down");
+    const pc = /^pcfiles_([a-z_]+)$/.exec(m);
+    if (pc && (dict[`pc.err.${pc[1]}`] !== undefined || fallback[`pc.err.${pc[1]}`] !== undefined)) return t(`pc.err.${pc[1]}`);
     return m;
   }
 
   // ---- the app's local API ------------------------------------------------------------------------
   async function api(path, body) {
-    const res = await fetch(path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-bitpull-token": token }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(path, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-bitpull-token": token, "x-bitpull-keepalive": "1" }, body: body ? JSON.stringify(body) : undefined });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || res.status);
+    if (!res.ok || data.failed) throw new Error(data.error || res.status);
     return data;
   }
 
@@ -333,7 +347,8 @@
   const narrow = () => innerWidth < 900;
   function layout() {
     if (PHONE) return phoneLayout();
-    const L = layoutState;
+    // With VS Code in the middle, its own explorer and panel take the place of ours.
+    const L = vs.on ? { ...layoutState, sideOpen: false, panelOpen: false } : layoutState;
     const ws = $("workbench");
     $("ide").classList.toggle("narrow", narrow());
     $("side").hidden = !L.sideOpen;
@@ -445,6 +460,29 @@
       });
       keys.append(b);
     }
+    // Copy and paste, which a terminal does not do by touch (owner's request, 2026-11-28).
+    const sheet = () => import(`${BASE}pcfiles.js`);
+    const flashKey = (b, key) => { const was = b.textContent; b.textContent = t(key); setTimeout(() => (b.textContent = was), 1400); };
+    const copyBtn = el("button", { type: "button", text: t("pc.key.copy"), "data-tip": "tip.pc.key.copy", onpointerdown: (e) => e.preventDefault() });
+    copyBtn.addEventListener("click", async () => {
+      if (!terminal || !terminal.text) return;
+      const sel = terminal.selection ? terminal.selection() : "";
+      if (sel) {
+        try { await navigator.clipboard.writeText(sel); return flashKey(copyBtn, "pc.copied"); } catch { /* the sheet below */ }
+      }
+      (await sheet()).textSheet({ t, text: sel || terminal.text() });
+    });
+    const pasteBtn = el("button", { type: "button", text: t("pc.key.paste"), "data-tip": "tip.pc.key.paste", onpointerdown: (e) => e.preventDefault() });
+    pasteBtn.addEventListener("click", async () => {
+      if (!terminal || !terminal.paste) return;
+      let s = "";
+      try { s = await navigator.clipboard.readText(); } catch { /* not allowed: the box below */ }
+      if (s) return void terminal.paste(s);
+      (await sheet()).textSheet({ t, editable: true, onSend: (v) => terminal.paste(v) });
+    });
+    const textBtn = el("button", { type: "button", text: t("pc.key.text"), "data-tip": "tip.pc.key.text", onpointerdown: (e) => e.preventDefault() });
+    textBtn.addEventListener("click", async () => { if (terminal && terminal.text) (await sheet()).textSheet({ t, text: terminal.text() }); });
+    keys.prepend(copyBtn, pasteBtn, textBtn);
     $("panel").append(keys);
     // With the keyboard open the page gets much shorter (the phone page fits it to what stays visible):
     // then the bar steps aside to leave room, and the terminal's keys stay.
@@ -601,7 +639,23 @@
       { label: t("ide.panel.hide"), keys: `${MOD}J`, run: () => $("bottom-close").click() },
     ]);
   });
-  const output = (line) => { const o = $("output"); o.textContent += `${line}\n`; if (o.textContent.length > 400_000) o.textContent = o.textContent.slice(-300_000); o.scrollTop = o.scrollHeight; };
+  const output = (line) => {
+    const o = $("output");
+    o.textContent += `${line}\n`;
+    if (o.textContent.length > 400_000) o.textContent = o.textContent.slice(-300_000);
+    o.scrollTop = o.scrollHeight;
+    // With VS Code in the middle BitPull's Output panel is hidden: the line shows for a few seconds instead.
+    if (vs.on) notice(line);
+  };
+  let noticeTimer = null;
+  function notice(text) {
+    let box = $("vs-notice");
+    if (!box) { box = el("div", { id: "vs-notice", class: "vs-notice", role: "status" }); document.body.append(box); }
+    box.textContent = String(text).slice(0, 400);
+    box.hidden = false;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { box.hidden = true; }, 7000);
+  }
 
   // ---- ports: servers started from the app --------------------------------------------------------
   async function refreshPorts() {
@@ -651,9 +705,12 @@
   const dark = () => (themeChoice() === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : themeChoice() !== "light");
   const paintTheme = () => { document.documentElement.dataset.theme = dark() ? "dark" : "light"; };
   paintTheme();
+  /** VS Code in the middle follows BitPull's theme (unless the person chose another one in VS Code). */
+  const syncVscodeTheme = () => { if (vs.on) api("/api/ide/vscode/theme", { dark: dark() }).catch(() => {}); };
   function setThemeChoice(choice) {
     try { localStorage.setItem("bitpull.theme", choice); } catch { /* private mode */ }
     paintTheme();
+    syncVscodeTheme();
     if (monaco) monaco.editor.setTheme(theme());
     refreshTree();
   }
@@ -670,8 +727,11 @@
     monaco.editor.defineTheme("bitpull-light", { base: "vs", inherit: true, rules: [], colors: { "editor.background": "#ffffff", "editorLineNumber.foreground": "#6e7681" } });
   }
   let customTheme = null; // a colour theme of an extension, once loaded
+  const userEditorOpts = () => { const o = store.get("editorOpts", {}); return o && typeof o === "object" ? o : {}; };
   const theme = () => customTheme || (dark() ? "bitpull-dark" : "bitpull-light");
   const EDITOR_OPTS = () => ({ glyphMargin: true, automaticLayout: false, theme: theme(), minimap: { enabled: true, renderCharacters: false, scale: 1 }, fontSize: 13, lineHeight: 20, fontFamily: 'Menlo, Monaco, "Cascadia Code", Consolas, "Courier New", monospace', tabSize: 2, renderWhitespace: "selection", smoothScrolling: true, scrollBeyondLastLine: false, fixedOverflowWidgets: true, padding: { top: 4 }, stickyScroll: { enabled: true }, bracketPairColorization: { enabled: true }, guides: { bracketPairs: "active", indentation: true },
+    // What the person brought from Cursor / VS Code (Settings › Import).
+    ...userEditorOpts(),
     // A phone's screen: no minimap, long lines wrap, a size readable without zooming.
     ...(PHONE ? { minimap: { enabled: false }, wordWrap: "on", fontSize: 14, lineHeight: 21, stickyScroll: { enabled: false }, folding: false, glyphMargin: false, lineNumbersMinChars: 3, lineDecorationsWidth: 6, scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 } } : {}) });
   function wireEditor(ed) {
@@ -694,11 +754,604 @@
     diffEditor = monaco.editor.createDiffEditor($("diff"), { ...EDITOR_OPTS(), renderSideBySide: true, originalEditable: false });
     focused = editor;
     wireEditor(editor);
+    setupCompletion();
+    setupNextEdit();
+    applyKeybindings();
+    setupLsp();
     // The system's change counts only when "as the system" is chosen (handled with the icons, below).
     // The editors follow their boxes: one observer, not a timer per editor.
     new ResizeObserver(() => relayout()).observe($("editor-wrap"));
   }
   let outlineTimer = null;
+
+  // ---- Tab completion: grey text from a small code model on this computer -----------------------------
+  // Nothing leaves the computer and it costs no credits. Tab accepts, Esc ignores, typing goes on.
+  const completion = { ready: false, checked: 0 };
+  async function refreshCompletion() {
+    completion.checked = Date.now();
+    try { const s = await api("/api/ide/completion"); completion.ready = !!(s.enabled && s.ready); return s; } catch { completion.ready = false; return null; }
+  }
+  function setupCompletion() {
+    // A phone types through the relay, too slow for this; older editors lack the hook.
+    if (PHONE || !monaco.languages.registerInlineCompletionsProvider) return;
+    refreshCompletion();
+    let last = 0;
+    monaco.languages.registerInlineCompletionsProvider({ pattern: "**" }, {
+      async provideInlineCompletions(model, position, context, cancel) {
+        // Ollama and the model may arrive while the editor is open (prepared by the app itself).
+        if (!completion.ready) { if (Date.now() - completion.checked > 8000) refreshCompletion(); return { items: [] }; }
+        const tab = tabs.find((x) => x.model === model);
+        if (!tab || tab.secret) return { items: [] };
+        // A short pause after the last key: one question when the person stops, not one per letter.
+        const mine = ++last;
+        await new Promise((r) => setTimeout(r, context.triggerKind === 1 ? 0 : 280));
+        if (mine !== last || cancel.isCancellationRequested) return { items: [] };
+        const text = model.getValue();
+        const at = model.getOffsetAt(position);
+        const ac = new AbortController();
+        cancel.onCancellationRequested(() => ac.abort());
+        try {
+          const res = await fetch("/api/ide/complete", { method: "POST", signal: ac.signal, headers: { "content-type": "application/json", "x-bitpull-token": token },
+            body: JSON.stringify({ prefix: text.slice(Math.max(0, at - 6000), at), suffix: text.slice(at, at + 2000), path: tab.path, language: model.getLanguageId() }) });
+          const d = await res.json().catch(() => ({}));
+          if (d.reason === "no_model") completion.ready = false;
+          if (!d.text || cancel.isCancellationRequested) return { items: [] };
+          return { items: [{ insertText: d.text, range: new monaco.Range(position.lineNumber, position.column, position.lineNumber, position.column) }] };
+        } catch { return { items: [] }; }
+      },
+      disposeInlineCompletions() {},
+      freeInlineCompletions() {},
+    });
+  }
+  // ---- Tab "next edit": the change that follows from the last edits, a few lines away ---------------------
+  // Same local model as the completion. The proposal shows under the lines it changes; Tab jumps there when it is
+  // away from the cursor, then Tab applies it; Esc dismisses it.
+  function setupNextEdit() {
+    if (PHONE || !editor) return;
+    const visible = editor.createContextKey("bitpullNextEdit", false);
+    const nes = { shadow: new WeakMap(), edits: new WeakMap(), timer: null, current: null, zone: null, deco: [], asked: 0 };
+    const clearShown = () => {
+      if (nes.zone !== null) editor.changeViewZones((acc) => acc.removeZone(nes.zone));
+      nes.zone = null;
+      nes.deco = editor.deltaDecorations(nes.deco, []);
+      nes.current = null;
+      visible.set(false);
+    };
+    const show = (model, edit) => {
+      clearShown();
+      nes.current = { model, edit, version: model.getAlternativeVersionId() };
+      const lines = edit.text === "" ? [] : edit.text.split("\n");
+      if (edit.end > edit.start) nes.deco = editor.deltaDecorations([], [{ range: new monaco.Range(edit.start, 1, edit.end - 1, 1), options: { isWholeLine: true, className: "nes-old" } }]);
+      const node = el("div", { class: "nes-zone" }, el("pre", { text: lines.join("\n") || t("ide.nes.delete") }), el("span", { class: "nes-hint", text: t("ide.nes.hint") }));
+      editor.changeViewZones((acc) => { nes.zone = acc.addZone({ afterLineNumber: Math.max(0, edit.end - 1), heightInLines: Math.max(1, lines.length) + 1, domNode: node }); });
+      visible.set(true);
+    };
+    const apply = () => {
+      const c = nes.current;
+      if (!c || c.model !== editor.getModel() || c.model.getAlternativeVersionId() !== c.version) return clearShown();
+      const { start, end, text } = c.edit;
+      const pos = editor.getPosition();
+      // Away from the cursor: the first Tab jumps there.
+      if (pos && (pos.lineNumber < start - 1 || pos.lineNumber > Math.max(start, end))) {
+        editor.setPosition({ lineNumber: start, column: c.model.getLineFirstNonWhitespaceColumn(Math.min(start, c.model.getLineCount())) || 1 });
+        editor.revealLineInCenterIfOutsideViewport(start);
+        return;
+      }
+      const n = c.model.getLineCount();
+      let range, insert;
+      if (end > start) {
+        const last = end - 1;
+        range = last < n ? new monaco.Range(start, 1, last + 1, 1) : new monaco.Range(start, 1, last, c.model.getLineMaxColumn(last));
+        insert = text === "" ? "" : last < n ? `${text}\n` : text;
+      } else {
+        range = new monaco.Range(start, 1, start, 1);
+        insert = `${text}\n`;
+      }
+      clearShown();
+      editor.executeEdits("bitpull-next-edit", [{ range, text: insert, forceMoveMarkers: true }]);
+      editor.pushUndoStop();
+    };
+    editor.addCommand(monaco.KeyCode.Tab, apply, "bitpullNextEdit && !inlineSuggestionVisible && !suggestWidgetVisible");
+    editor.addCommand(monaco.KeyCode.Escape, clearShown, "bitpullNextEdit");
+    editor.onDidChangeModel(() => clearShown());
+    editor.onDidChangeModelContent((e) => {
+      const model = editor.getModel();
+      if (!model) return;
+      const tab = tabs.find((x) => x.model === model);
+      const old = nes.shadow.get(model);
+      const now = model.getLinesContent();
+      nes.shadow.set(model, now);
+      if (e.isFlush || e.isUndoing || e.isRedoing || !old || !tab || tab.secret) { clearShown(); return; }
+      // What the person changed, line by line (an applied proposal counts too: it often leads to the next).
+      const list = nes.edits.get(model) || [];
+      for (const c of e.changes) {
+        const from = c.range.startLineNumber;
+        const before = old.slice(from - 1, c.range.endLineNumber).join("\n");
+        const after = now.slice(from - 1, from - 1 + c.text.split("\n").length).join("\n");
+        const prev = list[list.length - 1];
+        if (prev && prev.line === from) prev.after = after.slice(0, 2000);
+        else list.push({ line: from, before: before.slice(0, 2000), after: after.slice(0, 2000) });
+      }
+      nes.edits.set(model, list.slice(-8));
+      if (nes.current && e.versionId !== nes.current.version) clearShown();
+      clearTimeout(nes.timer);
+      nes.timer = setTimeout(() => ask(model, tab), 650);
+    });
+    editor.onDidChangeModel(() => { const m = editor.getModel(); if (m && !nes.shadow.has(m)) nes.shadow.set(m, m.getLinesContent()); });
+    async function ask(model, tab) {
+      if (editor.getModel() !== model) return;
+      // The local model may arrive while the editor is open.
+      if (!completion.ready) { if (Date.now() - completion.checked > 8000) await refreshCompletion(); if (!completion.ready) return; }
+      const pos = editor.getPosition();
+      if (!pos) return;
+      const n = model.getLineCount();
+      const first = Math.max(1, pos.lineNumber - 25);
+      const last = Math.min(n, pos.lineNumber + 25);
+      const window = model.getLinesContent().slice(first - 1, last).join("\n");
+      const version = model.getAlternativeVersionId();
+      const mine = ++nes.asked;
+      try {
+        const r = await api("/api/ide/next-edit", { path: tab.path, language: model.getLanguageId(), window, firstLine: first, cursorLine: pos.lineNumber, edits: (nes.edits.get(model) || []).filter((x) => x.before !== x.after) });
+        if (mine !== nes.asked || model.getAlternativeVersionId() !== version || editor.getModel() !== model || !r.edit) return;
+        show(model, r.edit);
+      } catch { /* the model is busy: no proposal */ }
+    }
+  }
+  async function completionSettingsBox() {
+    const toggle = el("input", { type: "checkbox" });
+    const state = el("p", { class: "muted small" });
+    const install = el("button", { type: "button", class: "primary", text: t("ide.complete.install"), "data-tip": "tip.ide.complete.install", hidden: true });
+    const draw = (s) => {
+      install.hidden = true;
+      if (!s) { state.textContent = t("ide.complete.no_ollama"); return; }
+      toggle.checked = s.enabled;
+      if (!s.enabled) state.textContent = t("ide.complete.off");
+      else if (s.preparing) { state.textContent = t("ide.complete.preparing"); setTimeout(async () => { if (!$("modal").hidden) draw(await refreshCompletion()); }, 3000); }
+      else if (!s.ollama) state.textContent = s.problem === "disk_full" ? t("ide.complete.disk_full") : s.problem ? t("ide.complete.problem", { msg: s.problem }) : t("ide.complete.no_ollama");
+      else if (s.ready) state.textContent = t("ide.complete.ready", { model: s.model });
+      else { state.textContent = t("ide.complete.missing", { model: s.model }); install.hidden = false; }
+    };
+    toggle.addEventListener("change", async () => { try { draw(await api("/api/ide/completion", { enabled: toggle.checked })); await refreshCompletion(); } catch (err) { state.textContent = explain(err); } });
+    install.addEventListener("click", async () => {
+      install.disabled = true;
+      try {
+        const task = await api("/api/ide/completion/install", {});
+        // The download goes on in the app if this window closes; here it shows its progress.
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 1500));
+          const tk = ((await api("/api/setup")).tasks || []).find((x) => x.id === task.id) || task;
+          if (tk.state === "failed") { state.textContent = t("ide.complete.failed", { msg: tk.detail || "" }); break; }
+          if (tk.state === "done") { draw(await refreshCompletion()); break; }
+          state.textContent = t("ide.complete.downloading", { p: tk.progress || 0 });
+          if ($("modal").hidden) break;
+        }
+      } catch (err) { state.textContent = explain(err); }
+      install.disabled = false;
+    });
+    draw(await refreshCompletion());
+    await modal(t("ide.complete.title"), [el("label", { class: "check" }, toggle, el("span", { text: ` ${t("ide.complete.toggle")}` })), state, install, el("p", { class: "muted small", text: t("ide.complete.privacy") })], [{ label: t("ide.ok"), value: null }]);
+  }
+
+  // ---- the voice with the agent: dictation into the box, and a spoken conversation (voice.js, as in the chat) ----
+  // Whisper and Kokoro on this computer when they are there; the agent's answers are read aloud.
+  let voice = null;
+  const VOICE_IDS = { "chat-mic": "agent-mic", "chat-talk": "agent-talk", "chat-input": "prompt", "chat-box": "composer" };
+  function setupVoice() {
+    if (PHONE || voice) return;
+    if (!window.BitPullVoice) {
+      const sc = document.createElement("script");
+      sc.src = `${BASE}voice.js`;
+      sc.onload = () => { if (window.BitPullVoice) setupVoice(); };
+      document.body.append(sc);
+      return;
+    }
+    voice = window.BitPullVoice.create({
+      t, api, explain, onPhone: false,
+      $: (id) => $(VOICE_IDS[id] || id),
+      lang: () => lang,
+      whereModels: () => ({ where: t("ide.voice.where") }),
+      say: (text) => {
+        const b = $("voice-bar");
+        b.hidden = false;
+        b.dataset.state = "error";
+        b.querySelector(".vb-text").textContent = text;
+        clearTimeout(b.hideTimer);
+        b.hideTimer = setTimeout(() => { if (b.dataset.state === "error") b.hidden = true; }, 8000);
+      },
+      canTalk: () => !!chosenModel(),
+      ask: askAgentByVoice,
+      stopAnswer: () => { if (session) api("/api/projects/stop", { id: session.id }).catch(() => {}); },
+    });
+  }
+  /** Said aloud: sent to the agent as if typed; its words come back to be read (a question for the person is said too). */
+  async function askAgentByVoice(text) {
+    if (!(await ensureAgent())) throw new Error(t("pj.err.project_needs_model"));
+    let v = await api("/api/projects/send", { id: session.id, text });
+    renderAgent(v);
+    let cursor = v.total ?? 0;
+    const said = [];
+    for (let i = 0; i < 240; i++) {
+      v = await api("/api/projects/state", { id: session.id, after: cursor, wait: 15000 });
+      renderAgent(v);
+      for (const e of v.events || []) if (e.kind === "assistant" && e.text) said.push(e.text);
+      cursor = v.total ?? cursor;
+      if (v.status === "waiting" && v.pending) return { content: `${said.join("\n")}\n${t("ide.voice.waiting")}`.trim() };
+      if (v.status === "limit") return { content: t("ide.voice.limit") };
+      if (!["running", "paused"].includes(v.status)) break;
+    }
+    if (v.status === "error") return { error: said.join("\n") || explain(v.error || "error") };
+    return { content: said.join("\n") || t("ide.voice.done") };
+  }
+
+  // ---- @docs: documentation kept on this computer ---------------------------------------------------------
+  async function docsBox() {
+    let list = [];
+    try { list = (await api("/api/projects/docs")).docs || []; } catch (err) { output(explain(err)); return; }
+    const name = el("input", { type: "text", placeholder: t("ide.docs.name.ph"), maxlength: "40" });
+    const url = el("input", { type: "url", placeholder: "https://…" });
+    const rows = list.map((d) => el("div", { class: "row" },
+      el("span", { class: "grow", text: `@docs:${d.name} · ${d.pages} ${t("ide.docs.pages")} · ${d.url}` }),
+      el("button", { type: "button", class: "ghost small", text: t("ide.docs.remove"), "data-tip": "tip.ide.docs.remove", onclick: async (e) => {
+        try { await api("/api/projects/docs/remove", { name: d.name }); e.currentTarget.closest(".row").remove(); docsKnown = null; } catch (err) { output(explain(err)); }
+      } })));
+    const go = await modal(t("ide.docs.title"), [
+      el("p", { class: "muted small", text: t("ide.docs.about") }),
+      ...rows,
+      el("label", {}, el("span", { text: t("ide.docs.name") }), name),
+      el("label", {}, el("span", { text: t("ide.docs.url") }), url),
+    ], [{ label: t("ide.close"), ghost: true, value: false }, { label: t("ide.docs.add"), value: true }]);
+    if (!go || !name.value.trim() || !url.value.trim()) return;
+    output(t("ide.docs.adding", { name: name.value.trim() }));
+    const timer = setInterval(async () => { try { const a = (await api("/api/projects/docs")).adding; if (a) output(t("ide.docs.progress", { n: a.pages })); } catch { /* busy */ } }, 4000);
+    try {
+      const r = await api("/api/projects/docs/add", { name: name.value.trim(), url: url.value.trim() });
+      docsKnown = null;
+      output(t("ide.docs.added", { name: r.name, n: r.pages }));
+    } catch (err) { output(explain(err)); }
+    finally { clearInterval(timer); }
+  }
+
+  // ---- the real VS Code (VSCodium) in the middle -------------------------------------------------------
+  // BitPull's agent, preview and publishing stay around it; its own extension ("BitPull bridge") links the two.
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  function vscodeLoading(text) {
+    const box = $("vscode-loading");
+    box.hidden = !text;
+    box.textContent = text || "";
+  }
+  async function setupVscode() {
+    try { await startVscodeView(); } finally { vsDecided(); }
+  }
+  async function startVscodeView() {
+    if (PHONE) return;
+    let st;
+    if (vs.on) { layout(); vscodeLoading(t("ide.vs.starting")); }
+    try { st = await api("/api/ide/vscode"); } catch {
+      if (vs.on) { vs.on = false; $("ide").classList.remove("vscode"); vscodeLoading(""); layout(); }
+      return;
+    }
+    if (!st.supported || !st.enabled) {
+      store.set("vscodeOn", false);
+      if (vs.on) { vs.on = false; $("ide").classList.remove("vscode"); vscodeLoading(""); layout(); }
+      return;
+    }
+    store.set("vscodeOn", true);
+    $("ide").classList.add("vscode");
+    vs.on = true;
+    vsDecided();
+    layout();
+    vscodeLoading(t("ide.vs.starting"));
+    try {
+      if (st.state !== "ready") st = await api("/api/ide/vscode/start", {});
+      for (let i = 0; i < 1200 && st.state !== "ready"; i++) {
+        if (st.state === "failed") throw new Error(st.error || "failed");
+        vscodeLoading(st.state === "installing" ? t("ide.vs.downloading", { p: st.progress || 0 }) : t("ide.vs.starting"));
+        await pause(500);
+        st = await api("/api/ide/vscode");
+      }
+      if (st.state !== "ready") throw new Error("timeout");
+    } catch (err) {
+      // The classic editor stays: nothing is lost.
+      store.set("vscodeOn", false);
+      vs.on = false;
+      $("ide").classList.remove("vscode");
+      vscodeLoading("");
+      layout();
+      output(t("ide.vs.failed", { msg: err.message }));
+      return;
+    }
+    vs.url = st.url;
+    showVscodeFolder();
+    syncVscodeModel();
+    syncVscodeTheme();
+    pollVscode();
+  }
+  function showVscodeFolder() {
+    if (!vs.on || !vs.url || !folder || vs.folderShown === folder) return;
+    vs.folderShown = folder;
+    const u = new URL(vs.url);
+    u.searchParams.set("folder", folder);
+    const frame = $("vscode-frame");
+    frame.onload = () => vscodeLoading("");
+    frame.hidden = false;
+    frame.src = u.toString();
+  }
+  /** What VS Code tells: "Ask the agent" (Cmd+L) puts the selection in the agent's message. */
+  async function pollVscode() {
+    clearTimeout(vs.timer);
+    if (!vs.on) return;
+    try {
+      let r = await api("/api/ide/vscode/events", { after: vs.after });
+      if (vs.epoch && r.epoch !== vs.epoch) {
+        // BitPull restarted: its events start again from 0.
+        r = await api("/api/ide/vscode/events", { after: 0 });
+        r.restarted = true;
+      }
+      vs.epoch = r.epoch;
+      for (const e of r.events || []) {
+        vs.after = e.n + 1;
+        if (e.type === "applied" && e.done) {
+          output(t("ide.vs.import.done", { s: e.done.settings, k: e.done.keybindings, e: e.done.extensions, n: e.done.of }));
+        }
+        if (e.type === "ask" && e.path) {
+          const quote = e.selection ? `\n\n\`\`\`\n${e.selection.slice(0, 8000)}\n\`\`\`\n` : "";
+          $("prompt").value = `${$("prompt").value}${$("prompt").value ? "\n" : ""}@${e.path}:${e.line || 1}${quote}`;
+          layoutState.agentOpen = true;
+          layout();
+          $("prompt").focus();
+        }
+      }
+      vs.current = r.current || {};
+      // BitPull restarted (an update, a crash): VS Code's address changed, so the window opens it again.
+      if (++vs.checks % 8 === 0 || r.restarted) await reopenVscodeIfMoved();
+    } catch { /* the app is busy: next time */ }
+    vs.timer = setTimeout(pollVscode, document.hidden ? 4000 : 1200);
+  }
+  async function reopenVscodeIfMoved() {
+    let st = await api("/api/ide/vscode");
+    if (st.state !== "ready" && st.state !== "installing" && st.state !== "starting") st = await api("/api/ide/vscode/start", {});
+    if (st.state === "ready" && st.url && st.url !== vs.url) {
+      // Another port: the page's rules allow only the one it was opened with, so the page opens again.
+      if (vs.url && new URL(st.url).port !== new URL(vs.url).port) { saveWork(); location.reload(); return; }
+      vs.url = st.url;
+      vs.folderShown = null;
+      vs.after = 0;
+      showVscodeFolder();
+      syncVscodeModel();
+    }
+  }
+  // Files dropped from the desktop on VS Code's part of the window: to its terminal (see the bridge's "drop").
+  (window.__bpTerminalDrops = window.__bpTerminalDrops || new Set()).add((x, y, paths) => {
+    const frame = $("vscode-frame");
+    if (!vs.on || !frame || frame.hidden) return false;
+    const r = frame.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
+    api("/api/ide/vscode/drop", { paths }).catch((err) => output(explain(err)));
+    return true;
+  });
+  // Files dropped anywhere else in Projects: pictures go with the agent's next message (never "to the chat").
+  window.bitpullAttach = (files) => {
+    const pics = [...files].filter((f) => /\.(png|jpe?g|gif|webp)$/i.test(f.name));
+    if (!pics.length) { output(t("ide.drop.where")); return; }
+    addPromptPictures(pics.map((f) => (f.type ? f : new File([f], f.name, { type: `image/${/\.jpe?g$/i.test(f.name) ? "jpeg" : f.name.split(".").pop().toLowerCase()}` }))));
+    layoutState.agentOpen = true;
+    layout();
+  };
+  /** What the person has open in VS Code, sent with a message as Cursor does (not for files with keys). */
+  function editorContext() {
+    const c = vs.on && vs.current;
+    if (!c || !c.path || !c.at || Date.now() - c.at > 30 * 60_000) return {};
+    return { editor: { path: c.path, line: c.line || 1, selection: (c.selection || "").slice(0, 8000) } };
+  }
+  const vscodeCommand = (body) => api("/api/ide/vscode/command", body).catch((err) => output(explain(err)));
+  async function toggleVscode() {
+    try {
+      const now = !(await api("/api/ide/vscode")).enabled;
+      await api("/api/ide/vscode/settings", { enabled: now });
+      output(t(now ? "ide.vs.on" : "ide.vs.off"));
+      if (saveWork()) setTimeout(() => location.reload(), 800);
+    } catch (err) { output(explain(err)); }
+  }
+
+  // ---- language servers: definition, references, rename, errors (ide-lsp.js) -------------------------------
+  let lsp = null;
+  let lspOn = true;
+  const SECRET_NAME = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa|dsa))$/i;
+  const isSecretRel = (rel) => SECRET_NAME.test(rel) || !!(tabs.find((x) => x.path === rel) || {}).secret;
+  /** A file read into the editor without showing it (for "peek" at references). */
+  async function loadModel(rel) {
+    const uri = monaco.Uri.from({ scheme: "file", path: `/${rel}` });
+    const have = monaco.editor.getModel(uri);
+    if (have) return have;
+    const r = await api("/api/ws/read", { folder, path: rel });
+    if (r.binary || r.secret) return null;
+    return monaco.editor.getModel(uri) || monaco.editor.createModel(r.text, undefined, uri);
+  }
+  /** A file opened as a tab without leaving the current one (a rename changes it: the person saves it). */
+  async function loadTab(rel) {
+    let tab = tabs.find((x) => x.path === rel);
+    if (tab) return tab.model;
+    const r = await api("/api/ws/read", { folder, path: rel });
+    if (r.binary || r.secret) return null;
+    tab = tabs.find((x) => x.path === rel);
+    if (tab) return tab.model;
+    const uri = monaco.Uri.from({ scheme: "file", path: `/${rel}` });
+    const model = monaco.editor.getModel(uri) || monaco.editor.createModel(r.text, undefined, uri);
+    tabs.push({ path: rel, model, mtime: r.mtime, saved: model.getAlternativeVersionId(), secret: r.secret });
+    renderTabs();
+    return model;
+  }
+  const lspSaid = new Set();
+  async function setupLsp() {
+    if (PHONE) return;
+    let enabled = true;
+    try { enabled = (await api("/api/ide/lsp")).enabled; } catch { /* an older app: on */ }
+    try {
+      const mod = await import(`${BASE}ide-lsp.js`);
+      lsp = mod.startLsp({
+        monaco, token, folder: () => folder, isSecret: isSecretRel, openFile: (p, line) => openFile(p, line), loadTab, loadModel,
+        onStatus: (server, state, detail) => {
+          // Said once per server and state: "installing" the first time, a failure with its reason.
+          const key = `${server}:${state}`;
+          if (lspSaid.has(key) || (state !== "installing" && state !== "failed")) return;
+          lspSaid.add(key);
+          const name = { typescript: "TypeScript", python: "Python", go: "Go", rust: "Rust" }[server] || server;
+          output(state === "installing" ? t("ide.lsp.installing", { name }) : t(`ide.lsp.failed.${detail === "needs_go" || detail === "needs_rust" ? detail : "other"}`, { name, msg: detail || "" }));
+        },
+      });
+      lspOn = enabled;
+      if (!enabled) lsp.setEnabled(false);
+    } catch { /* the editor works without them */ }
+  }
+  async function toggleLsp() {
+    try {
+      const now = !(await api("/api/ide/lsp")).enabled;
+      await api("/api/ide/lsp", { enabled: now });
+      if (lsp) lsp.setEnabled(now);
+      output(t(now ? "ide.lsp.on" : "ide.lsp.off"));
+      // Monaco's own TypeScript helpers change only when the editor starts: it starts again (unsaved work is kept).
+      if (saveWork()) setTimeout(() => location.reload(), 1200);
+    } catch (err) { output(explain(err)); }
+  }
+
+  // ---- import from Cursor / VS Code --------------------------------------------------------------------
+  /** "cmd+shift+k", "ctrl+k ctrl+c" → the editor's key code (cmd is ⌘ on a Mac, ctrl elsewhere). */
+  function keyCode(spec) {
+    const K = monaco.KeyCode, M = monaco.KeyMod;
+    const named = { enter: K.Enter, escape: K.Escape, tab: K.Tab, space: K.Space, backspace: K.Backspace, delete: K.Delete, up: K.UpArrow, down: K.DownArrow, left: K.LeftArrow, right: K.RightArrow, home: K.Home, end: K.End, pageup: K.PageUp, pagedown: K.PageDown, insert: K.Insert,
+      "/": K.Slash, "\\": K.Backslash, ",": K.Comma, ".": K.Period, ";": K.Semicolon, "'": K.Quote, "`": K.Backquote, "[": K.BracketLeft, "]": K.BracketRight, "-": K.Minus, "=": K.Equal };
+    const one = (part) => {
+      let code = 0, key = null;
+      for (const p of part.split("+")) {
+        if (p === "cmd" || p === "meta" || p === "win") code |= isMac ? M.CtrlCmd : M.WinCtrl;
+        else if (p === "ctrl") code |= isMac ? M.WinCtrl : M.CtrlCmd;
+        else if (p === "shift") code |= M.Shift;
+        else if (p === "alt" || p === "option") code |= M.Alt;
+        else if (/^[a-z]$/.test(p)) key = K[`Key${p.toUpperCase()}`];
+        else if (/^[0-9]$/.test(p)) key = K[`Digit${p}`];
+        else if (/^f([1-9]|1[0-9])$/.test(p)) key = K[p.toUpperCase()];
+        else if (p in named) key = named[p];
+        else return null;
+      }
+      return key ? code | key : null;
+    };
+    const parts = spec.trim().split(/\s+/).map(one);
+    if (!parts.length || parts.some((x) => x === null) || parts.length > 2) return null;
+    return parts.length === 2 ? M.chord(parts[0], parts[1]) : parts[0];
+  }
+  function applyKeybindings() {
+    const list = store.get("keybindings", []);
+    if (!Array.isArray(list) || !list.length || !monaco.editor.addKeybindingRules) return;
+    const rules = list.map((k) => ({ keybinding: keyCode(k.key), command: k.command, ...(k.when ? { when: k.when } : {}) })).filter((r) => r.keybinding !== null);
+    try { monaco.editor.addKeybindingRules(rules); } catch { /* an unknown command: the others stay */ }
+  }
+  /** In the real VS Code: almost all settings, the shortcuts and every extension (they run code, as in Cursor). */
+  async function importIntoVscode(offer, editors) {
+    let chosen = editors[0].id;
+    let pv = null;
+    const pick = el("select", {}, ...editors.map((e) => el("option", { value: e.id, text: e.name })));
+    const body = el("div");
+    const boxes = {};
+    const line = (k, text, on) => { boxes[k] = el("input", { type: "checkbox", checked: on }); return on ? el("div", {}, el("label", { class: "check" }, boxes[k], el("span", { text: ` ${text}` }))) : ""; };
+    const draw = async () => {
+      clear(body).append(el("p", { class: "muted small", text: t("ide.import.reading") }));
+      try { pv = await api("/api/ide/vscode/import/preview", { editor: chosen }); } catch (err) { clear(body).append(el("p", { text: explain(err) })); return; }
+      clear(body).append(
+        line("settings", t("ide.vs.import.settings", { n: pv.settings }), pv.settings > 0),
+        line("keys", t("ide.vs.import.keys", { n: pv.keybindings }), pv.keybindings > 0),
+        line("ext", t("ide.vs.import.ext", { n: pv.extensions.length }), pv.extensions.length > 0),
+        pv.extensions.length ? el("p", { class: "muted small", text: pv.extensions.map((x) => x.name).join(", ") }) : "",
+        el("p", { class: "muted small", text: t("ide.vs.import.warn") }),
+      );
+    };
+    pick.addEventListener("change", () => { chosen = pick.value; draw(); });
+    await draw();
+    if (offer && (!pv || (!pv.settings && !pv.keybindings && !pv.extensions.length))) return;
+    const go = await modal(offer ? t("ide.import.offer", { name: editors[0].name }) : t("ide.import.title"),
+      [...(editors.length > 1 ? [pick] : []), body],
+      [{ label: offer ? t("ide.import.later") : t("pj.no"), ghost: true, value: false }, { label: t("ide.import.go"), value: true }]);
+    if (!go || !pv) return;
+    try {
+      const r = await api("/api/ide/vscode/import", { editor: chosen, settings: !!boxes.settings?.checked, keybindings: !!boxes.keys?.checked, extensions: !!boxes.ext?.checked });
+      output(t(r.now ? "ide.vs.import.sent" : "ide.vs.import.later"));
+    } catch (err) { output(explain(err)); }
+  }
+  async function importFromEditor(offer) {
+    let editors = [];
+    try { editors = (await api("/api/ide/import")).editors || []; } catch { /* none */ }
+    if (!editors.length) { if (!offer) await modal(t("ide.import.title"), el("p", { text: t("ide.import.none") }), [{ label: t("ide.ok"), value: null }]); return; }
+    if (vs.on) return importIntoVscode(offer, editors);
+    let chosen = editors[0].id;
+    let pv = null;
+    const pick = el("select", {}, ...editors.map((e) => el("option", { value: e.id, text: e.name })));
+    const body = el("div");
+    const boxes = {};
+    // One choice per line, only for what there is to bring.
+    const line = (k, text, on) => { boxes[k] = el("input", { type: "checkbox", checked: on }); return on ? el("div", {}, el("label", { class: "check" }, boxes[k], el("span", { text: ` ${text}` }))) : ""; };
+    let something = false;
+    const draw = async () => {
+      clear(body).append(el("p", { class: "muted small", text: t("ide.import.reading") }));
+      try { pv = await api("/api/ide/import/preview", { editor: chosen }); } catch (err) { clear(body).append(el("p", { text: explain(err) })); return; }
+      const nOpts = Object.keys(pv.options).length;
+      something = nOpts > 0 || !!pv.colorTheme || !!pv.iconTheme || pv.keybindings.length > 0 || pv.extensions.length > 0;
+      clear(body).append(
+        line("options", t("ide.import.options", { n: nOpts }), nOpts > 0),
+        line("theme", t("ide.import.theme", { name: pv.colorTheme }), !!pv.colorTheme),
+        line("icons", t("ide.import.icons", { name: pv.iconTheme }), !!pv.iconTheme),
+        line("keys", t("ide.import.keys", { n: pv.keybindings.length }), pv.keybindings.length > 0),
+        line("ext", t("ide.import.ext", { n: pv.extensions.length }), pv.extensions.length > 0),
+        pv.extensions.length ? el("p", { class: "muted small", text: pv.extensions.map((x) => x.name).join(", ") }) : "",
+        el("p", { class: "muted small", text: t("ide.import.notes", { n: pv.skipped }) }),
+      );
+    };
+    pick.addEventListener("change", () => { chosen = pick.value; draw(); });
+    await draw();
+    // The first time: only when there is something to bring.
+    if (offer && !something) return;
+    const go = await modal(offer ? t("ide.import.offer", { name: editors[0].name }) : t("ide.import.title"),
+      [...(editors.length > 1 ? [pick] : []), body],
+      [{ label: offer ? t("ide.import.later") : t("pj.no"), ghost: true, value: false }, { label: t("ide.import.go"), value: true }]);
+    if (!go || !pv) return;
+    const done = [];
+    if (boxes.options?.checked && Object.keys(pv.options).length) {
+      store.set("editorOpts", pv.options);
+      for (const ed of [editor, editor2, diffEditor]) if (ed) ed.updateOptions(userEditorOpts());
+      done.push(t("ide.import.done.options"));
+    }
+    if (boxes.keys?.checked && pv.keybindings.length) { store.set("keybindings", pv.keybindings); applyKeybindings(); done.push(t("ide.import.done.keys")); }
+    if (boxes.ext?.checked && pv.extensions.length) {
+      let ok = 0;
+      for (const [i, x] of pv.extensions.entries()) {
+        output(t("ide.import.installing", { name: x.name, i: i + 1, n: pv.extensions.length }));
+        try { await api("/api/extensions/install", { id: x.id }); ok++; } catch { /* not on Open VSX: skipped */ }
+      }
+      await applyContributions().catch(() => {});
+      done.push(t("ide.import.done.ext", { ok, n: pv.extensions.length }));
+    }
+    if (boxes.theme?.checked && pv.colorTheme) {
+      const th = extThemes.find((x) => x.label === pv.colorTheme);
+      if (th) { await useColorTheme(th.id); done.push(t("ide.import.done.theme", { name: pv.colorTheme })); }
+      else if (/light/i.test(pv.colorTheme)) setThemeChoice("light");
+    }
+    if (boxes.icons?.checked && pv.iconTheme) {
+      try {
+        const list = (await api("/api/icon-themes")).themes || [];
+        const th = list.find((x) => x.id.endsWith(`/${pv.iconTheme}`));
+        if (th) { await useIconTheme(th.id); done.push(t("ide.import.done.icons")); }
+      } catch { /* the bundled icons stay */ }
+    }
+    output(done.length ? t("ide.import.done", { what: done.join(", ") }) : t("ide.import.nothing"));
+  }
+  /** Once, the first time Projects opens on a computer with Cursor or VS Code: offer to bring their settings. */
+  async function offerImport() {
+    if (PHONE) return;
+    await vsDecision;
+    // VS Code takes much more than the classic editor: offered once more there.
+    const key = vs.on ? "importOfferedVs" : "importOffered";
+    if (store.get(key, false)) return;
+    store.set(key, true);
+    await importFromEditor(true);
+  }
 
   // ---- files --------------------------------------------------------------------------------------
   const opened = new Set(["."]);
@@ -727,6 +1380,7 @@
         el("span", { class: "name", text: e.name }),
         letter && !e.dir ? el("span", { class: "git", text: letter }) : letter ? el("span", { class: "git", text: "•" }) : null,
         el("span", { class: "acts" },
+          e.dir ? el("button", { class: "ib", "data-tip": "tip.ide.add_files.here", onclick: (ev) => { ev.stopPropagation(); addFiles(e.path); } }, icon("add-files")) : null,
           el("button", { class: "ib", "data-tip": "tip.ide.rename", onclick: (ev) => { ev.stopPropagation(); renamePath(e.path); } }, icon("rename")),
           el("button", { class: "ib", "data-tip": "tip.ide.delete", onclick: (ev) => { ev.stopPropagation(); deletePath(e.path, e.dir); } }, icon("trash"))));
       for (let d = 0; d < depth; d++) item.append(el("span", { class: "guide", style: `inset-inline-start:${16 + d * 8}px` }));
@@ -766,6 +1420,56 @@
   }
   $("new-file").addEventListener("click", () => newPath(false));
   $("new-dir").addEventListener("click", () => newPath(true));
+  // ---- adding files to the project by hand: the explorer's "Add files", the agent's attach button ------------
+  // On the computer they are its own files (the browser's picker). On a phone too they are the COMPUTER's
+  // (owner's request, 2026-11-30: "as if working from the PC"), copied there by path; the phone's own files
+  // and camera stay one tap away ("From the phone"), sent in pieces.
+  const filePicker = el("input", { type: "file", multiple: true, hidden: true });
+  document.body.append(filePicker);
+  /** Files chosen with the browser's own picker (the phone's on a phone); [] if closed. */
+  const localFiles = () => new Promise((done) => {
+    filePicker.value = "";
+    filePicker.onchange = () => done([...filePicker.files]);
+    filePicker.oncancel = () => done([]);
+    filePicker.click();
+  });
+  /** A file of this page saved in the project, in pieces of 768 KB; gives back where it went (a free name). */
+  async function uploadFile(file, dir) {
+    const PIECE = 768 * 1024;
+    let path = dir && dir !== "." ? `${dir}/${file.name}` : file.name;
+    let at = 0;
+    do {
+      const part = new Uint8Array(await file.slice(at, at + PIECE).arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode(...part.subarray(i, i + 0x8000));
+      path = (await api("/api/ws/upload", { folder, path, data: btoa(bin), offset: at })).path;
+      at += part.length;
+    } while (at < file.size);
+    return path;
+  }
+  /** Lets the person pick files and puts them in `dir` of the project; gives back their paths there. */
+  async function addFiles(dir = ".", fail = output) {
+    if (!folder) return [];
+    const added = [];
+    try {
+      let files = null;
+      if (PHONE) {
+        const { pickPcFiles } = await import(`${BASE}pcfiles.js`);
+        const r = await pickPcFiles({ api, t, alt: t("pc.from.phone") });
+        if (!r) return [];
+        if (r === "alt") files = await localFiles();
+        else added.push(...(await api("/api/ws/add-files", { folder, dir, paths: r.paths })).paths);
+      } else files = await localFiles();
+      for (const f of files || []) added.push(await uploadFile(f, dir));
+    } catch (err) { fail(explain(err)); }
+    if (added.length) {
+      if (dir !== ".") opened.add(dir);
+      refreshTree();
+      output(t("ide.add_files.done", { n: added.length, list: added.join(", ") }));
+    }
+    return added;
+  }
+  $("add-files").addEventListener("click", () => addFiles("."));
   $("refresh").addEventListener("click", () => { refreshTree(); refreshGit(); });
   $("collapse-all").addEventListener("click", () => { opened.clear(); opened.add("."); refreshTree(); });
 
@@ -807,6 +1511,8 @@
     if (m) { const id = m.getLanguageId(); const l = monaco.languages.getLanguages().find((x) => x.id === id); $("sb-lang").textContent = (l && l.aliases && l.aliases[0]) || id; }
   }
   async function openFile(path, line, quiet) {
+    // In VS Code the file opens there; saved tabs of the classic editor are not reopened.
+    if (vs.on) { if (!quiet) vscodeCommand({ type: "open", folder, path, ...(line ? { line } : {}) }); return; }
     let tab = tabs.find((x) => x.path === path);
     let r;
     if (!tab) {
@@ -961,15 +1667,21 @@
   /** The agent's change to a file: compared with the file as it was before the agent started. */
   async function reviewAgentChange(path) {
     if (!session) return;
+    if (vs.on) return vscodeCommand({ type: "diff", id: session.id, path });
     try {
       const r = await api("/api/projects/original", { id: session.id, path });
       showReview({
         title: t("ide.review.agent", { path }), before: r.before ?? "", after: r.now ?? "", path, pieces: true,
         acceptLabel: t("ide.review.keep"), rejectLabel: t("ide.review.revert_all"),
-        accept: async (text) => { if (text !== r.now) await writeFrom(path, text); },
-        reject: async () => { await writeFrom(path, r.before ?? ""); },
+        accept: async (text) => { if (text !== r.now) await writeAgentFile(path, text); },
+        reject: async () => { await writeAgentFile(path, r.before ?? ""); },
       });
     } catch (err) { output(explain(err)); }
+  }
+  /** A file the agent changed: in its own copy for an agent in a worktree, else in the project. */
+  async function writeAgentFile(path, text) {
+    if (!session || !session.worktree) return writeFrom(path, text);
+    try { await api("/api/projects/write", { id: session.id, path, content: text }); } catch (err) { output(explain(err)); }
   }
   async function writeFrom(path, text) {
     try {
@@ -1008,6 +1720,9 @@
     { label: t("ide.quick"), keys: `${MOD}P`, run: quickOpen },
     { label: t("ide.save"), keys: `${MOD}S`, run: () => saveActive() },
     { label: t("ide.agent.new"), keys: `${MOD}L`, run: () => newAgent() },
+    { label: t("ide.agent.new.wt"), run: () => newAgent("worktree") },
+    { label: t("ide.agent.new.bg"), run: newBackgroundAgent },
+    { label: t("ide.agents.files"), run: agentFilesBox },
     { label: t("ide.inline"), keys: `${MOD}K`, run: () => inlineEdit() },
     { label: t("ide.cmd.mode"), keys: "⇧Tab", run: () => cycleMode() },
     { label: t("ide.cmd.toggle.side"), keys: `${MOD}B`, run: () => toggle("sideOpen") },
@@ -1069,6 +1784,14 @@
           fileIcon(f.path.split("/").pop(), false), el("span", { class: "name", text: f.path.split("/").pop() }), el("span", { class: "muted small name", text: f.path.includes("/") ? f.path.replace(/\/[^/]*$/, "") : "" }), el("span", { class: "grow" }),
           el("button", { class: "ib", "data-tip": stage ? "tip.ide.git.stage" : "tip.ide.git.unstage", onclick: async (e) => { e.stopPropagation(); try { await api(stage ? "/api/ws/git/stage" : "/api/ws/git/unstage", { folder, paths: [f.path] }); gitRefresh(); } catch (err) { $("git-msg").textContent = explain(err); } } }, icon(stage ? "plus" : "undo")),
           el("span", { class: `badge ${letter === "U" || letter === "A" ? "good" : letter === "D" ? "bad" : "warn"}`, text: letter }));
+        // A merge conflict (UU, AA, DD, AU, UA, DU, UD): the model can propose the resolved file.
+        if (CONFLICT.has(`${f.staged || " "}${f.unstaged || " "}`)) {
+          changes.append(el("li", { title: f.path, class: "conflict", onclick: () => openFile(f.path) },
+            fileIcon(f.path.split("/").pop(), false), el("span", { class: "name", text: f.path.split("/").pop() }), el("span", { class: "grow" }),
+            el("button", { class: "ghost small", text: t("ide.git.resolve"), "data-tip": "tip.ide.git.resolve", onclick: (e) => { e.stopPropagation(); resolveWithAi(f.path); } }),
+            el("span", { class: "badge bad", text: "!" })));
+          continue;
+        }
         if (f.staged) staged.append(row(f.staged, false));
         if (f.unstaged) changes.append(row(f.unstaged === "?" ? "U" : f.unstaged, true));
       }
@@ -1081,6 +1804,45 @@
       const [d, now] = await Promise.all([api("/api/ws/git/diff", { folder, path, staged }), api("/api/ws/read", { folder, path }).catch(() => ({ text: "" }))]);
       showReview({ title: t("ide.git.diff", { path }), before: d.base, after: now.text || "", path, pieces: false, acceptLabel: t("ide.close"), rejectLabel: t("ide.git.discard"),
         reject: async () => { if (await confirmBox(t("ide.git.discard"), t("ide.git.discard.text", { path }), t("ide.git.discard"), true)) await writeFrom(path, d.base); gitRefresh(); } });
+    } catch (err) { $("git-msg").textContent = explain(err); }
+  }
+  const CONFLICT = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
+  /** The model chosen for agents, for one answer; a model outside this computer asks once per page. */
+  let remoteYesFor = null;
+  async function modelForOneAnswer() {
+    const m = chosenModel();
+    if (!m) { output(t("pj.err.project_needs_model")); return null; }
+    let remoteConfirmed;
+    if (!m.own) {
+      if (remoteYesFor !== m.key) { if (!(await remoteOk(false))) return null; remoteYesFor = m.key; }
+      remoteConfirmed = true;
+    }
+    return { model: m.model, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(remoteConfirmed ? { remoteConfirmed } : {}) };
+  }
+  $("git-ai-message").addEventListener("click", async () => {
+    const m = await modelForOneAnswer();
+    if (!m) return;
+    const btn = $("git-ai-message");
+    btn.disabled = true;
+    $("git-msg").textContent = t("ide.git.ai.working");
+    try {
+      const r = await api("/api/projects/commit-message", { folder, ...m });
+      $("git-message").value = r.message;
+      $("git-msg").textContent = r.staged ? "" : t("ide.git.ai.all");
+      if (r.cost) output(t("ide.git.ai.cost", { n: Math.round(r.cost * 1000) / 1000 }));
+    } catch (err) { $("git-msg").textContent = explain(err); }
+    finally { btn.disabled = false; }
+  });
+  async function resolveWithAi(path) {
+    const m = await modelForOneAnswer();
+    if (!m) return;
+    $("git-msg").textContent = t("ide.git.resolve.working", { path });
+    try {
+      const r = await api("/api/projects/resolve-conflict", { folder, path, ...m });
+      $("git-msg").textContent = "";
+      showReview({ title: t("ide.git.resolve.title", { path }), before: r.before, after: r.after, path, pieces: false, acceptLabel: t("ide.git.resolve.accept"), rejectLabel: t("pj.refuse"),
+        accept: async () => { await writeFrom(path, r.after); try { await api("/api/ws/git/stage", { folder, paths: [path] }); } catch (err) { output(explain(err)); } gitRefresh(); },
+        reject: () => {} });
     } catch (err) { $("git-msg").textContent = explain(err); }
   }
   $("git-refresh").addEventListener("click", gitRefresh);
@@ -1199,7 +1961,7 @@
   }
 
   // ---- the preview: the site being built, beside the editor; the AI looks, clicks and types in it ----------
-  const pv = { open: false, url: "", target: "", src: "", opened: null, device: store.get("pvDevice", "desktop"), timer: null, lastLog: 0 };
+  const pv = { open: false, editing: false, url: "", target: "", src: "", opened: null, device: store.get("pvDevice", "desktop"), timer: null, lastLog: 0 };
   function previewShow(on) {
     pv.open = on;
     $("preview-pane").hidden = !on;
@@ -1213,13 +1975,30 @@
     relayout();
   }
   /** `url`: the proxy's address shown in the frame; `target`: the site's own address, shown to the person. */
+  /**
+   * On a phone the proxy's "localhost" is the phone itself: the preview is shown from BitPull's second
+   * address, whose pages the phone's /app page relays to this preview only (pv-bridge.js, remote.ts).
+   */
+  function phonePreviewSrc(url) {
+    let origin = null;
+    try { origin = window.parent && window.parent.bpPreviewOrigin; } catch { /* not the phone's /app */ }
+    if (!origin) return null;
+    const u = new URL(url);
+    return `${origin}${u.pathname}${u.search}${u.hash}`;
+  }
   function previewLoad(url, target) {
     pv.url = url;
     if (target) pv.target = target;
     $("pv-url").value = pv.target || url;
     $("pv-empty").hidden = true;
     $("pv-frame").hidden = false;
-    if (pv.src !== url) { pv.src = url; $("pv-frame").src = url; }
+    let src = url;
+    if (PHONE) {
+      src = phonePreviewSrc(url);
+      // The bridge is still starting (just connected): tried again in a moment.
+      if (!src) { pv.src = ""; setTimeout(() => { if (pv.url === url && !pv.src) previewLoad(url); }, 1500); return; }
+    }
+    if (pv.src !== src) { pv.src = src; $("pv-frame").src = src; }
   }
   async function previewOpen(url) {
     try {
@@ -1272,6 +2051,38 @@
     } catch (err) { $("pv-msg").textContent = explain(err); }
     $("pv-start").disabled = false;
   }
+  // One click: BitPull finds what the site is, installs what it needs (Node.js, Python, the packages) and starts it.
+  let pvFailure = null;
+  async function previewAuto() {
+    if (!folder) return;
+    $("pv-auto").disabled = true;
+    $("pv-fixrow").hidden = true;
+    pvFailure = null;
+    try {
+      let job = await api("/api/preview/auto", { folder });
+      while (job.status === "running") {
+        $("pv-msg").textContent = t(`ide.pv.step.${job.step}`) + (job.percent !== null && job.percent !== undefined ? ` ${job.percent}%` : "");
+        await new Promise((r) => setTimeout(r, 700));
+        job = await api("/api/preview/auto/job", { id: job.id });
+      }
+      if (job.status === "done" && job.url) { $("pv-msg").textContent = ""; await previewOpen(job.url); }
+      else {
+        $("pv-msg").textContent = t(`ide.pv.err.${job.error}`) === `ide.pv.err.${job.error}` ? explain(job.error) : t(`ide.pv.err.${job.error}`);
+        pvFailure = job;
+        $("pv-fixrow").hidden = false;
+      }
+      previewPoll();
+    } catch (err) { $("pv-msg").textContent = explain(err); }
+    $("pv-auto").disabled = false;
+  }
+  // "Ask the AI to fix it": the error and the program's last lines go to the agent beside the editor.
+  $("pv-fix").addEventListener("click", () => {
+    const f = pvFailure || {};
+    $("prompt").value = t("ide.pv.fix.prompt", { error: $("pv-msg").textContent, output: String(f.output || "").slice(-3000) || "-" });
+    if (!layoutState.agentOpen) toggle("agentOpen");
+    $("prompt").focus();
+  });
+  $("pv-auto").addEventListener("click", previewAuto);
   $("toggle-preview").addEventListener("click", () => previewShow(!pv.open));
   $("pv-close").addEventListener("click", () => previewShow(false));
   $("pv-start").addEventListener("click", previewStart);
@@ -1281,6 +2092,109 @@
   $("pv-back").addEventListener("click", () => api("/api/preview/command", { cmd: "back" }).catch((err) => output(explain(err))));
   $("pv-external").addEventListener("click", () => { if (pv.url) api("/api/ws/preview", { url: pv.url }).catch((err) => output(explain(err))); });
   for (const b of document.querySelectorAll(".pv-devices button")) b.addEventListener("click", () => previewDevice(b.dataset.device));
+  // ---- "Edit": marking on the site what to change, remove or add, for people who do not program -------------
+  // The page itself (preview-inject.js) draws the marks; the list lives here and goes to the agent in one go.
+  const PG_KEYS = ["kind.image", "kind.button", "kind.link", "kind.title", "kind.field", "kind.form", "kind.menu", "kind.text", "kind.section", "kind.area",
+    "k.change", "k.remove", "k.add", "k.move", "ph.change", "ph.remove", "ph.add", "ok", "cancel", "edittext", "parent", "texthint", "done", "movehint", "sendnow",
+    "tb.drag", "tb.text", "tb.remove", "tb.parent", "tb.ask", "tb.close", "resize", "draghint"];
+  const marks = [];
+  let marksCount = 0;
+  const pvWin = () => $("pv-frame").contentWindow;
+  const pvOrigin = () => { try { return new URL(pv.src).origin; } catch { return null; } };
+  function toPage(m) {
+    const origin = pvOrigin();
+    if (origin && pvWin()) pvWin().postMessage({ __bitpull: "edit", ...m }, origin);
+  }
+  function editMode(on) {
+    pv.editing = on;
+    $("pv-edit").classList.toggle("on", on);
+    const texts = {};
+    for (const k of PG_KEYS) texts[k] = t(`ide.pv.pg.${k}`);
+    toPage(on ? { on: true, texts, count: marksCount } : { on: false });
+    drawMarks();
+  }
+  function markLine(m) {
+    const what = m.target.kind === "area" ? t("ide.pv.pg.kind.area") : `${t(`ide.pv.pg.kind.${m.target.kind}`)}${m.target.text ? ` “${m.target.text.slice(0, 60)}”` : ""}`;
+    if (m.kind === "move" && m.dest) {
+      const dest = `${t(`ide.pv.pg.kind.${m.dest.kind}`)}${m.dest.text ? ` “${m.dest.text.slice(0, 50)}”` : ""}`;
+      return t(m.where === "before" ? "ide.pv.mk.moveabove" : "ide.pv.mk.movebelow", { what, dest });
+    }
+    if (m.kind === "resize" && m.size) return t("ide.pv.mk.resizeline", { what, w: m.size.w, h: m.size.h });
+    return m.kind === "text" ? t("ide.pv.mk.textline", { old: m.old.slice(0, 80), new: m.new.slice(0, 80) }) : `${what}${m.note ? ` — ${m.note}` : ""}`;
+  }
+  function drawMarks(msg) {
+    const box = $("pv-marks");
+    box.hidden = !pv.editing && !marks.length && !msg;
+    $("pv-marks-hint").hidden = !pv.editing;
+    const ol = clear($("pv-marks-list"));
+    for (const m of marks) {
+      ol.append(el("li", {}, el("span", { class: "n", text: String(m.n) }),
+        el("span", { class: "body" }, el("span", { class: "k", text: `${t(`ide.pv.mk.k.${m.kind}`)}: ` }), el("span", { text: markLine(m) })),
+        el("button", { class: "ib", "data-tip": "tip.ide.pv.mk.remove", onclick: () => { marks.splice(marks.indexOf(m), 1); toPage({ remove: m.id }); drawMarks(); } }, icon("close"))));
+    }
+    $("pv-marks-actions").hidden = !marks.length;
+    $("pv-marks-send").textContent = t("ide.pv.mk.send", { n: marks.length });
+    if (msg !== undefined) { $("pv-marks-msg").hidden = !msg; $("pv-marks-msg").textContent = msg || ""; }
+  }
+  function markPrompt() {
+    const lines = marks.map((m, i) => {
+      const g = m.target;
+      const head = `${i + 1}. ${t(`ide.pv.mk.k.${m.kind}`)} — ${markLine(m)}`;
+      const where = g.kind === "area"
+        ? [`   area: ${g.area}`, g.heading ? `   near the heading: "${g.heading}"` : "", ...(g.inside || []).map((x) => `   contains: ${x}`)]
+        : [`   element: ${g.html}`, `   where: ${g.path}${g.heading ? `, near the heading "${g.heading}"` : ""}`, g.src ? `   image file: ${g.src}` : "",
+            ...(m.kind === "resize" && m.size ? [`   new size on the screen: about ${m.size.w} × ${m.size.h} px (it was ${m.size.w0} × ${m.size.h0}); keep it working on phones too`] : []),
+            ...(m.kind === "move" && m.dest ? [`   move it ${m.where === "before" ? "just above" : "just below"} this element: ${m.dest.html}`, `   that element is at: ${m.dest.path}${m.dest.heading ? `, near the heading "${m.dest.heading}"` : ""}`] : [])];
+      return [head, `   page: ${m.url}`, ...where].filter(Boolean).join("\n");
+    });
+    return t("ide.pv.mk.prompt", { list: lines.join("\n\n") });
+  }
+  addEventListener("message", async (e) => {
+    const d = e.data;
+    if (!d || d.__bitpull !== "edit" || e.source !== pvWin() || e.origin !== pvOrigin()) return;
+    if (d.type === "ready") { if (pv.editing) editMode(true); return; }
+    if (d.type === "exit") { editMode(false); return; }
+    // Ctrl+Z on the page: that change is gone from the list too.
+    if (d.type === "unmark") { const i = marks.findIndex((m) => m.id === d.id); if (i >= 0) { marks.splice(i, 1); marks.forEach((m, k) => (m.n = k + 1)); } drawMarks(""); return; }
+    if (d.type === "mark" && d.mark) {
+      marksCount = Math.max(marksCount, d.mark.n);
+      marks.push({ ...d.mark, n: marks.length + 1 });
+      drawMarks("");
+      // "Send to the AI now": this one (with the others in the list) goes to the agent at once.
+      if (d.now) sendMarks();
+      return;
+    }
+    if (d.type === "text") {
+      // A text changed in place: when it is written once in the site's files, BitPull changes it there at once.
+      try {
+        const r = folder ? await api("/api/ws/replace-text", { folder, old: d.old, new: d.new }) : { applied: false };
+        if (r.applied) {
+          drawMarks(t("ide.pv.mk.textdone", { file: r.path }));
+          for (const tab of tabs) if (tab.path === r.path && !isDirty(tab)) reloadTab(tab).catch(() => {});
+          return;
+        }
+      } catch { /* the AI does it */ }
+      marksCount += 1;
+      marks.push({ id: `t${Date.now()}`, n: marks.length + 1, kind: "text", old: d.old, new: d.new, url: d.url, target: d.target });
+      drawMarks(t("ide.pv.mk.textai"));
+    }
+  });
+  $("pv-edit").addEventListener("click", () => { if (!pv.src) return output(t("ide.pv.mk.nosite")); editMode(!pv.editing); });
+  $("pv-marks-clear").addEventListener("click", () => { marks.length = 0; marksCount = 0; toPage({ clear: true }); drawMarks(""); });
+  /** The list goes to the agent that works on the site; the edit mode stays on for the next ones. */
+  function sendMarks() {
+    if (!marks.length) return;
+    $("prompt").value = markPrompt();
+    marks.length = 0;
+    marksCount = 0;
+    // Sent: the page keeps showing them until the AI has changed the files.
+    toPage({ clear: true, keep: true });
+    drawMarks("");
+    if (!layoutState.agentOpen) toggle("agentOpen");
+    send();
+  }
+  $("pv-marks-send").addEventListener("click", sendMarks);
+
   previewDevice(pv.device);
   /**
    * The preview's width, apart from the editor's: dragged on its divider (mouse, trackpad, touch), with the
@@ -1345,6 +2259,11 @@
     { label: t("pj.limits"), run: () => editLimits() },
     { label: t("ide.preview"), run: openPreview },
     { label: t("ide.terminal.settings"), run: terminalSettings },
+    ...(PHONE ? [] : [{ label: t("ide.complete.title"), run: completionSettingsBox }]),
+    ...(PHONE ? [] : [{ label: t("ide.import.menu"), run: () => importFromEditor(false) }]),
+    ...(PHONE ? [] : [{ label: t("ide.lsp.menu"), check: !!lsp && lspOn, run: () => toggleLsp().then(() => { lspOn = !lspOn; }) }]),
+    ...(PHONE ? [] : [{ label: t("ide.vs.menu"), check: vs.on, run: toggleVscode }]),
+    { label: t("ide.docs.menu"), run: docsBox },
     { label: t("ide.appearance"), sub: ["dark", "light", "system"].map((c) => ({ label: t(`ide.appearance.${c}`), check: themeChoice() === c, run: () => setThemeChoice(c) })) },
     { label: t("ide.color.theme"), sub: [{ label: t("ide.color.default"), check: !store.get("colorTheme", null), run: () => useColorTheme(null) }, ...extThemes.map((th) => ({ label: th.label, check: store.get("colorTheme", null) === th.id, run: () => useColorTheme(th.id) }))] },
     { label: t("ide.icons.theme"), sub: iconThemes.map((th) => ({ label: th.label, check: th.id === store.get("iconTheme", "seti"), run: () => useIconTheme(th.id) })) },
@@ -1381,18 +2300,49 @@
       output(t("ide.project.forgotten", { name: folderLabel(path) }));
     } catch (err) { output(explain(err)); }
   }
+  /** A new project: a folder made now (with git, if wanted), or one that already exists; authorised in both cases. */
   async function addFolder() {
-    const path = await askText(t("pj.folder.add"), t("pj.folder.confirm"), "");
-    if (!path) return;
-    try { await api("/api/folders", { path }); await loadFolders(); const last = (await api("/api/projects")).folders.slice(-1)[0]; $("folder").value = last; setFolder(last); } catch (err) { output(explain(err)); }
+    const choice = (value, label, checked) => el("label", { class: "check" }, el("input", { type: "radio", name: "np-kind", value, ...(checked ? { checked: true } : {}) }), el("span", { text: ` ${label}` }));
+    const isNew = choice("new", t("ide.np.new"), true);
+    const isOld = choice("old", t("ide.np.existing"), false);
+    const name = el("input", { type: "text", placeholder: t("ide.np.name.ph") });
+    const parent = el("input", { type: "text", value: "~/BitPull Projects", spellcheck: "false" });
+    const git = el("input", { type: "checkbox", checked: true });
+    const path = el("input", { type: "text", placeholder: t("ide.np.path.ph"), spellcheck: "false" });
+    const newPart = el("div", {}, el("label", { class: "blk", text: t("ide.np.name") }), name, el("label", { class: "blk", text: t("ide.np.where") }), parent,
+      el("label", { class: "check" }, git, el("span", { text: ` ${t("ide.np.git")}` })), el("p", { class: "muted small", text: t("ide.np.git.hint") }));
+    const oldPart = el("div", { hidden: true }, el("label", { class: "blk", text: t("pj.folder.add") }), path);
+    const sync = () => { const fresh = isNew.querySelector("input").checked; newPart.hidden = !fresh; oldPart.hidden = fresh; (fresh ? name : path).focus(); };
+    for (const r of [isNew, isOld]) r.querySelector("input").addEventListener("change", sync);
+    setTimeout(() => name.focus(), 0);
+    const ok = await modal(t("ide.project.new"), [el("p", { class: "muted small", text: t("ide.np.intro") }), el("div", { class: "row" }, isNew, isOld), newPart, oldPart],
+      [{ label: t("pj.no"), ghost: true, value: false }, { label: t("ide.np.go"), value: () => (isNew.querySelector("input").checked ? !!name.value.trim() : !!path.value.trim()) }]);
+    if (!ok) return;
+    try {
+      let target;
+      if (isNew.querySelector("input").checked) {
+        const r = await api("/api/projects/create", { name: name.value.trim(), parent: parent.value.trim(), git: git.checked });
+        target = r.folder;
+        output(t(r.git ? "ide.np.made.git" : "ide.np.made", { folder: r.folder }));
+        if (git.checked && !r.git) output(t("ide.np.git.missing"));
+      } else {
+        await api("/api/folders", { path: path.value.trim() });
+        target = (await api("/api/projects")).folders.slice(-1)[0];
+      }
+      await loadFolders();
+      $("folder").value = target;
+      setFolder(target);
+    } catch (err) { output(explain(err)); }
   }
 
   // ---- a new site: a small Vite project the agent builds, shown in the preview -----------------------
   async function newSite() {
     const name = el("input", { type: "text", placeholder: t("ide.site.name.ph") });
     const desc = el("textarea", { rows: 4, placeholder: t("ide.site.desc.ph") });
-    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }));
-    const ok = await modal(t("ide.site.new"), [el("p", { class: "muted small", text: t("ide.site.intro") }), el("label", { class: "blk", text: t("ide.site.name") }), name, el("label", { class: "blk", text: t("ide.site.desc") }), desc, el("label", { class: "blk", text: t("ide.site.tpl") }), tpl],
+    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }), el("option", { value: "app", text: t("ide.site.tpl.app") }));
+    const tplNote = el("p", { class: "muted small", hidden: true, text: t("ide.site.tpl.app.note") });
+    tpl.addEventListener("change", () => { tplNote.hidden = tpl.value !== "app"; });
+    const ok = await modal(t("ide.site.new"), [el("p", { class: "muted small", text: t("ide.site.intro") }), el("label", { class: "blk", text: t("ide.site.name") }), name, el("label", { class: "blk", text: t("ide.site.desc") }), desc, el("label", { class: "blk", text: t("ide.site.tpl") }), tpl, tplNote],
       [{ label: t("pj.no"), ghost: true, value: false }, { label: t("ide.site.create"), value: () => !!name.value.trim() }]);
     if (!ok) return;
     try {
@@ -1410,21 +2360,41 @@
   }
 
   // ---- publishing: on the person's own accounts; their keys stay on this computer ----------------------
-  const PUB = { hosting: ["cloudflare", "vercel"], database: ["supabase", "neon"], redis: ["upstash"] };
+  const PUB = { hosting: ["bitpull", "cloudflare", "vercel"], database: ["supabase", "neon"], redis: ["upstash"] };
   async function connectAccount(a) {
     const key = el("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: t("ide.acc.key.ph") });
     const email = el("input", { type: "text", placeholder: "email@example.com" });
     const msg = el("p", { class: "small" });
+    const page = (signup) => api("/api/accounts/page", { provider: a.provider, signup }).catch((err) => (msg.textContent = explain(err)));
+    // A guide in plain words: account first (made in a minute if missing), then the key, then paste it.
     const steps = el("ol", { class: "pub-steps" },
-      el("li", {}, el("span", { text: `${t(`ide.acc.step1.${a.provider}`)} ` }), el("button", { class: "ghost", text: t("ide.acc.open", { name: a.name }), "data-tip": "tip.ide.acc.open", onclick: () => api("/api/accounts/page", { provider: a.provider }).catch((err) => (msg.textContent = explain(err))) })),
-      el("li", { text: t(`ide.acc.step2.${a.provider}`) }),
+      el("li", {},
+        el("span", { text: `${t("ide.acc.have", { name: a.name })} ` }),
+        el("div", { class: "row" },
+          el("button", { class: "ghost", text: t("ide.acc.signup"), "data-tip": "tip.ide.acc.signup", onclick: () => page(true) }),
+          el("button", { class: "ghost", text: t("ide.acc.open", { name: a.name }), "data-tip": "tip.ide.acc.open", onclick: () => page(false) })),
+        el("p", { class: "muted small", text: t(`ide.acc.signup.${a.provider}`) })),
+      el("li", {}, el("span", { text: `${t(`ide.acc.step1.${a.provider}`)} ` }), el("span", { text: t(`ide.acc.step2.${a.provider}`) })),
       el("li", { text: t("ide.acc.step3") }));
+    const help = el("button", { class: "ghost", text: t("ide.acc.help"), "data-tip": "tip.ide.acc.help" });
     const body = [el("p", { class: "muted small", text: t("ide.acc.intro", { name: a.name }) }), steps];
     if (a.needsEmail) body.push(el("label", { class: "blk", text: t("ide.acc.email") }), email);
-    body.push(el("label", { class: "blk", text: t("ide.acc.key") }), key, el("p", { class: "pub-note", text: t("ide.acc.private") }), msg);
+    body.push(el("label", { class: "blk", text: t("ide.acc.key") }), key, el("p", { class: "pub-note", text: t("ide.acc.private") }), msg, el("div", { class: "row" }, help));
+    // A pasted key is checked straight away: no need to look for the Connect button.
+    key.addEventListener("paste", () => setTimeout(() => { if (key.value.trim().length >= 8 && (!a.needsEmail || email.value.trim())) $("modal-buttons").lastChild?.click(); }, 50));
+    let wantHelp = false;
+    help.onclick = () => { wantHelp = true; $("modal-buttons").firstChild?.click(); };
     for (;;) {
       const go = await modal(t("ide.acc.title", { name: a.name }), body, [{ label: t("pj.no"), ghost: true, value: false }, { label: t("ide.acc.connect"), value: true }]);
-      if (!go) return false;
+      if (!go) {
+        // "I'm stuck": the question goes to the agent beside the editor, without the key.
+        if (wantHelp) {
+          $("prompt").value = t("ide.acc.help.prompt", { name: a.name });
+          if (!layoutState.agentOpen) toggle("agentOpen");
+          $("prompt").focus();
+        }
+        return false;
+      }
       msg.textContent = t("ide.acc.checking");
       try {
         const r = await api("/api/accounts/connect", { provider: a.provider, token: key.value.trim(), email: email.value.trim() });
@@ -1442,13 +2412,60 @@
       job = await api("/api/sites/job", { id: job.id });
     }
   }
+  /** The versions of the folder's published site (the provider's own history); an earlier one can go back online. */
+  async function openVersions(hosting) {
+    const body = el("div");
+    const when = (iso) => new Date(iso).toLocaleString(lang, { dateStyle: "medium", timeStyle: "short" });
+    const size = (b) => (b >= 1e6 ? `${Math.round((b / 1e6) * 10) / 10} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
+    let note = "";
+    const draw = async () => {
+      clear(body).append(el("p", { class: "muted small", text: t("ver.loading") }));
+      let r;
+      try { r = await api("/api/sites/versions", { folder }); } catch (err) { clear(body).append(el("p", { class: "small warn", text: explain(err) })); return; }
+      const msg = el("p", { class: note ? "small who" : "small", text: note });
+      clear(body).append(el("p", { class: "muted small", text: t("ver.intro") }), r.rolledBack ? el("p", { class: "small warn", text: t("ver.rolledback") }) : null, msg);
+      if (!r.versions.length) body.append(el("p", { class: "muted small", text: t("ver.none") }));
+      const list = el("div", { class: "pub-cards" });
+      for (const v of r.versions) {
+        const who = v.via === "bitpull" ? t("ver.by.bitpull") : v.by ? t("ver.by.other", { who: v.by }) : "";
+        const info = [who, v.files ? t("ver.size", { files: String(v.files), size: size(v.bytes || 0) }) : ""].filter(Boolean).join(" · ");
+        const card = el("div", { class: "pub-card" + (v.live ? " on" : "") },
+          el("div", { class: "name" }, el("span", { text: v.number ? t("ver.number", { n: v.number }) : when(v.at) }), v.live ? el("span", { class: "who", text: t("ver.live") }) : null),
+          v.number ? el("div", { class: "muted small", text: when(v.at) }) : null,
+          info ? el("div", { class: "muted small", text: info }) : null,
+          v.message ? el("div", { class: "muted small", text: `“${v.message}”` }) : null);
+        if (!v.live) {
+          // Asked twice, in place: a second window would replace this one.
+          let sure = false;
+          const b = el("button", { class: "ghost", text: t("ver.restore"), "data-tip": "tip.ver.restore", onclick: async () => {
+            if (!sure) { sure = true; b.className = "danger"; b.textContent = t("ver.restore.sure"); b.dataset.tip = "tip.ver.restore.sure"; return; }
+            b.disabled = true;
+            b.textContent = t("working");
+            try {
+              const done = await api("/api/sites/rollback", { folder, version: v.id });
+              note = t(done && done.already ? "ver.already" : "ver.restored");
+              output(note);
+              await draw();
+            } catch (err) { msg.className = "small warn"; msg.textContent = explain(err); b.disabled = false; b.textContent = t("ver.restore"); b.className = "ghost"; sure = false; }
+          } });
+          card.append(el("div", { class: "row" }, b));
+        }
+        list.append(card);
+      }
+      body.append(list, el("p", { class: "pub-note", text: hosting.provider === "vercel" ? t("ver.keep.vercel") : t("ver.keep", { name: hosting.provider === "bitpull" ? "BitPull" : "Cloudflare" }) }));
+    };
+    const shown = modal(t("ver.open"), body, [{ label: t("ide.close"), value: null }]);
+    await draw();
+    await shown;
+  }
   async function openPublish() {
     if (!folder) return output(t("ide.err.folder_not_authorised"));
     let info;
     try { info = await api("/api/sites/info", { folder }); } catch (err) { return output(explain(err)); }
     const acc = Object.fromEntries(info.accounts.map((a) => [a.provider, a]));
     const site = info.site;
-    let chosen = (site.hosting && site.hosting.provider) || (acc.cloudflare.connected ? "cloudflare" : acc.vercel.connected ? "vercel" : "cloudflare");
+    // BitPull's own hosting first: it needs no other account.
+    let chosen = (site.hosting && site.hosting.provider) || (acc.cloudflare.connected ? "cloudflare" : acc.vercel.connected ? "vercel" : "bitpull");
     const body = el("div");
     const log = el("div", { class: "pub-log", hidden: true });
     // Another window (connecting an account) first closes this one for real, then this one opens again.
@@ -1456,7 +2473,12 @@
     const closeThen = (fn) => { after = fn; $("modal-buttons").firstChild.click(); };
     const reopen = () => closeThen(async () => {});
     if (site.hosting) body.append(el("div", { class: "pub-live" }, icon("browser"), el("span", { text: t("ide.pub.live") }), el("a", { href: "#", text: site.hosting.url, onclick: (e) => { e.preventDefault(); api("/api/open", { url: site.hosting.url }).catch(() => {}); } }),
-      el("span", { class: "muted small", text: `${acc[site.hosting.provider].name} · ${new Date(site.hosting.at).toLocaleString()}` })));
+      el("span", { class: "muted small", text: `${acc[site.hosting.provider].name} · ${new Date(site.hosting.at).toLocaleString()}` }),
+      el("button", { class: "ghost", text: t("ver.open"), "data-tip": "tip.ver.open", onclick: () => closeThen(() => openVersions(site.hosting)) }),
+      site.hosting.provider === "bitpull" ? el("button", { class: "ghost", text: t("ide.pub.unpublish"), "data-tip": "tip.ide.pub.unpublish", onclick: () => closeThen(async () => {
+        if (!(await confirmBox(t("ide.pub.unpublish"), t("ide.pub.unpublish.ask", { url: site.hosting.url }), t("ide.pub.unpublish"), true))) return;
+        try { await api("/api/hosting/remove", { folder }); output(t("ide.pub.unpublished")); } catch (err) { output(explain(err)); }
+      }) }) : null));
     body.append(el("div", { class: "pub-sec", text: t("ide.pub.where") }));
     const cards = el("div", { class: "pub-cards" });
     const drawCards = () => {
@@ -1466,13 +2488,17 @@
         cards.append(el("div", { class: `pub-card${chosen === p ? " on" : ""}`, onclick: () => { chosen = p; drawCards(); } },
           el("div", { class: "name" }, el("span", { text: a.name }), el("input", { type: "radio", name: "pub-host", checked: chosen === p, "aria-label": a.name })),
           el("div", { class: "muted small", text: t(`ide.pub.about.${p}`) }),
-          a.connected ? el("div", { class: "who", text: t("ide.acc.as", { who: a.label }) }) : el("div", { class: "row" }, el("button", { class: "ghost", text: t("ide.acc.connect"), "data-tip": "tip.ide.acc.connect", onclick: (e) => { e.stopPropagation(); closeThen(() => connectAccount(a)); } }))));
+          p === "bitpull" ? el("div", { class: a.connected ? "who" : "small warn", text: t(a.connected ? "ide.pub.bitpull.ready" : "ide.pub.bitpull.login") })
+            : a.connected ? el("div", { class: "who", text: t("ide.acc.as", { who: a.label }) }) : el("div", { class: "row" }, el("button", { class: "ghost", text: t("ide.acc.connect"), "data-tip": "tip.ide.acc.connect", onclick: (e) => { e.stopPropagation(); closeThen(() => connectAccount(a)); } }))));
       }
     };
     drawCards();
     body.append(cards);
-    body.append(el("div", { class: "pub-sec", text: t("ide.pub.services") }), el("p", { class: "pub-note", text: t("ide.pub.services.note") }));
+    // Not needed to publish: folded away unless the site already has one, so nobody thinks it is a step.
     const svc = el("div", { class: "pub-cards" });
+    const extras = el("details", { class: "pub-extras" }, el("summary", { class: "pub-sec", text: t("ide.pub.services") }),
+      el("p", { class: "pub-note", text: t("ide.pub.services.when") }), el("p", { class: "pub-note", text: t("ide.pub.services.note") }), svc);
+    if (site.services.length) extras.open = true;
     for (const p of [...PUB.database, ...PUB.redis]) {
       const a = acc[p];
       const have = site.services.find((x) => x.service === p);
@@ -1497,10 +2523,11 @@
       }
       svc.append(card);
     }
-    body.append(svc, log, el("p", { class: "pub-note", text: t("ide.pub.privacy") }));
+    body.append(extras, log, el("p", { class: "pub-note", text: t("ide.pub.privacy") }));
     const go = await modal(t("ide.pub.title"), body, [{ label: t("ide.close"), ghost: true, value: false }, { label: site.hosting ? t("ide.pub.update") : t("ide.pub.go"), value: () => chosen }]);
     if (after) { await after(); return openPublish(); }
     if (!go) return;
+    if (go === "bitpull" && !acc.bitpull.connected) return output(t("ide.pub.bitpull.login"));
     if (!acc[go].connected) { if (!(await connectAccount(acc[go]))) return; }
     const plog = el("div", { class: "pub-log" });
     const result = el("div");
@@ -1512,6 +2539,12 @@
         result.append(el("div", { class: "pub-live" }, el("span", { text: t("ide.pub.done") }), el("a", { href: "#", text: url, onclick: (e) => { e.preventDefault(); api("/api/open", { url }).catch(() => {}); } }),
           el("button", { class: "ghost", text: t("ide.pub.copy"), "data-tip": "tip.ide.pub.copy", onclick: () => navigator.clipboard && navigator.clipboard.writeText(url) })));
         output(`${t("ide.pub.done")} ${url}`);
+        if (job.result.expiresAt) {
+          const when = new Date(job.result.expiresAt).toLocaleDateString();
+          result.append(el("p", { class: "small warn", text: t("ide.pub.expires", { date: when }) }),
+            el("button", { text: t("ide.pub.plans"), "data-tip": "tip.ide.pub.plans", onclick: () => api("/api/open", { url: "https://bitpull.cloud/pricing" }).catch(() => {}) }));
+          output(t("ide.pub.expires", { date: when }));
+        }
       } else result.append(el("p", { class: "small warn", text: explain(job.error || "") }));
     } catch (err) { result.append(el("p", { class: "small warn", text: explain(err) })); }
     await done;
@@ -1519,31 +2552,105 @@
   $("publish-btn").addEventListener("click", openPublish);
 
   // ---- models, folder, mode, limits ---------------------------------------------------------------------
+  // The same picker as the chats (ui/modelpicker.js): grouped by where a model runs, with filters.
+  let rentedOn = false;
+  const asProjectModel = (m) => ({ ...m, model: m.id, label: m.name });
+  /**
+   * "Automatic" (owner's request, 2026-11-29: people do not know which model can work on a site; a small one
+   * kept answering in the wrong form). Free first when it is big enough (the person's own 24B or more), then a
+   * capable paid model, then the largest open one: never an 18+ one.
+   */
+  const AUTO = { key: "auto", auto: true, model: "auto", get label() { return t("ide.model.auto"); }, available: true };
+  const sizeB = (m) => { const x = /(\d+(?:\.\d+)?)\s*b\b/i.exec(`${m.label || ""} ${m.model || ""}`); return x ? Number(x[1]) : 0; };
+  const PAID_FOR_CODE = ["sonnet", "qwen3-coder", "qwen3 coder", "deepseek", "gpt-5", "gemini", "kimi", "glm", "opus", "fable"];
+  function codeRank(m) {
+    const n = `${m.label} ${m.model}`.toLowerCase();
+    if (m.paid) { const i = PAID_FOR_CODE.findIndex((w) => n.includes(w)); return 1000 - (i < 0 ? 50 : i); }
+    return sizeB(m) + (/coder|code/.test(n) ? 8 : 0);
+  }
+  function pickAuto() {
+    const ok = models.filter((m) => !m.auto && m.available !== false && !m.unrestricted && !m.adultOff);
+    const best = (list) => list.sort((a, b) => codeRank(b) - codeRank(a))[0] || null;
+    return best(ok.filter((m) => m.own && sizeB(m) >= 24)) || best(ok.filter((m) => m.paid)) || best(ok.filter((m) => sizeB(m) >= 14)) || best(ok);
+  }
+  /** Too small to work on code: a hint, once per pick. */
+  const smallForCode = (m) => !m.auto && !m.paid && sizeB(m) > 0 && sizeB(m) < 14;
   async function loadModels() {
     const r = await api("/api/chat/models");
-    models = [
-      ...r.own.map((m) => ({ ...m, key: `own:${m.model}`, label: m.name, own: true, paid: false })),
-      ...r.network.map((m) => ({ ...m, key: `net:${m.model}`, label: m.name, own: false, paid: false })),
-      ...r.paid.map((m) => ({ ...m, model: m.id, key: `paid:${m.id}`, label: m.name, own: false, paid: true })),
-    ].filter((m) => (m.tasks || ["chat"]).includes("chat") || m.paid);
+    rentedOn = !!r.rentedOn;
+    models = BPModelPicker.entries(r).filter((m) => m.tasks.includes("chat") || m.paid).map(asProjectModel);
     const sel = clear($("model"));
-    const groups = [["chat.group.own", models.filter((m) => m.own)], ["chat.group.network", models.filter((m) => !m.own && !m.paid)], ["chat.group.paid", models.filter((m) => m.paid)]];
-    for (const [label, list] of groups) {
+    sel.append(el("option", { value: "auto", text: t("ide.model.auto") }));
+    for (const origin of ["own", "net", "rented", "paid"]) {
+      const list = models.filter((m) => m.origin === origin);
       if (!list.length) continue;
-      const g = el("optgroup", { label: t(label) });
-      for (const m of list) g.append(el("option", { value: m.key, disabled: m.available === false, text: m.available === false ? `${m.label} · ${t("ide.model.unavailable")}` : m.label }));
+      const g = el("optgroup", { label: t(`mp.origin.${origin}`) });
+      for (const m of list) g.append(el("option", { value: m.key, disabled: m.available === false, text: m.label }));
       sel.append(g);
     }
     if (!models.length) sel.append(el("option", { value: "", text: t("ide.model.none") }));
-    const keep = store.get("model", "");
-    const first = models.find((m) => m.available !== false && m.key === keep) || models.find((m) => m.available !== false && m.own) || models.find((m) => m.available !== false);
-    if (first) sel.value = first.key;
+    const keep = store.get("model", "auto");
+    const first = keep === "auto" ? AUTO : models.find((m) => m.available !== false && m.key === keep) || AUTO;
+    sel.value = first.key;
     renderStatusModel();
+    syncVscodeModel();
   }
-  const chosenModel = () => models.find((m) => m.key === $("model").value && m.available !== false) || null;
-  function renderStatusModel() { const m = chosenModel(); $("sb-model").textContent = m ? m.label : t("ide.model.none"); }
-  $("model").addEventListener("change", () => { store.set("model", $("model").value); renderStatusModel(); });
-  $("sb-model").addEventListener("click", () => { layoutState.agentOpen = true; layout(); $("model").focus(); });
+  const chosenModel = () => {
+    if ($("model").value === "auto") {
+      const m = pickAuto();
+      return m ? { ...m, label: `${t("ide.model.auto.short")} · ${m.label}` } : null;
+    }
+    return models.find((m) => m.key === $("model").value && m.available !== false) || null;
+  };
+  function renderStatusModel() {
+    const m = chosenModel();
+    $("sb-model").textContent = m ? m.label : t("ide.model.none");
+    $("model-btn-name").textContent = m ? m.label : t("ide.model.none");
+  }
+  function renderModelPop() {
+    BPModelPicker.render($("model-pop"), {
+      list: models,
+      current: $("model").value,
+      auto: { entry: AUTO, label: t("ide.model.auto"), heading: t("mp.origin.auto"), hint: t("ide.model.auto.hint") },
+      t,
+      rentedOn,
+      quote: (id) => api("/api/rented/quote", { model: id }),
+      offReason: () => t("ide.model.unavailable"),
+      adult: { enable: () => api("/api/rented/unrestricted", { allowed: true, adult: true, acceptRules: true }) },
+      onPick: (m) => {
+        if (m.auto) {
+          $("model").value = "auto";
+          $("model").dispatchEvent(new Event("change"));
+          return openModelPop(false);
+        }
+        if (smallForCode(m)) output(t("ide.model.small", { name: m.label || m.name }));
+        // A model typed by hand arrives without the fields of this page: it gets them, and its option.
+        if (!m.model) Object.assign(m, { model: m.id, label: m.name });
+        if (!models.includes(m)) models.push(m);
+        if (![...$("model").options].some((x) => x.value === m.key)) $("model").append(el("option", { value: m.key, text: m.label }));
+        $("model").value = m.key;
+        $("model").dispatchEvent(new Event("change"));
+        openModelPop(false);
+      },
+    });
+  }
+  function openModelPop(open) {
+    $("model-pop").hidden = !open;
+    $("model-btn").setAttribute("aria-expanded", String(open));
+    if (open) { renderModelPop(); BPModelPicker.focus($("model-pop")); }
+  }
+  $("model-btn").addEventListener("click", (e) => { e.stopPropagation(); openModelPop($("model-pop").hidden); });
+  $("model-pop").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", () => { if (!$("model-pop").hidden) openModelPop(false); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("model-pop").hidden) { openModelPop(false); $("model-btn").focus(); } });
+  $("model").addEventListener("change", () => { store.set("model", $("model").value); renderStatusModel(); syncVscodeModel(); });
+  /** VS Code's AI buttons (commit message, conflicts) use the model chosen here. */
+  function syncVscodeModel() {
+    if (!vs.on) return;
+    const m = chosenModel();
+    api("/api/ide/vscode/model", m ? { model: m.model, label: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto" } : {}).catch(() => {});
+  }
+  $("sb-model").addEventListener("click", (e) => { e.stopPropagation(); layoutState.agentOpen = true; layout(); openModelPop(true); });
   async function loadFolders() {
     const r = await api("/api/projects");
     const sel = clear($("folder"));
@@ -1563,6 +2670,8 @@
     preferAgent = (savedWork(f) || {}).agent || null;
     for (const tab of [...tabs]) closeTab(tab, true);
     folder = f;
+    if (lsp) lsp.reset();
+    if (vs.on) { vs.folderShown = null; setTimeout(showVscodeFolder, 0); }
     store.set("folder", f);
     $("folder-name").textContent = f ? folderLabel(f) : t("ide.folder.none");
     // No folder yet: the page says plainly to choose the one to work on, and how.
@@ -1583,7 +2692,7 @@
     try { await refreshAgents(); } finally { restoreWork(f).catch(() => {}); }
   }
   $("folder").addEventListener("change", () => setFolder($("folder").value));
-  const MODES = ["ask", "edits", "auto"];
+  const MODES = ["ask", "edits", "auto", "plan"];
   function renderModeHint() {
     const mode = $("mode").value;
     $("mode-hint").textContent = mode === "auto" ? t("ide.mode.auto.on", { keys: "⇧Tab" }) : t(`pj.mode.${mode}.hint`);
@@ -1601,6 +2710,12 @@
   }
   const cycleMode = () => setMode(MODES[(MODES.indexOf($("mode").value) + 1) % MODES.length]);
   $("mode").addEventListener("change", () => setMode($("mode").value));
+  $("plan-go").addEventListener("click", async () => {
+    if (!session) return;
+    await setMode(store.get("modeAfterPlan", "ask"));
+    $("plan-bar").hidden = true;
+    try { renderAgent(await api("/api/projects/send", { id: session.id, text: t("ide.plan.run") })); } catch (err) { output(explain(err)); }
+  });
   $("sb-mode").addEventListener("click", cycleMode);
   /** Content that leaves this computer: the person says yes once, knowing it. */
   async function remoteOk(auto) {
@@ -1644,9 +2759,21 @@
   function drawAgents() {
     const q = $("agents-q").value.trim().toLowerCase();
     const list = clear($("agents-list"));
-    for (const a of agentList.filter((x) => !q || (x.title || "").toLowerCase().includes(q))) {
-      list.append(el("li", { class: session && a.id === session.id ? "on" : "", title: a.title || "", onclick: () => selectAgent(a.id) },
-        el("span", { class: "name grow", text: a.title || t("ide.agent.untitled") }), el("span", { class: "muted small", text: t(`pj.status.${a.status}`).replace(/[.…]$/, "") })));
+    // Sub-agents right under their coordinator, a little to the right.
+    const shown = agentList.filter((x) => !q || (x.title || "").toLowerCase().includes(q));
+    const ordered = [];
+    for (const a of shown.filter((x) => !x.parent || !shown.some((y) => y.id === x.parent))) {
+      ordered.push(a);
+      for (const c of shown.filter((x) => x.parent === a.id)) ordered.push(c);
+    }
+    for (const a of ordered) {
+      list.append(el("li", { class: `${session && a.id === session.id ? "on" : ""}${a.parent ? " sub" : ""}`, title: a.title || "", onclick: () => selectAgent(a.id) },
+        a.parent ? el("span", { class: "muted small", "data-tip": "tip.ide.agent.sub", text: "↳" }) : "",
+        a.background ? el("span", { class: "muted small", "data-tip": "tip.ide.agent.bg", text: "☾" }) : "",
+        el("span", { class: "name grow", text: a.title || t("ide.agent.untitled") }),
+        // An agent working in its own copy of the project (git worktree): marked, with its branch.
+        a.worktree ? el("span", { class: "muted small", title: a.worktree, "data-tip": "tip.ide.wt.badge", text: "⑂" }) : "",
+        el("span", { class: "muted small", text: t(`pj.status.${a.status}`).replace(/[.…]$/, "") })));
     }
   }
   $("agents-q").addEventListener("input", drawAgents);
@@ -1659,7 +2786,115 @@
     renderAgent(session);
     drawAgents();
   }
-  async function newAgent() {
+  /** Agents written as files of the project (.bitpull/agents/*.md): start them, write one, link a webhook. */
+  async function agentFilesBox() {
+    if (!folder) return output(t("pj.err.project_folder_not_authorised"));
+    let list = [], hooks = [];
+    try { list = (await api("/api/projects/agents", { folder })).agents || []; hooks = ((await api("/api/hooks")).hooks || []).filter((h) => h.folder === folder); } catch (err) { output(explain(err)); return; }
+    const modelArgs = async () => {
+      const m = chosenModel();
+      if (!m) { output(t("pj.err.project_needs_model")); return null; }
+      let remoteConfirmed;
+      if (!m.own) { remoteConfirmed = await remoteOk(true); if (!remoteConfirmed) return null; }
+      return { model: m.model, modelName: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(remoteConfirmed ? { remoteConfirmed: true } : {}) };
+    };
+    // The list closes first: what follows asks its own questions.
+    const closeModal = () => $("modal-buttons").firstChild?.click();
+    const start = async (a) => {
+      closeModal();
+      const m = await modelArgs();
+      if (!m) return;
+      try {
+        session = await api("/api/projects/agents/start", { folder, agent: a.name, ...m });
+        cursor = 0; renderAgent.live = false; clear($("agent-log")); renderAgent(session); await refreshAgents();
+        layoutState.agentOpen = true; layout();
+      } catch (err) { output(explain(err)); }
+    };
+    const link = async (a) => {
+      closeModal();
+      const m = await modelArgs();
+      if (!m) return;
+      const name = await askText(t("ide.hook.name"), t("ide.hook.name.ph"), `${a.name}`);
+      if (!name) return;
+      try {
+        const r = await api("/api/hooks/new", { folder, agent: a.name, name, ...m });
+        await modal(t("ide.hook.ready"), [el("p", { text: t("ide.hook.ready.text") }), el("pre", { class: "qc-pre small", text: r.url }),
+          el("button", { type: "button", class: "primary", text: t("ide.hook.copy"), "data-tip": "tip.ide.hook.copy", onclick: () => navigator.clipboard.writeText(r.url).then(() => output(t("ide.hook.copied")), () => {}) }),
+          el("p", { class: "muted small", text: t("ide.hook.github") }), el("p", { class: "muted small", text: t("ide.hook.slack") }), el("p", { class: "muted small", text: t("ide.hook.reply") }), el("p", { class: "muted small", text: t("ide.hook.safety") })],
+          [{ label: t("ide.ok"), value: null }]);
+      } catch (err) { output(explain(err)); }
+    };
+    const rows = list.map((a) => el("div", { class: "row" },
+      el("span", { class: "grow" }, el("strong", { text: a.name }), el("span", { class: "muted small", text: ` · ${t(`pj.mode.${a.mode}`)}${a.description ? ` · ${a.description}` : ""}` })),
+      el("button", { type: "button", class: "ghost small", text: t("ide.agents.open"), "data-tip": "tip.ide.agents.open", onclick: () => { closeModal(); openFile(`.bitpull/agents/${a.name}.md`); } }),
+      el("button", { type: "button", class: "ghost small", text: t("ide.hook.link"), "data-tip": "tip.ide.hook.link", onclick: () => link(a) }),
+      el("button", { type: "button", class: "primary small", text: t("ide.agents.start"), "data-tip": "tip.ide.agents.start", onclick: () => start(a) })));
+    const hookRows = hooks.map((h) => el("div", { class: "row" },
+      el("span", { class: "grow small", text: `${h.name} → ${h.agent} · ${h.modelName || h.model}` }),
+      el("button", { type: "button", class: "ghost small", text: t("ide.hook.remove"), "data-tip": "tip.ide.hook.remove", onclick: async (e) => { try { await api("/api/hooks/remove", { id: h.id }); e.currentTarget.closest(".row").remove(); } catch (err) { output(explain(err)); } } })));
+    const make = await modal(t("ide.agents.files"), [
+      el("p", { class: "muted small", text: t("ide.agents.about") }),
+      ...(rows.length ? rows : [el("p", { class: "muted", text: t("ide.agents.none") })]),
+      ...(hookRows.length ? [el("h4", { text: t("ide.hook.list") }), ...hookRows] : []),
+    ], [{ label: t("ide.close"), ghost: true, value: false }, { label: t("ide.agents.new"), value: true }]);
+    if (!make) return;
+    const name = await askText(t("ide.agents.new"), t("ide.agents.new.ph"), "");
+    if (!name) return;
+    try { const r = await api("/api/projects/agents/new", { folder, name }); refreshTree(); openFile(r.path); } catch (err) { output(explain(err)); }
+  }
+  /** An agent that works for hours: on with the window closed, the computer kept awake, a notification at the end. */
+  async function newBackgroundAgent() {
+    if (!(await confirmBox(t("ide.agent.new.bg"), t("ide.agent.bg.about"), t("ide.agent.bg.go")))) return;
+    if (await newAgent(undefined, { background: true })) { $("prompt").focus(); output(t("ide.agent.bg.started")); }
+  }
+  /** The bar of an agent that works in its own copy: its branch, why, and what to do with its work. */
+  function drawWorktree(v) {
+    const box = $("agent-worktree");
+    const wt = v && v.worktree;
+    box.hidden = !wt;
+    if (!wt) return clear(box);
+    const busy = STATUS_BUSY.has(v.status);
+    clear(box).append(
+      el("div", { class: "row" }, el("span", { text: "⑂ " }), el("span", { class: "grow", text: t(`ide.wt.where.${wt.why}`, { branch: wt.branch }) })),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "ghost", text: t("ide.wt.diff"), "data-tip": "tip.ide.wt.diff", onclick: worktreeDiffShow }),
+        el("button", { type: "button", class: "primary", text: t("ide.wt.merge"), "data-tip": "tip.ide.wt.merge", disabled: busy, onclick: worktreeMerge }),
+        el("button", { type: "button", class: "ghost", text: t("ide.wt.discard"), "data-tip": "tip.ide.wt.discard", onclick: worktreeDiscard })),
+    );
+  }
+  async function worktreeDiffShow() {
+    if (!session) return;
+    try {
+      const d = await api("/api/projects/worktree/diff", { id: session.id });
+      const pre = el("pre", { class: "wt-diff", text: d.files ? `${d.stat}\n\n${d.diff}` : t("ide.wt.nodiff") });
+      await modal(t("ide.wt.diff.title", { branch: d.branch, n: d.files }), pre, [{ label: t("ide.ok"), value: null }]);
+    } catch (err) { output(explain(err)); }
+  }
+  async function worktreeMerge() {
+    if (!session) return;
+    if (!(await confirmBox(t("ide.wt.merge.title"), t("ide.wt.merge.text"), t("ide.wt.merge")))) return;
+    try {
+      const r = await api("/api/projects/worktree/merge", { id: session.id });
+      if (!r.merged) return output(t("ide.wt.conflicts", { files: (r.conflicts || []).join(", ") }));
+      output(t("ide.wt.merged"));
+      await selectAgent(session.id);
+      refreshTree();
+      for (const tab of tabs) if (!isDirty(tab)) await reloadTab(tab).catch(() => {});
+    } catch (err) { output(explain(err)); }
+  }
+  async function worktreeDiscard() {
+    if (!session) return;
+    if (!(await confirmBox(t("ide.wt.discard.title"), t("ide.wt.discard.text"), t("ide.wt.discard"), true))) return;
+    try {
+      await api("/api/projects/worktree/discard", { id: session.id });
+      session = null;
+      clear($("agent-log"));
+      drawWorktree(null);
+      await refreshAgents();
+      output(t("ide.wt.discarded"));
+    } catch (err) { output(explain(err)); }
+  }
+  async function newAgent(workspace, extra = {}) {
     const m = chosenModel();
     if (!folder) return output(t("pj.err.project_folder_not_authorised"));
     if (!m) return output(t("pj.err.project_needs_model"));
@@ -1667,7 +2902,7 @@
     let remoteConfirmed;
     if (leaves) { remoteConfirmed = await remoteOk($("mode").value === "auto"); if (!remoteConfirmed) return null; }
     try {
-      session = await api("/api/projects/open", { folder, model: m.model, modelName: m.label, paid: m.paid, placement: m.own ? "mine" : "auto", mode: $("mode").value, remoteConfirmed });
+      session = await api("/api/projects/open", { folder, model: m.model, modelName: m.label, paid: m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", mode: $("mode").value, remoteConfirmed, ...(workspace === "worktree" ? { workspace } : {}), ...extra });
       cursor = 0; renderAgent.live = false;
       clear($("agent-log"));
       renderAgent(session);
@@ -1678,12 +2913,14 @@
       return session;
     } catch (err) { output(explain(err)); return null; }
   }
-  $("agent-new").addEventListener("click", newAgent);
+  $("agent-new").addEventListener("click", () => newAgent());
 
   const STATUS_BUSY = new Set(["running", "waiting", "paused", "limit"]);
   function renderAgent(v) {
     if (!v) return;
     session = { ...session, ...v };
+    // A plan ready: one click carries it out (the mode goes back to asking before each change).
+    $("plan-bar").hidden = !(session.mode === "plan" && session.status === "done");
     const log = $("agent-log");
     for (const e of v.events || []) {
       if (e.n < cursor) continue;
@@ -1701,6 +2938,7 @@
     // Events already there when the page opened are history: only new previews open the pane.
     renderAgent.live = true;
     log.scrollTop = log.scrollHeight;
+    drawWorktree(session);
     $("agent-status").textContent = `${t(`pj.status.${v.status}`)}  ·  ${t("pj.used", { steps: v.used.steps, minutes: v.used.minutes, credits: Math.round(v.used.credits * 100) / 100 })}  ·  ${t("ide.limits.short", { steps: v.limits.steps, minutes: v.limits.minutes, credits: v.limits.credits || "—" })}`;
     const nowBusy = STATUS_BUSY.has(v.status);
     if (quick && renderAgent.wasBusy && !nowBusy) setTimeout(() => quick.idle(), 0);
@@ -1720,15 +2958,32 @@
     for (const tab of tabs) if (!isDirty(tab) && v.changes && v.changes.some((c) => c.path === tab.path)) reloadTab(tab).catch(() => {});
   }
   function eventNode(e) {
-    if (e.kind === "user") return el("div", { class: "ev user", text: e.text });
+    if (e.kind === "user") {
+      // A restore point: back to how the project was just before this message.
+      const back = el("button", { type: "button", class: "ib restore", text: "↺", "data-tip": "tip.ide.restore", onclick: (ev) => { ev.stopPropagation(); restoreBefore(e.n); } });
+      return el("div", { class: "ev user" }, el("span", { text: e.text }), PHONE ? "" : back);
+    }
     if (e.kind === "assistant") return el("div", { class: "ev", text: e.text });
     if (e.kind === "output") return el("div", { class: "ev output", text: e.text });
-    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
+    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
     if (e.kind === "preview") return el("div", { class: "ev action" }, icon("browser"), el("a", { href: "#", text: `${t("pj.act.preview")} ${e.text || e.url}`, onclick: (ev) => { ev.preventDefault(); previewShow(true); previewLoad(e.url, e.text); } }));
     if (e.kind === "image") return el("div", { class: "ev action shot" }, el("div", { class: "row" }, icon("eye"), el("span", { text: `${t("pj.act.screenshot")} ${e.text || ""}` })), e.image ? el("img", { src: e.image, alt: "", onclick: (ev) => ev.currentTarget.classList.toggle("big") }) : el("span"));
     if (e.kind === "error") return el("div", { class: "ev error", text: `${explain(e.code)}${e.text ? `\n${e.text}` : ""}` });
     const key = `pj.note.${e.code}`;
     return el("div", { class: "ev notice", text: t(key, { code: e.text }) });
+  }
+  async function restoreBefore(n) {
+    if (!session) return;
+    try {
+      const { points } = await api("/api/projects/restore-points", { id: session.id });
+      const p = points.find((x) => x.event === n);
+      if (!p) return output(t("ide.restore.none"));
+      if (!(await confirmBox(t("ide.restore.title"), t("ide.restore.text", { n: p.files.length + points.slice(p.index + 1).reduce((a, x) => a + x.files.length, 0) }), t("ide.restore.go"), true))) return;
+      renderAgent(await api("/api/projects/restore", { id: session.id, index: p.index }));
+      for (const tab of tabs) if (!isDirty(tab)) reloadTab(tab).catch(() => {});
+      refreshTree();
+      $("prompt").value = p.text;
+    } catch (err) { output(explain(err)); }
   }
   let shownPending = null;
   function renderPending(p) {
@@ -1743,6 +2998,22 @@
       box.append(el("strong", { text: t("pj.ask.write", { path: p.path }) }));
       box.append(el("div", { class: "row" }, el("button", { class: "ghost", "data-tip": "tip.ide.review.open", text: t("ide.review.open"), onclick: () => showReview({ title: t("pj.ask.write", { path: p.path }), before: p.before, after: p.after, path: p.path, pieces: false, acceptLabel: t("pj.approve"), rejectLabel: t("pj.refuse"), accept: () => answer(true), reject: () => answer(false) }) })));
       if (monaco && p.before !== undefined) showReview({ title: t("pj.ask.write", { path: p.path }), before: p.before, after: p.after, path: p.path, pieces: false, acceptLabel: t("pj.approve"), rejectLabel: t("pj.refuse"), accept: () => answer(true), reject: () => answer(false) });
+    } else if (p.type === "delegate" || p.type === "merge") {
+      // The coordinator asks to start sub-agents, or to merge their work into the project.
+      box.append(el("strong", { text: t(p.type === "delegate" ? "pj.ask.delegate" : "pj.ask.merge", { n: (p.tasks || []).length }) }),
+        el("ul", { class: "small" }, ...(p.tasks || []).map((x) => el("li", { text: x }))),
+        el("p", { class: "muted small", text: t(p.type === "delegate" ? "pj.ask.delegate.note" : "pj.ask.merge.note") }));
+    } else if (p.type === "memory") {
+      // A memory: the person decides whether to keep it, and where.
+      const where = el("select", { "data-tip": "tip.pj.memory.where" },
+        el("option", { value: "project", text: t("pj.memory.project") }),
+        el("option", { value: "all", text: t("pj.memory.all") }));
+      where.value = p.scope === "all" ? "all" : "project";
+      box.append(el("strong", { text: t("pj.memory.ask") }), el("p", { class: "memory-text", text: p.memory || "" }), where);
+      box.append(el("div", { class: "row" },
+        el("button", { class: "primary", "data-tip": "tip.pj.memory.yes", text: t("pj.memory.yes"), onclick: async () => { try { renderAgent(await api("/api/projects/approve", { id: session.id, action: p.id, approved: true, scope: where.value })); } catch (err) { output(explain(err)); } } }),
+        el("button", { class: "ghost", "data-tip": "tip.pj.memory.no", text: t("pj.memory.no"), onclick: () => answer(false) })));
+      return;
     } else if (p.type === "tool") {
       // A tool of an integration: which one, and with what.
       box.append(el("strong", { text: t("pj.ask.tool", { tool: p.tool }) }), el("pre", { class: "qc-pre small", text: p.args || "{}" }));
@@ -1761,10 +3032,27 @@
     const m = /(?:^|\s)@([^\s@]*)$/.exec(before);
     return m ? m[1] : null;
   }
+  /** Context that is not a file: the project's git, the web, documentation kept on this computer. */
+  let docsKnown = null;
+  async function specialMentions(q) {
+    if (docsKnown === null) { try { docsKnown = (await api("/api/projects/docs")).docs || []; } catch { docsKnown = []; } }
+    const all = ["git", "web", ...docsKnown.map((d) => `docs:${d.name}`)];
+    const ql = q.toLowerCase();
+    return all.filter((x) => !ql || x.startsWith(ql) || (ql.startsWith("doc") && x.startsWith("docs:")));
+  }
+  const SPECIAL_ICON = { git: "git", web: "browser", docs: "book" };
+  const mentionHint = (p) => (p === "git" ? t("ide.ctx.git") : p === "web" ? t("ide.ctx.web") : p.startsWith("docs:") ? t("ide.ctx.docs") : "");
   function drawMentions() {
     const box = clear($("mention"));
     box.hidden = !mentionItems.length;
-    mentionItems.forEach((p, i) => box.append(el("li", { class: i === mentionSel ? "on" : "", onmousedown: (e) => { e.preventDefault(); insertMention(p); } }, fileIcon(p.split("/").pop(), false), el("span", { class: "name", text: p }))));
+    mentionItems.forEach((p, i) => {
+      const hint = mentionHint(p);
+      const kind = p.startsWith("docs:") ? "docs" : p;
+      box.append(el("li", { class: i === mentionSel ? "on" : "", onmousedown: (e) => { e.preventDefault(); insertMention(p); } },
+        hint ? icon(SPECIAL_ICON[kind] || "files") : fileIcon(p.split("/").pop(), false),
+        el("span", { class: "name", text: p }),
+        hint ? el("span", { class: "muted small", text: ` ${hint}` }) : ""));
+    });
   }
   function insertMention(path) {
     const ta = $("prompt");
@@ -1780,7 +3068,9 @@
     clearTimeout(mentionTimer);
     if (q === null || !folder) { mentionItems = []; drawMentions(); return; }
     mentionTimer = setTimeout(async () => {
-      try { mentionItems = q ? (await api("/api/ws/search", { folder, query: q, names: true })).results.slice(0, 12).map((r) => r.path) : tabs.map((x) => x.path).slice(0, 12); } catch { mentionItems = []; }
+      let files = [];
+      try { files = q ? (await api("/api/ws/search", { folder, query: q, names: true })).results.slice(0, 12).map((r) => r.path) : tabs.map((x) => x.path).slice(0, 9); } catch { files = []; }
+      mentionItems = [...(await specialMentions(q)), ...files].slice(0, 14);
       mentionSel = 0;
       drawMentions();
     }, 120);
@@ -1796,16 +3086,78 @@
     if (!quick && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   });
   async function send() {
-    if (quick) return quick.submit();
+    if (quick && !promptImages.length) return quick.submit();
     const text = $("prompt").value.trim();
-    if (!text) return;
+    if (!text && !promptImages.length) return;
     if (!session && !(await newAgent())) return;
+    const images = promptImages.splice(0);
+    drawPromptImages();
     try {
       $("prompt").value = "";
-      renderAgent(await api("/api/projects/send", { id: session.id, text }));
-    } catch (err) { $("prompt").value = text; output(explain(err)); }
+      renderAgent(await api("/api/projects/send", { id: session.id, text, ...editorContext(), ...(images.length ? { images } : {}) }));
+    } catch (err) { $("prompt").value = text; promptImages.push(...images); drawPromptImages(); output(explain(err)); }
   }
+  // Pictures pasted into the message (a screenshot, a design, an error): sent with it, at most 4, made smaller first.
+  const promptImages = [];
+  function drawPromptImages() {
+    const box = clear($("prompt-images"));
+    box.hidden = !promptImages.length;
+    promptImages.forEach((src, i) => box.append(el("span", { class: "prompt-image" },
+      el("img", { src, alt: "" }),
+      el("button", { type: "button", class: "ghost small", text: "×", "data-tip": "tip.ide.image.remove", onclick: () => { promptImages.splice(i, 1); drawPromptImages(); } }))));
+  }
+  function smallerPicture(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL(file.type === "image/png" && c.width * c.height < 1_200_000 ? "image/png" : "image/jpeg", 0.85));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("not a picture")); };
+      img.src = url;
+    });
+  }
+  async function addPromptPictures(files) {
+    for (const f of files) {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) continue;
+      if (promptImages.length >= 4) { say(t("ide.image.max"), "warn"); break; }
+      try { promptImages.push(await smallerPicture(f)); } catch { /* not a picture */ }
+    }
+    drawPromptImages();
+  }
+  $("prompt").addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (!files.length) return;
+    e.preventDefault();
+    addPromptPictures(files);
+  });
+  $("prompt").addEventListener("drop", (e) => {
+    const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (!files.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    addPromptPictures(files);
+  });
   $("agent-send").addEventListener("click", send);
+  // Attach: the files go into the project (a file already in it is only named) and the prompt points at them.
+  $("agent-attach").addEventListener("click", async () => {
+    const paths = await addFiles(".", (m) => say(m, "warn"));
+    if (!paths.length) return;
+    const ta = $("prompt");
+    const refs = paths.map((p) => (/\s/.test(p) ? `"${p}"` : `@${p}`)).join(" ");
+    const at = ta.selectionStart ?? ta.value.length;
+    const before = ta.value.slice(0, at);
+    const ins = `${before && !/\s$/.test(before) ? " " : ""}${refs} `;
+    ta.value = before + ins + ta.value.slice(at);
+    ta.selectionStart = ta.selectionEnd = at + ins.length;
+    if (!PHONE) ta.focus();
+  });
   $("agent-stop").addEventListener("click", async () => { try { renderAgent(await api("/api/projects/stop", { id: session.id })); } catch (err) { output(explain(err)); } });
   $("limit-stop").addEventListener("click", async () => { try { renderAgent(await api("/api/projects/stop", { id: session.id })); } catch (err) { output(explain(err)); } });
   $("limit-go").addEventListener("click", async () => { try { renderAgent(await api("/api/projects/continue", { id: session.id })); } catch (err) { output(explain(err)); } });
@@ -2284,7 +3636,7 @@
   /** A message to the agent, as if typed (used by /review, /init and the others that ask for work). */
   async function ask(text) {
     if (!(await ensureAgent())) return;
-    try { renderAgent(await api("/api/projects/send", { id: session.id, text })); } catch (err) { output(explain(err)); say(explain(err), "warn"); }
+    try { renderAgent(await api("/api/projects/send", { id: session.id, text, ...editorContext() })); } catch (err) { output(explain(err)); say(explain(err), "warn"); }
   }
   const logText = () => [...$("agent-log").children].map((n) => (n.classList.contains("user") ? `> ${n.textContent}` : n.textContent)).join("\n\n");
   const answers = () => [...$("agent-log").querySelectorAll(".ev:not(.user):not(.action):not(.output):not(.notice):not(.error)")].map((n) => n.textContent);
@@ -2452,7 +3804,7 @@
       say,
       send: async (text) => {
         if (!(await ensureAgent())) { $("prompt").value = text; return; }
-        try { renderAgent(await api("/api/projects/send", { id: session.id, text })); } catch (err) { $("prompt").value = text; output(explain(err)); say(explain(err), "warn"); }
+        try { renderAgent(await api("/api/projects/send", { id: session.id, text, ...editorContext() })); } catch (err) { $("prompt").value = text; output(explain(err)); say(explain(err), "warn"); }
       },
       shell: async (command) => {
         if (!(await ensureAgent())) return;
@@ -2630,12 +3982,28 @@
     // An agent started from the phone shows up in the list here too.
     setInterval(() => { if (!document.hidden && folder) refreshAgents().catch(() => {}); }, 15000);
     // Folders and models while the editor loads: the tree shows before Monaco is ready.
-    const lists = Promise.all([loadModels().catch((err) => output(explain(err))), loadFolders().catch((err) => output(explain(err)))]).then(() => ($("folder").value ? setFolder($("folder").value) : null));
-    try { monaco = await loadMonaco(); setupEditor(); } catch (err) { output(t("ide.err.editor_missing")); }
+    const lists = Promise.all([loadModels().catch((err) => output(explain(err))), loadFolders().catch((err) => output(explain(err)))]).then(() => ($("folder").value ? setFolder($("folder").value) : null))
+      // From the panel's "Change in Projects": the site shows at once, ready to change.
+      .then(() => { if (BP.preview && folder && folder === BP.folder) { previewShow(true); if (!pv.src) previewAuto(); } });
+    try {
+      monaco = await loadMonaco();
+      // Before any file opens: with the language servers on, Monaco's own TypeScript helpers stay off.
+      if (!PHONE) {
+        try {
+          const on = await api("/api/ide/lsp").then((r) => r.enabled, () => true);
+          const mod = await import(`${BASE}ide-lsp.js`);
+          await mod.prepareBuiltinTs(monaco, on);
+        } catch { /* the editor's own helpers stay */ }
+      }
+      setupEditor();
+    } catch (err) { output(t("ide.err.editor_missing")); }
+    setupVscode();
+    setupVoice();
     editorLoaded();
     if (monaco) applyContributions().catch((err) => output(`${t("ide.ext.apply.failed")} (${explain(err)})`));
     renderTabs();
     await lists;
+    if (monaco) offerImport().catch(() => {});
     for (const b of document.querySelectorAll("[data-bottom]")) b.addEventListener("click", () => store.set("bottom", b.dataset.bottom));
   })();
 })();

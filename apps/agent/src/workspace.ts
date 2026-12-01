@@ -1,11 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { constants as fsc } from "node:fs";
+import { appendFile, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, sep } from "node:path";
 import { isBinary, listFiles, readTextFile } from "@bitpull/core";
 import { z } from "zod";
 import { authorisedFolder, bitpullHome } from "./config.js";
 import { isSecretPath, resolveInside } from "./projects.js";
+import { MAX_READ, PcFiles } from "./pcfiles.js";
 import { openInBrowser } from "./setup.js";
 import { ToolError, type AgentContext } from "./tools.js";
 
@@ -17,6 +19,12 @@ import { ToolError, type AgentContext } from "./tools.js";
  */
 
 const MAX_EDIT_BYTES = 5_000_000;
+/** Files put into a project by hand ("Add files"): at most this many at once, each at most MAX_READ. */
+const MAX_ADD = 50;
+/** A piece of a file sent from a page (the phone's link carries 2 MB a message at most). */
+const MAX_PIECE_B64 = 1_500_000;
+/** Files whose text can be what a page shows: markup, components, templates, content. */
+const SOURCE_TEXT = /\.(html?|jsx|tsx|js|mjs|ts|vue|svelte|astro|mdx?|php|py|erb|hbs|njk|liquid|twig|ejs|pug|json|ya?ml|txt)$/i;
 const MAX_RESULTS = 500;
 const HISTORY_PER_FILE = 30;
 const HISTORY_MAX_BYTES = 2_000_000;
@@ -176,6 +184,79 @@ export class Workspace {
     return { path: rel };
   }
 
+  /**
+   * A name not taken yet in a folder of the project: "photo.png", then "photo-2.png"... (as when one copies
+   * a file into a folder on the computer, without spaces so that the agent's @mention reads it).
+   */
+  private async freeName(root: string, dir: string, name: string): Promise<string> {
+    const clean = basename(String(name).replace(/\\/g, "/")).replace(/[\0-\x1f<>:"|?*]/g, "_").slice(0, 200) || "file";
+    const ext = extname(clean);
+    const stem = clean.slice(0, clean.length - ext.length) || "file";
+    const base = dir === "." || dir === "" ? "" : `${dir.replace(/\/+$/, "")}/`;
+    for (let n = 1; n <= 200; n++) {
+      const rel = `${base}${n === 1 ? clean : `${stem}-${n}${ext}`}`;
+      const { abs, rel: norm } = await resolveInside(root, rel, { write: true, secretsOk: true });
+      if (!(await stat(abs).catch(() => null))) return norm;
+    }
+    throw new ToolError("already_exists");
+  }
+
+  /**
+   * Files of this computer added to the project (Projects' "Add files", the attach button of the agent): the
+   * person picks them on the computer, or from the phone among the computer's files (pcfiles.ts). Copied,
+   * never moved; a file already in the project is only named. Never an AI's (actions.ts NOT_FOR_AI).
+   */
+  async addFiles(b: unknown) {
+    const p = Folder.extend({ dir: z.string().max(2000).default("."), paths: z.array(z.string().min(1).max(4096)).min(1).max(MAX_ADD) }).parse(b);
+    const root = await this.root(p.folder);
+    const pc = new PcFiles(this.ctx);
+    const out: string[] = [];
+    for (const from of p.paths) {
+      const real = await pc.allowed(from);
+      const s = await stat(real);
+      if (!s.isFile()) throw new ToolError("pcfiles_not_a_file");
+      const inProject = relative(root, real);
+      if (inProject && inProject !== ".." && !inProject.startsWith(`..${sep}`) && !isAbsolute(inProject)) {
+        out.push(inProject.split(sep).join("/"));
+        continue;
+      }
+      if (s.size > MAX_READ) throw new ToolError("pcfiles_too_big");
+      const rel = await this.freeName(root, p.dir, basename(real));
+      const { abs } = await resolveInside(root, rel, { write: true, secretsOk: true });
+      await mkdir(dirname(abs), { recursive: true });
+      await copyFile(real, abs, fsc.COPYFILE_EXCL);
+      out.push(rel);
+    }
+    return { paths: out };
+  }
+
+  /**
+   * A file sent by the page itself (the phone's own photos and files, or a file picked in the computer's
+   * browser), in pieces: the first piece (offset 0) chooses a free name next to `path` and says which; the
+   * others go on at the end of that file, at the size it has.
+   */
+  async upload(b: unknown) {
+    const p = Path.extend({ data: z.string().max(MAX_PIECE_B64), offset: z.number().int().min(0).default(0) }).parse(b);
+    const root = await this.root(p.folder);
+    const bytes = Buffer.from(p.data, "base64");
+    if (p.offset === 0) {
+      const rel = await this.freeName(root, dirname(p.path.replace(/\\/g, "/")), basename(p.path.replace(/\\/g, "/")));
+      const { abs } = await resolveInside(root, rel, { write: true, secretsOk: true });
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, bytes, { flag: "wx" });
+      return { path: rel, size: bytes.length };
+    }
+    const { abs, rel } = await resolveInside(root, p.path, { write: true, secretsOk: true });
+    const s = await stat(abs).catch(() => null);
+    if (!s || !s.isFile() || s.size !== p.offset) throw new ToolError("upload_out_of_order");
+    if (s.size + bytes.length > MAX_READ) {
+      await rm(abs, { force: true });
+      throw new ToolError("pcfiles_too_big");
+    }
+    await appendFile(abs, bytes);
+    return { path: rel, size: s.size + bytes.length };
+  }
+
   async rename(b: unknown) {
     const p = Folder.extend({ from: z.string().max(2000), to: z.string().max(2000) }).parse(b);
     const root = await this.root(p.folder);
@@ -220,6 +301,45 @@ export class Workspace {
       for (let i = 0; i < lines.length && results.length < MAX_RESULTS; i++) if (re.test(lines[i]!)) results.push({ path: f.path, line: i + 1, text: lines[i]!.slice(0, 300) });
     }
     return { results, truncated: results.length >= MAX_RESULTS };
+  }
+
+  /**
+   * A text changed by hand on the preview ("double-click a text"): when that text appears exactly once in the
+   * site's source files, it is replaced there at once, with the old file kept in the local history. Spaces
+   * may differ (the page shows one space where the source breaks the line), and the source may write
+   * characters as HTML entities. Anything else (no match, several, text built by code) is left to the AI.
+   */
+  async replaceText(b: unknown) {
+    const p = Folder.extend({ old: z.string().max(2000), new: z.string().max(5000) }).parse(b);
+    const root = await this.root(p.folder);
+    const old = p.old.replace(/\s+/g, " ").trim();
+    const neu = p.new.replace(/\s+/g, " ").trim();
+    if (old.length < 2 || old === neu) return { applied: false, matches: 0 };
+    const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const pattern = (t: string) => new RegExp(t.split(" ").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "g");
+    const forms = [...new Set([old, esc(old)])].map((form) => ({ form, re: pattern(form), escaped: form !== old }));
+    const files = (await listFiles(root)).filter((f) => SOURCE_TEXT.test(f.path) && !/(^|\/)(package-lock\.json|pnpm-lock\.yaml|composer\.lock)$/.test(f.path) && !isSecretPath(f.path) && f.size <= MAX_EDIT_BYTES);
+    const found: { path: string; text: string; re: RegExp; escaped: boolean }[] = [];
+    let total = 0;
+    for (const f of files) {
+      const text = await readTextFile(join(root, f.path), f.size).catch(() => null);
+      if (text === null) continue;
+      for (const v of forms) {
+        const n = text.match(v.re)?.length ?? 0;
+        if (n) {
+          total += n;
+          found.push({ path: f.path, text, re: v.re, escaped: v.escaped });
+          break;
+        }
+      }
+      if (total > 1) return { applied: false, matches: total };
+    }
+    const hit = found[0];
+    if (total !== 1 || !hit) return { applied: false, matches: total };
+    const { abs, rel } = await this.place({ folder: p.folder, path: hit.path }, true);
+    await this.remember(root, rel, hit.text, "preview");
+    await writeFile(abs, hit.text.replace(hit.re, () => (hit.escaped ? esc(neu) : neu)));
+    return { applied: true, path: rel };
   }
 
   // ---- git: the person's actions, never the model's ----------------------------------------

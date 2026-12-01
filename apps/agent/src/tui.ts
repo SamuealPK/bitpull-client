@@ -1,3 +1,5 @@
+import { PassThrough } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { emitKeypressEvents } from "node:readline";
 import { c, width } from "./termrender.js";
 
@@ -20,6 +22,14 @@ export interface PickItem<T> {
   label: string;
   hint?: string;
   value: T;
+  /** For the list's filters (see pick's "filters"): which ones it belongs to. */
+  tags?: string[];
+}
+
+/** A filter of a long list, chosen with ← →: "all" shows everything. */
+export interface PickFilter {
+  id: string;
+  label: string;
 }
 
 interface Key {
@@ -147,8 +157,35 @@ export class Tui {
   private lastCtrlC = 0;
   private lastEsc = 0;
   private note = "";
-  private picking: { title: string; subtitle?: string; footer?: string; current?: unknown; items: PickItem<unknown>[]; index: number; done: (v: unknown) => void } | null = null;
+  private picking: {
+    title: string; subtitle?: string; footer?: string; current?: unknown; items: PickItem<unknown>[]; index: number; done: (v: unknown) => void;
+    /** Long lists (owner's request, 2026-11-29): typing searches, ← → change the filter. */
+    all?: PickItem<unknown>[]; search?: boolean; query?: string; filters?: PickFilter[]; filter?: number;
+  } | null = null;
   private closed = false;
+  /**
+   * Full screen (owner's request, 2026-11-28): the conversation is kept here and drawn above the box, which
+   * stays on the last rows even while the person scrolls back (wheel, PageUp/PageDown), as in Claude Code.
+   */
+  private full = false;
+  private transcript: string[] = [];
+  /** Lines of the transcript that were also printed on the normal screen before (the welcome). */
+  private shownLines = 0;
+  /** Screen rows scrolled back from the newest line. */
+  private back = 0;
+  private wrapped: { cols: number; upto: number; rows: string[] } = { cols: 0, upto: 0, rows: [] };
+  private input: PassThrough | null = null;
+  private decoder = new StringDecoder("utf8");
+  /** Keys come through here: the wheel's mouse reports are taken out first, readline would type them. */
+  private readonly onData = (d: Buffer) => {
+    const text = this.decoder.write(d).replace(/\x1b\[<(\d+);\d+;\d+[Mm]/g, (_m, b: string) => {
+      const button = Number(b);
+      if (button === 64) this.scrollBy(3);
+      else if (button === 65) this.scrollBy(-3);
+      return "";
+    });
+    if (text) this.input?.write(text);
+  };
   /**
    * The screen row (from 1) where the box's region starts, right under what was printed; null when the
    * terminal did not say where its cursor is. Blank rows fill the space down to the box, so the box sits
@@ -157,14 +194,23 @@ export class Tui {
   private top: number | null = null;
   /** Blank rows drawn between what was printed and the box. */
   private pad = 0;
-  private readonly onKey = (s: string | undefined, k: Key | undefined) => void this.key(s, fromCsiU(k ?? {}));
+  private readonly onKey = (s: string | undefined, k: Key | undefined) => {
+    // A late answer to "where is the cursor?" is not a key the person pressed.
+    if (/^\x1b\[\d+;\d+R$/.test(k?.sequence ?? s ?? "")) return;
+    void this.key(s, fromCsiU(k ?? {}));
+  };
   /** If the program ends without closing, the terminal still gets its keys back as they were. */
   private readonly onExit = () => void process.stdout.write(KEYS_OFF);
   private readonly onResize = () => this.draw();
 
   constructor(private o: TuiOptions) {}
 
-  start() {
+  /**
+   * Starts reading keys. `shown` is what was printed just before (the welcome): if the terminal does not say
+   * where its cursor is (the app's terminal can answer late), the screen is cleared and it is printed again
+   * at the top, so the box still goes to the last rows (owner's request, 2026-11-28).
+   */
+  start(shown?: string) {
     if (process.stdin.isTTY) process.stdin.setRawMode(true);
     process.stdin.resume();
     process.stdout.on("resize", this.onResize);
@@ -177,11 +223,22 @@ export class Tui {
     }
     const listen = () => {
       if (this.closed) return;
-      emitKeypressEvents(process.stdin);
-      process.stdin.on("keypress", this.onKey);
+      this.input = new PassThrough();
+      emitKeypressEvents(this.input);
+      this.input.on("keypress", this.onKey);
+      process.stdin.on("data", this.onData);
       this.draw();
     };
     if (!process.stdin.isTTY || !process.stdout.isTTY) return listen();
+    // A terminal: the whole screen, its own scrolling, the wheel reported (Shift or Option + drag still selects).
+    this.full = true;
+    process.stdout.write("\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[2J\x1b[H");
+    if (shown !== undefined) {
+      const lines = shown.replace(/\n+$/, "").split(/\r?\n/);
+      this.transcript.push(...lines, "");
+      this.shownLines = this.transcript.length;
+    }
+    return listen();
     // Where is the cursor? The answer ("ESC [ row ; col R") comes on the input, before any key is read.
     let got = "";
     const onData = (d: Buffer) => {
@@ -193,9 +250,14 @@ export class Tui {
       clearTimeout(timer);
       process.stdin.off("data", onData);
       if (row) this.top = row;
+      else if (shown !== undefined) {
+        const text = shown.endsWith("\n") ? shown : `${shown}\n`;
+        process.stdout.write(`\x1b[2J\x1b[3J\x1b[H${text.replace(/\r?\n/g, "\r\n")}`);
+        this.top = Math.min(this.rows(), this.rowsOf(text) + 1);
+      }
       listen();
     };
-    const timer = setTimeout(() => finish(null), 250);
+    const timer = setTimeout(() => finish(null), 1200);
     process.stdin.on("data", onData);
     process.stdout.write("\x1b[6n");
   }
@@ -227,11 +289,18 @@ export class Tui {
     if (this.closed) return;
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
-    this.clearRegion();
+    if (this.full) {
+      // Back to the normal screen, where the conversation stays written (the welcome already is).
+      process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?1049l");
+      const rest = this.transcript.slice(this.shownLines);
+      if (rest.length) process.stdout.write(`${rest.join("\n")}\n`);
+    } else this.clearRegion();
     process.stdout.write("\x1b[?2004l\x1b[?25h");
     if (process.stdout.isTTY) process.stdout.write(KEYS_OFF);
     process.off("exit", this.onExit);
-    process.stdin.off("keypress", this.onKey);
+    process.stdin.off("data", this.onData);
+    this.input?.off("keypress", this.onKey);
+    this.input?.end();
     process.stdout.off("resize", this.onResize);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
     process.stdin.pause();
@@ -240,6 +309,7 @@ export class Tui {
   /** Text above the box. */
   print(text = "") {
     if (this.closed) return void process.stdout.write(`${text}\n`);
+    if (this.full) return this.append(text.replace(/\n$/, ""));
     this.clearRegion();
     const out = text.endsWith("\n") ? text : `${text}\n`;
     process.stdout.write(out);
@@ -250,6 +320,7 @@ export class Tui {
   /** Raw output (a command's), above the box, as it comes. */
   write(chunk: string) {
     if (!chunk) return;
+    if (this.full) return this.append(chunk.replace(/\r?\n$/, ""));
     this.clearRegion();
     process.stdout.write(chunk.replace(/\r?\n/g, "\r\n"));
     if (!chunk.endsWith("\n")) process.stdout.write("\r\n");
@@ -286,17 +357,59 @@ export class Tui {
   }
 
   /** A choice with the arrows (or its number), in place of the box. Esc gives null. */
-  pick<T>(title: string, items: PickItem<T>[], opts: number | { start?: number; subtitle?: string; footer?: string; current?: T } = 0): Promise<T | null> {
+  pick<T>(title: string, items: PickItem<T>[], opts: number | { start?: number; subtitle?: string; footer?: string; current?: T; search?: boolean; filters?: PickFilter[] } = 0): Promise<T | null> {
     const o = typeof opts === "number" ? { start: opts } : opts;
     const start = o.start ?? (o.current !== undefined ? Math.max(0, items.findIndex((it) => it.value === o.current)) : 0);
     return new Promise((resolve) => {
       this.picking = { title, subtitle: o.subtitle, footer: o.footer, current: o.current, items: items as PickItem<unknown>[], index: Math.max(0, Math.min(items.length - 1, start)), done: (v) => resolve(v as T | null) };
+      if (o.search || o.filters?.length) Object.assign(this.picking, { all: items as PickItem<unknown>[], search: !!o.search, query: "", filters: o.filters, filter: 0 });
       this.draw();
     });
   }
 
+  /** The rows the search and the filter leave. */
+  private refilter() {
+    const p = this.picking;
+    if (!p || !p.all) return;
+    const keep = p.items[p.index]?.value;
+    const f = p.filters?.[p.filter ?? 0];
+    const words = (p.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    p.items = p.all.filter((it) => (!f || f.id === "all" || (it.tags ?? []).includes(f.id)) && words.every((w) => `${it.label} ${it.hint ?? ""}`.toLowerCase().includes(w)));
+    const i = p.items.findIndex((it) => it.value === keep);
+    p.index = i >= 0 ? i : 0;
+  }
+
   async confirm(question: string, yes = "Yes", no = "No"): Promise<boolean> {
     return (await this.pick(question, [{ label: yes, value: true }, { label: no, value: false }], 0)) === true;
+  }
+
+  /** New lines at the end of the conversation; someone reading further up keeps their place. */
+  private append(text: string) {
+    const before = this.rowsWrapped().length;
+    this.transcript.push(...text.split(/\r?\n/).map((l) => l.split("\r").at(-1)!));
+    if (this.transcript.length > 5000) {
+      this.transcript.splice(0, this.transcript.length - 5000);
+      this.shownLines = 0;
+      this.wrapped.upto = Number.MAX_SAFE_INTEGER;
+    }
+    if (this.back > 0) this.back += this.rowsWrapped().length - before;
+    this.draw();
+  }
+
+  /** The conversation cut to the width of the terminal (only new lines are cut again). */
+  private rowsWrapped() {
+    const cols = this.cols();
+    if (this.wrapped.cols !== cols || this.wrapped.upto > this.transcript.length) this.wrapped = { cols, upto: 0, rows: [] };
+    for (const line of this.transcript.slice(this.wrapped.upto)) this.wrapped.rows.push(...wrapAnsi(line, cols));
+    this.wrapped.upto = this.transcript.length;
+    return this.wrapped.rows;
+  }
+
+  /** Scrolls the conversation: positive goes back to older lines. */
+  private scrollBy(n: number) {
+    if (!this.full) return;
+    this.back = Math.max(0, this.back + n);
+    this.draw();
   }
 
   // ---- drawing -----------------------------------------------------------------------------------
@@ -426,7 +539,10 @@ export class Tui {
       lines.push(c.accent("─".repeat(cols)));
       lines.push(`  ${c.bold(c.accent(p.title))}`);
       if (p.subtitle) for (const l of wrap(p.subtitle, cols - 4)) lines.push(`  ${c.gray(l)}`);
+      if (p.filters?.length) lines.push(`  ${p.filters.map((f, i) => (i === (p.filter ?? 0) ? c.accent(`[${f.label}]`) : c.gray(f.label))).join(c.gray(" · "))}`);
+      if (p.search) lines.push(`  ${c.gray("Search:")} ${p.query ?? ""}${c.accent("▏")}${p.all ? c.gray(`  ${p.items.length}/${p.all.length}`) : ""}`);
       lines.push("");
+      if (!p.items.length) lines.push(`  ${c.gray("Nothing matches: change the search or the filter.")}`);
       const visible = 10;
       const first = Math.max(0, Math.min(p.index - visible + 1, p.items.length - visible));
       const top = Math.max(0, Math.min(first, p.index));
@@ -449,7 +565,7 @@ export class Tui {
       });
       if (top + visible < p.items.length) lines.push(c.gray(`      … +${p.items.length - top - visible} more`));
       lines.push("");
-      lines.push(`  ${c.gray(p.footer ?? "Enter to choose · ↑↓ to move · Esc to cancel")}`);
+      lines.push(`  ${c.gray(p.footer ?? (p.all ? `Type to search · ${p.filters?.length ? "← → filter · " : ""}↑↓ move · Enter choose · Esc cancel` : "Enter to choose · ↑↓ to move · Esc to cancel"))}`);
       caretLine = lines.length - 1;
       caretCol = 0;
     } else {
@@ -494,6 +610,7 @@ export class Tui {
       lines.push(ruleWith(below ? `↓ ${below} more line${below === 1 ? "" : "s"}` : ""));
       lines.push(`  ${this.note ? c.yellow(this.note) : this.text.startsWith("!") && this.o.bang ? c.orange("! runs this command here, then the agent answers about it · esc to leave") : this.o.status()}`);
     }
+    if (this.full) return this.drawFull(lines, caretLine, caretCol, cols);
     // Blank rows down to the box, so that it stays on the last rows of the terminal.
     const rows = this.rows();
     if (this.top !== null) this.top = Math.min(this.top, rows);
@@ -513,6 +630,22 @@ export class Tui {
     if (this.top !== null) this.top = Math.max(1, Math.min(this.top, rows - lines.length - pad + 1));
     this.pad = pad;
     this.drawnRow = caretLine + pad;
+  }
+
+  /** The whole screen: the conversation where it was scrolled to, then the box on the last rows. */
+  private drawFull(box: string[], caretLine: number, caretCol: number, cols: number) {
+    const rows = this.rows();
+    const room = Math.max(1, rows - box.length);
+    const all = this.rowsWrapped();
+    this.back = Math.min(this.back, Math.max(0, all.length - room));
+    const end = all.length - this.back;
+    const view = all.slice(Math.max(0, end - room), end);
+    while (view.length < room) view.unshift("");
+    if (this.back > 0) view[view.length - 1] = c.gray(`── ↓ ${this.back} more row${this.back === 1 ? "" : "s"} below · PageDown or the wheel to go back ──`);
+    let s = "\x1b[?25l\x1b[H";
+    s += [...view, ...box].map((l) => `${fit(l, cols)}\x1b[K`).join("\r\n");
+    s += `\x1b[${Math.min(rows, room + caretLine + 1)};${caretCol + 1}H\x1b[?25h`;
+    process.stdout.write(s);
   }
 
   private updateMenu() {
@@ -594,9 +727,14 @@ export class Tui {
         this.draw();
         p.done(v);
       };
-      if (k.name === "up") p.index = (p.index - 1 + p.items.length) % p.items.length;
-      else if (k.name === "down" || k.name === "tab") p.index = (p.index + 1) % p.items.length;
-      else if (k.name === "return") return done(p.items[p.index]!.value);
+      const n = Math.max(1, p.items.length);
+      if (k.name === "up") p.index = (p.index - 1 + n) % n;
+      else if (k.name === "down" || (k.name === "tab" && !p.filters?.length)) p.index = (p.index + 1) % n;
+      else if (p.filters?.length && (k.name === "right" || k.name === "tab")) { p.filter = ((p.filter ?? 0) + 1) % p.filters.length; this.refilter(); }
+      else if (p.filters?.length && k.name === "left") { p.filter = ((p.filter ?? 0) - 1 + p.filters.length) % p.filters.length; this.refilter(); }
+      else if (k.name === "return") return p.items.length ? done(p.items[p.index]!.value) : this.draw();
+      else if (p.search && k.name === "backspace") { p.query = (p.query ?? "").slice(0, -1); this.refilter(); }
+      else if (p.search && !k.ctrl && !k.meta && seq.length === 1 && seq >= " " && !(/^[1-9]$/.test(seq) && !p.query)) { p.query = (p.query ?? "") + seq; this.refilter(); }
       else if (k.name === "escape" || (k.ctrl && k.name === "c")) return done(null);
       else if (/^[1-9]$/.test(seq) && Number(seq) <= p.items.length) return done(p.items[Number(seq) - 1]!.value);
       else if (/^[yYsS]$/.test(seq) && p.items.length === 2) return done(p.items[0]!.value);
@@ -677,6 +815,9 @@ export class Tui {
       return this.draw();
     }
     // Page up and down: a screen of rows at a time, in a long message.
+    if ((k.name === "pageup" || k.name === "pagedown") && this.full && (k.shift || !this.text.includes("\n"))) {
+      return this.scrollBy((k.name === "pageup" ? 1 : -1) * Math.max(1, this.rows() - 8));
+    }
     if (k.name === "pageup" || k.name === "pagedown") {
       const grid = this.grid();
       const row = this.caretRowIn(grid);
@@ -709,6 +850,12 @@ export class Tui {
     } else if (k.meta && k.name === "b") this.caret = this.wordLeft();
     else if (k.meta && k.name === "f") this.caret = this.wordRight();
     else if (k.ctrl && k.name === "l") {
+      if (this.full) {
+        this.transcript = [];
+        this.shownLines = 0;
+        this.back = 0;
+        this.wrapped = { cols: 0, upto: 0, rows: [] };
+      }
       process.stdout.write("\x1b[2J\x1b[H");
       this.drawnRow = 0;
       if (this.top !== null) this.top = 1;
@@ -716,4 +863,35 @@ export class Tui {
     else if (seq && !k.ctrl && !k.meta && seq.length > 1 && !/^\x1b/.test(seq)) this.insert(seq.replace(/\r/g, "\n"));
     this.draw();
   }
+}
+
+/**
+ * A line cut into rows of the terminal's width, colours kept: escape codes take no room, and the colour in
+ * use at a cut starts the next row again.
+ */
+export function wrapAnsi(line: string, cols: number): string[] {
+  if (!line) return [""];
+  const out: string[] = [];
+  let row = "";
+  let w = 0;
+  let sgr = "";
+  const re = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|[\s\S]/gu;
+  for (const m of line.matchAll(re)) {
+    const piece = m[0];
+    if (piece.startsWith("\x1b")) {
+      row += piece;
+      if (piece.endsWith("m")) sgr = /\x1b\[0?m/.test(piece) ? "" : sgr + piece;
+      continue;
+    }
+    const pw = width(piece);
+    if (w + pw > cols && w > 0) {
+      out.push(`${row}\x1b[0m`);
+      row = sgr;
+      w = 0;
+    }
+    row += piece;
+    w += pw;
+  }
+  out.push(row);
+  return out;
 }

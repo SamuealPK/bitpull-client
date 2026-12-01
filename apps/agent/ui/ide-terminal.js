@@ -61,6 +61,16 @@ function register() {
       start();
       if (term) term.ctrl(on, done);
     },
+    selection() {
+      return term ? term.selection() : "";
+    },
+    text() {
+      return term ? term.text() : "";
+    },
+    paste(s) {
+      start();
+      return term ? term.paste(s) : false;
+    },
     runVisible(command) {
       start();
       current = term ? term.runVisible(command) : null;

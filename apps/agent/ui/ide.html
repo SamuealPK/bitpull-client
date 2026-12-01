@@ -5,12 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BitPull · Projects</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='#4a6dff'/%3E%3Cstop offset='1' stop-color='#14a9cf'/%3E%3C/linearGradient%3E%3CradialGradient id='h' cx='.25' cy='.15' r='.9'%3E%3Cstop offset='0' stop-color='#fff' stop-opacity='.22'/%3E%3Cstop offset='.6' stop-color='#fff' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#t%29'/%3E%3Crect width='1024' height='1024' rx='232' fill='url%28#h%29'/%3E%3Cg transform='translate%28-23 -15%29'%3E%3Crect x='266' y='150' width='128' height='128' rx='30' fill='#fff' opacity='.45'/%3E%3Crect x='266' y='300' width='128' height='128' rx='30' fill='#fff' opacity='.75'/%3E%3Cpath d='M330 512V840M330 512H560A164 164 0 0 1 560 840H330' fill='none' stroke='#fff' stroke-width='128' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/g%3E%3C/svg%3E">
+<script src="/ui/modelpicker.js"></script>
 <script>
 // The token stays in the address's fragment, which never reaches a server. With it the page asks the app
 // for a cookie that opens its own files (the editor), then loads them.
 (function () {
   var p = new URLSearchParams(location.hash.slice(1));
-  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "" };
+  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", preview: p.get("preview") === "1" };
   fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
     if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
     // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.
@@ -62,7 +63,7 @@
         <div class="view-title"><span data-i18n="ide.explorer"></span></div>
         <div class="pane open" data-pane="tree">
           <div class="pane-head"><span data-icon="chevron-right" class="twist"></span><span id="tree-title" class="pane-name"></span><span class="grow"></span>
-            <span class="pane-acts"><button class="ib" id="new-file" data-tip="tip.ide.new_file" data-icon="new-file"></button><button class="ib" id="new-dir" data-tip="tip.ide.new_dir" data-icon="new-folder"></button><button class="ib" id="refresh" data-tip="tip.ide.refresh" data-icon="refresh"></button><button class="ib" id="collapse-all" data-tip="tip.ide.collapse" data-icon="collapse"></button></span></div>
+            <span class="pane-acts"><button class="ib" id="new-file" data-tip="tip.ide.new_file" data-icon="new-file"></button><button class="ib" id="new-dir" data-tip="tip.ide.new_dir" data-icon="new-folder"></button><button class="ib" id="add-files" data-tip="tip.ide.add_files" data-icon="add-files"></button><button class="ib" id="refresh" data-tip="tip.ide.refresh" data-icon="refresh"></button><button class="ib" id="collapse-all" data-tip="tip.ide.collapse" data-icon="collapse"></button></span></div>
           <div class="pane-body"><ul id="tree" class="tree" role="tree"></ul></div>
         </div>
         <div class="pane" data-pane="outline">
@@ -87,7 +88,7 @@
         <div class="pad">
           <div id="git-branch" class="muted small"></div>
           <textarea id="git-message" rows="2" data-i18n-placeholder="ide.git.message"></textarea>
-          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
+          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-ai-message" data-i18n="ide.git.ai" data-tip="tip.ide.git.ai"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
         </div>
         <div class="sub-head" data-i18n="ide.git.staged"></div>
         <ul id="git-staged" class="list"></ul>
@@ -150,6 +151,8 @@
         <button class="ghost" id="review-close" data-i18n="ide.close" data-tip="tip.ide.close"></button>
       </div>
       <div id="editor-wrap">
+        <iframe id="vscode-frame" title="VS Code" hidden></iframe>
+        <div id="vscode-loading" class="vscode-loading muted" hidden></div>
         <div id="editor" dir="ltr"></div>
         <div id="editor2" dir="ltr" hidden></div>
         <div id="diff" dir="ltr" hidden></div>
@@ -158,6 +161,7 @@
           <div class="pv-bar">
             <button class="ib" id="pv-back" data-tip="tip.ide.pv.back" data-icon="back"></button>
             <button class="ib" id="pv-reload" data-tip="tip.ide.pv.reload" data-icon="refresh"></button>
+            <button class="ib pv-edit-btn" id="pv-edit" data-tip="tip.ide.pv.edit" data-icon="pointer"><span data-i18n="ide.pv.edit.label"></span></button>
             <div class="field grow"><input type="text" id="pv-url" spellcheck="false" data-i18n-placeholder="ide.pv.url"></div>
             <div class="seg pv-devices" role="group">
               <button data-device="desktop" class="on" data-tip="tip.ide.pv.desktop" data-icon="desktop"></button>
@@ -172,9 +176,20 @@
             <div id="pv-empty" class="pv-empty">
               <h3 data-i18n="ide.pv.empty.title"></h3>
               <p class="muted" data-i18n="ide.pv.empty.text"></p>
-              <div class="row"><div class="field grow"><input type="text" id="pv-command" spellcheck="false" value="npm run dev"></div><button class="primary" id="pv-start" data-i18n="ide.pv.start" data-tip="tip.ide.pv.start"></button></div>
+              <div class="row"><button class="primary" id="pv-auto" data-i18n="ide.pv.auto" data-tip="tip.ide.pv.auto"></button></div>
               <p id="pv-msg" class="muted small"></p>
+              <div class="row" id="pv-fixrow" hidden><button class="ghost" id="pv-fix" data-i18n="ide.pv.fix" data-tip="tip.ide.pv.fix"></button></div>
+              <details class="pv-advanced"><summary data-i18n="ide.pv.advanced"></summary>
+                <p class="muted small" data-i18n="ide.pv.advanced.text"></p>
+                <div class="row"><div class="field grow"><input type="text" id="pv-command" spellcheck="false" value="npm run dev"></div><button id="pv-start" data-i18n="ide.pv.start" data-tip="tip.ide.pv.start"></button></div>
+              </details>
             </div>
+          </div>
+          <div id="pv-marks" class="pv-marks small" hidden>
+            <p id="pv-marks-hint" class="muted" data-i18n="ide.pv.mk.hint"></p>
+            <ol id="pv-marks-list"></ol>
+            <p id="pv-marks-msg" class="muted" hidden></p>
+            <div class="row" id="pv-marks-actions" hidden><button class="primary" id="pv-marks-send" data-i18n="ide.pv.mk.send" data-tip="tip.ide.pv.mk.send"></button><button class="ghost" id="pv-marks-clear" data-i18n="ide.pv.mk.clear" data-tip="tip.ide.pv.mk.clear"></button></div>
           </div>
           <div id="pv-console" class="pv-console small" hidden></div>
         </section>
@@ -182,7 +197,7 @@
       </div>
     </main>
     <div class="sash" data-split="panel" data-tip="tip.ide.resize"></div>
-    <section id="panel">
+    <section id="panel" data-drop-zone>
       <div class="panel-head">
         <div class="ptabs"><button data-bottom="problems" class="on" data-tip="tip.ide.problems"><span data-icon="problems" class="pic"></span><span data-i18n="ide.problems"></span><span id="problems-count" class="count" hidden></span></button><button data-bottom="output" data-tip="tip.ide.output"><span data-icon="output" class="pic"></span><span data-i18n="ide.output"></span></button><button data-bottom="terminal" data-tip="tip.ide.terminal"><span data-icon="terminal" class="pic"></span><span data-i18n="pj.tab.terminal"></span></button><button data-bottom="ports" data-tip="tip.ide.ports" hidden><span data-icon="ports" class="pic"></span><span data-i18n="ide.ports"></span><span id="ports-count" class="count" hidden></span></button><button data-bottom="debug" data-tip="tip.ide.debug.console" hidden><span class="pic codicon">&#xeb9b;</span><span data-i18n="ide.debug.console"></span></button><button class="ib" id="panel-more" data-tip="tip.ide.panel.more" data-icon="more"></button></div>
         <span class="grow"></span>
@@ -204,18 +219,43 @@
         <ul id="agents-list" class="list agents"></ul>
       </div>
       <div class="agent-title"><span id="agents-toggle" class="muted small"></span></div>
+      <div id="agent-worktree" class="agent-worktree small" hidden></div>
       <div id="agent-log"></div>
       <div id="agent-pending" hidden></div>
       <div id="agent-limit" hidden><strong data-i18n="ide.limit.title"></strong><p id="agent-limit-text" class="small"></p>
         <div class="row"><button class="primary" id="limit-go" data-i18n="ide.limit.go" data-tip="tip.pj.continue"></button><button class="ghost" id="limit-stop" data-i18n="ide.limit.stop" data-tip="tip.pj.stop"></button><button class="ghost" id="limit-edit" data-i18n="ide.limit.edit" data-tip="tip.pj.limits"></button></div></div>
       <div id="agent-changes" class="small"></div>
+      <div id="plan-bar" class="row" hidden><button class="primary" id="plan-go" data-i18n="ide.plan.go" data-tip="tip.ide.plan.go"></button><span class="muted small" data-i18n="ide.plan.note"></span></div>
       <div id="agent-status" class="muted small"></div>
       <div id="composer">
+        <div id="voice-chat" hidden data-state="listening" role="region" aria-labelledby="vc-state">
+          <div id="vc-orb" data-tip="tip.voice.orb"></div>
+          <div class="vc-text"><div id="vc-state" aria-live="polite"></div><div id="vc-heard"></div><div id="vc-said"></div><div id="vc-where"></div></div>
+          <div class="vc-actions">
+            <button id="vc-voice" data-tip="tip.voice.voices"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg></button>
+            <button id="vc-stop" data-tip="tip.voice.stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+            <button id="vc-mute" data-tip="tip.voice.mute" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/><path class="slash" d="M4 4l16 16"/></svg></button>
+            <button id="vc-end" data-tip="tip.voice.end"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          </div>
+          <div id="vc-voices" hidden role="menu"></div>
+        </div>
+        <div id="voice-bar" hidden role="status" aria-live="polite">
+          <span class="vb-dot" aria-hidden="true"></span><span class="vb-text"></span>
+          <span class="vb-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="vb-time">0:00</span>
+          <button class="vb-cancel" data-tip="tip.voice.cancel"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+          <button class="vb-done" data-tip="tip.voice.done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg></button>
+        </div>
         <ul id="mention" class="list popup" hidden></ul>
+        <div id="prompt-images" class="prompt-images" hidden></div>
         <textarea id="prompt" rows="3" data-i18n-placeholder="ide.prompt.placeholder"></textarea>
         <div class="composer-bar">
-          <select id="model" data-tip="tip.pj.model"></select>
-          <select id="mode" data-tip="tip.ide.mode"><option value="ask" data-i18n="pj.mode.ask"></option><option value="edits" data-i18n="pj.mode.edits"></option><option value="auto" data-i18n="pj.mode.auto"></option></select>
+          <select id="model" hidden aria-hidden="true" tabindex="-1"></select>
+          <button type="button" class="ghost" id="model-btn" data-tip="tip.pj.model" aria-haspopup="dialog"><span id="model-btn-name"></span> <span aria-hidden="true">▾</span></button>
+          <div id="model-pop" class="model-pop" role="dialog" aria-modal="false" hidden></div>
+          <select id="mode" data-tip="tip.ide.mode"><option value="ask" data-i18n="pj.mode.ask"></option><option value="edits" data-i18n="pj.mode.edits"></option><option value="auto" data-i18n="pj.mode.auto"></option><option value="plan" data-i18n="pj.mode.plan"></option></select>
+          <button class="ib" id="agent-attach" data-tip="tip.ide.attach" data-icon="attach"></button>
+          <button class="ib" id="agent-mic" data-tip="tip.ide.mic" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg></button>
+          <button class="ib" id="agent-talk" data-tip="tip.ide.talk" hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"/></svg></button>
           <span class="grow"></span>
           <button class="ib" id="agent-undo" data-tip="tip.pj.undo" data-icon="undo" hidden></button>
           <button class="ib danger" id="agent-stop" data-tip="tip.pj.stop" data-icon="stop" hidden></button>
