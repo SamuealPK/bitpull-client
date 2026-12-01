@@ -76,6 +76,24 @@ describe("the real VS Code (VSCodium) in Projects", () => {
     expect(b.eventsAfter(1).map((e) => e.type)).toEqual(["applied"]);
   });
 
+  it("the bridge sends each project's commands to that project's window, others to any window", async () => {
+    const b = new VscodeBridge();
+    const one = b.poll(5000, "/p/one");
+    const two = b.poll(5000, "/p/two/");
+    b.send({ type: "open", folder: "/p/two", path: "b.ts" });
+    expect(await two).toEqual({ type: "open", folder: "/p/two", path: "b.ts" });
+    // Nobody waiting for /p/three: it waits for that window, the other one does not take it.
+    b.send({ type: "drop", paths: ["/x.png"] }, "/p/three");
+    b.send({ type: "theme", dark: false });
+    expect(await one).toEqual({ type: "theme", dark: false });
+    expect(await b.poll(10, "/p/one")).toBeNull();
+    expect(await b.poll(10, "/p/three")).toEqual({ type: "drop", paths: ["/x.png"] });
+    // A window of an older bridge (no folder) still gets the commands.
+    const old = b.poll(5000);
+    b.send({ type: "reload", folder: "/p/four", path: "c.ts" });
+    expect(await old).toEqual({ type: "reload", folder: "/p/four", path: "c.ts" });
+  });
+
   it("the bridge's addresses need the bridge's own token, and the dashboard's token does not open them", async () => {
     const config = { folders: [], controlToken: "dash-token", controlPort: 0, lending: {} };
     const server = await startControlServer({ config, client: {}, save: async () => {} } as never, {} as never, 0);

@@ -686,7 +686,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const c = z.object({ type: z.enum(["open", "diff", "reload"]), folder: z.string().max(4000).optional(), path: z.string().max(2000), line: z.number().int().min(1).optional(), id: z.string().max(100).optional() }).parse(b);
       if (c.type === "diff") {
         const f = await projects.workFile({ id: c.id, path: c.path });
-        bridge.send({ type: "diff", path: f.rel, work: f.abs, id: String(c.id), title: `${f.rel} (agent)` });
+        // Shown in the window of the project the page has open (several stay open).
+        const shown = c.folder ? await authorisedFolder(ctx.config, c.folder) : null;
+        bridge.send({ type: "diff", path: f.rel, work: f.abs, id: String(c.id), title: `${f.rel} (agent)` }, shown);
       } else {
         const folder = await authorisedFolder(ctx.config, c.folder ?? "");
         if (!folder) throw new ToolError("project_folder_not_authorised");
@@ -708,7 +710,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // Files dropped on VS Code's part of the window (the desktop app gives their real paths).
     "POST /api/ide/vscode/drop": async (b) => {
       const paths = z.array(z.string().min(1).max(4000)).min(1).max(50).parse(b.paths);
-      bridge.send({ type: "drop", paths });
+      // To the window of the project shown, not to another project's terminal.
+      const shown = typeof b.folder === "string" ? await authorisedFolder(ctx.config, b.folder) : null;
+      bridge.send({ type: "drop", paths }, shown);
       return { ok: true };
     },
     "POST /api/ide/vscode/theme": async (b) => {
@@ -1233,7 +1237,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
         if (!local || !safeEqual(String(req.headers["x-bitpull-bridge"] ?? ""), bridge.token)) return send(res, 401, { error: "unauthorized" });
         const body = req.method === "POST" ? ((await readJson(req)) as Record<string, unknown>) : {};
-        if (req.method === "GET" && url.pathname === "/bridge/poll") return send(res, 200, { cmd: await bridge.poll() });
+        if (req.method === "GET" && url.pathname === "/bridge/poll") return send(res, 200, { cmd: await bridge.poll(undefined, url.searchParams.get("folder")) });
         if (req.method === "POST" && url.pathname === "/bridge/event") {
           const type = body.type === "ask" || body.type === "ready" ? body.type : "active";
           return send(res, 200, bridge.event({ type, path: body.path as string, line: body.line as number, selection: body.selection as string, folder: body.folder as string }));

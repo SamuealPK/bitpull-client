@@ -33,12 +33,20 @@ export interface BridgeEvent {
 const MAX_QUEUE = 50;
 const MAX_EVENTS = 100;
 
+/** A project's folder as each side writes it (VS Code, BitPull): the same folder compares equal. */
+const folderKey = (f: string | null | undefined): string | null => (f ? f.replace(/[\\/]+$/, "").toLowerCase() : null);
+
 export class VscodeBridge {
   readonly token = randomBytes(24).toString("hex");
   /** Changes when BitPull restarts: the page then reads events from the start again. */
   readonly epoch = randomBytes(6).toString("hex");
-  private queue: BridgeCommand[] = [];
-  private waiting: ((c: BridgeCommand | null) => void)[] = [];
+  /**
+   * Projects keeps one VS Code window per project open (see ide.js): a command for a project goes to that
+   * project's window. `folder` null: any window (settings, theme), or a window of an older bridge that does
+   * not say its folder.
+   */
+  private queue: { cmd: BridgeCommand; folder: string | null }[] = [];
+  private waiting: { folder: string | null; done: (c: BridgeCommand | null) => void }[] = [];
   private events: BridgeEvent[] = [];
   private nextEvent = 0;
   /** What the person has open in VS Code now: shown to the agent on request. */
@@ -50,26 +58,36 @@ export class VscodeBridge {
   /** Settings and extensions waiting to be applied (from "Import from Cursor / VS Code"). */
   pendingSetup: Extract<BridgeCommand, { type: "apply" }> | null = null;
 
-  send(cmd: BridgeCommand) {
-    const w = this.waiting.shift();
-    if (w) return w(cmd);
-    this.queue.push(cmd);
+  /** `folder`: the project whose window must do it (open, reload and diff say it themselves; drop is told). */
+  send(cmd: BridgeCommand, folder?: string | null) {
+    const want = folderKey(folder ?? ("folder" in cmd ? cmd.folder : null));
+    // That project's window first; else a window that does not say its folder; any window when no project is named.
+    const i = want ? this.waiting.findIndex((w) => w.folder === want) : 0;
+    const j = i >= 0 ? i : this.waiting.findIndex((w) => w.folder === null);
+    const w = j >= 0 ? this.waiting[j] : undefined;
+    if (w) return w.done(cmd);
+    this.queue.push({ cmd, folder: want });
     if (this.queue.length > MAX_QUEUE) this.queue.shift();
   }
 
-  /** The extension's long wait for the next command: one, or null after `waitMs`. */
-  poll(waitMs = 25_000): Promise<BridgeCommand | null> {
-    const c = this.queue.shift();
-    if (c) return Promise.resolve(c);
+  /** The extension's long wait for the next command for its window (`folder`): one, or null after `waitMs`. */
+  poll(waitMs = 25_000, folder?: string | null): Promise<BridgeCommand | null> {
+    const mine = folderKey(folder);
+    const i = this.queue.findIndex((q) => !q.folder || !mine || q.folder === mine);
+    const queued = i >= 0 ? this.queue.splice(i, 1)[0] : undefined;
+    if (queued) return Promise.resolve(queued.cmd);
     return new Promise((resolve) => {
-      const done = (x: BridgeCommand | null) => {
-        clearTimeout(timer);
-        this.waiting = this.waiting.filter((f) => f !== done);
-        resolve(x);
+      const entry = {
+        folder: mine,
+        done: (x: BridgeCommand | null) => {
+          clearTimeout(timer);
+          this.waiting = this.waiting.filter((w) => w !== entry);
+          resolve(x);
+        },
       };
-      const timer = setTimeout(() => done(null), waitMs);
+      const timer = setTimeout(() => entry.done(null), waitMs);
       timer.unref?.();
-      this.waiting.push(done);
+      this.waiting.push(entry);
     });
   }
 
@@ -107,6 +125,6 @@ export class VscodeBridge {
   /** Waiting commands are dropped when VS Code restarts (they were for the old window). */
   reset() {
     this.queue = [];
-    for (const w of this.waiting.splice(0)) w(null);
+    for (const w of this.waiting.splice(0)) w.done(null);
   }
 }

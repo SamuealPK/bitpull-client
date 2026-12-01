@@ -28,7 +28,8 @@ type PtyModule = typeof import("node-pty");
 
 /** Most a message from the page may carry: enough for a large paste, not for flooding the app. */
 export const TERMINAL_MAX_MESSAGE = 256 * 1024;
-const MAX_SESSIONS = 8;
+// Shells of several projects stay open while the person works on another one (Projects keeps them).
+const MAX_SESSIONS = 16;
 const AUTH_TIMEOUT_MS = 3000;
 const PAUSE_BYTES = 4 * 1024 * 1024;
 /** How long a phone's shells wait for it after it went away (locked, browser closed, network lost). */

@@ -1,7 +1,8 @@
 // Plugs the terminal into the Projects editor: the bottom panel's "Terminal" tab, ⌘J/Ctrl+J, a shell in
 // the project's folder, and the agent's commands shown read-only in an "Agent" tab. Its shells keep running
 // while the person is in the chats or the panel, and are there again on coming back. On the computer, what
-// a phone runs in its terminal shows up too, read-only, in a tab of its own. The agent never types
+// a phone runs in its terminal shows up too, read-only, in a tab of its own. Moving to another project keeps
+// the shells of the one left running: they are there again on coming back to it. The agent never types
 // into a shell: its commands run through the Projects path, with its approvals, and only appear here.
 import { mountTerminal } from "./terminal.js";
 
@@ -86,11 +87,12 @@ function register() {
     folderChanged(folder) {
       if (!opts) return;
       opts.folder = folder;
-      // A new folder is a new place to work: the old shells close, new ones open there.
+      // Another project: its shells show here, and those of the project left keep running on the computer
+      // (an AI assistant working in one goes on), back as they were when that project opens again.
       // Only where the terminal was already shown (open, or saying a folder was missing).
       const shown = !!term || !!note;
       if (term) {
-        term.dispose(true);
+        term.dispose(false);
         term = null;
       }
       if (shown) start();

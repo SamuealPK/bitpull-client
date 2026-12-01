@@ -291,7 +291,20 @@
     ".tools button:hover{background:#1e293b}.tools .drag{cursor:grab;touch-action:none;font-size:16px}" +
     ".grip{position:fixed;pointer-events:auto;width:20px;height:20px;margin:-10px 0 0 -10px;background:#f59e0b;border:2px solid #fff;border-radius:5px;cursor:nwse-resize;touch-action:none;box-shadow:0 1px 4px rgba(0,0,0,.45)}" +
     ".ghost{position:fixed;pointer-events:none;border:2px dashed #f59e0b;background:rgba(245,158,11,.15);border-radius:4px}" +
-    ".size{position:fixed;pointer-events:none;background:#92400e;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px}";
+    ".size{position:fixed;pointer-events:none;background:#92400e;color:#fff;font-size:11px;padding:2px 6px;border-radius:4px}" +
+    ".tools{flex-direction:column;align-items:stretch}.tools .btns{display:flex;gap:2px}" +
+    ".crumbs{display:flex;flex-wrap:wrap;gap:2px;align-items:center;border-top:1px solid #1e293b;margin-top:3px;padding-top:3px;max-width:420px}" +
+    ".crumbs button{min-height:24px;min-width:0;padding:2px 7px;font-size:11px;color:#94a3b8;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}" +
+    ".crumbs button.on{background:#92400e;border-color:#f59e0b;color:#fff}.crumbs .gt{color:#475569;font-size:11px}" +
+    ".chip .dim{opacity:.75;margin-left:6px}" +
+    ".help{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);pointer-events:auto;display:flex;gap:8px;align-items:center;max-width:calc(100vw - 24px);background:#0f172a;color:#e2e8f0;border:1px solid #22d3ee;border-radius:10px;padding:7px 8px 7px 12px;font-size:12px;box-shadow:0 6px 24px rgba(0,0,0,.45)}" +
+    ".help button{padding:2px 8px}" +
+    ".draw{position:fixed;left:0;top:0;width:100vw;height:100vh;pointer-events:auto;cursor:crosshair;touch-action:none}" +
+    ".drawbar{position:fixed;left:50%;top:8px;transform:translateX(-50%);pointer-events:auto;width:560px;max-width:calc(100vw - 16px);background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:8px;box-shadow:0 8px 30px rgba(0,0,0,.45);font-size:13px}" +
+    ".drawbar .tools2{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-bottom:6px}.drawbar .sep{width:1px;height:22px;background:#334155;margin:0 3px}" +
+    ".drawbar .sw{width:24px;height:24px;min-width:24px;padding:0;border-radius:50%;border:2px solid #334155}.drawbar .sw.on{border-color:#fff;box-shadow:0 0 0 2px #22d3ee}" +
+    ".drawbar .dh{color:#94a3b8;font-size:12px;margin-left:4px;flex:1;min-width:140px}.drawbar .dh.warn{color:#f59e0b}" +
+    ".drawbar textarea{min-height:44px}.drawbar.low{top:auto;bottom:8px}";
   function tr(k, fallback) { return (ed && ed.t && ed.t[k]) || fallback; }
   function toApp(m) { m.__bitpull = "edit"; try { window.parent.postMessage(m, "*"); } catch (e) {} }
   function kindOf(el) {
@@ -337,10 +350,62 @@
       heading: nearHeading(el),
     };
   }
-  function pick(x, y) {
-    var el = document.elementFromPoint(x, y);
-    if (!el || el === ed.host || el === document.documentElement || el === document.body) return null;
+  // What a click means, as a person sees it: the text, the button, the picture, the card. Not the bold word
+  // inside a sentence, not a path inside an icon, not an empty layer laid over the page.
+  var INLINE = /^(span|strong|em|b|i|u|small|mark|abbr|code|sup|sub|s|del|ins|time|q|cite|font|br|wbr)$/i;
+  function emptyLayer(el) {
+    var cs = getComputedStyle(el);
+    if (cs.position !== "absolute" && cs.position !== "fixed") return false;
+    if (text(el) || el.querySelector("img,svg,video,canvas,picture,input,button,select,textarea")) return false;
+    var clear = /^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor) && cs.backgroundImage === "none";
+    return clear && !parseFloat(cs.borderTopWidth) && !parseFloat(cs.borderLeftWidth);
+  }
+  function meaningful(el) {
+    // A part of a drawing (an icon's path): the whole drawing.
+    if (el instanceof SVGElement && el.tagName.toLowerCase() !== "svg" && el.ownerSVGElement) el = el.ownerSVGElement;
+    // A word in bold or a small piece of a text: the whole text, the link or the button it is in.
+    for (var n = el; n && n.parentElement && n.parentElement !== document.body; n = n.parentElement) {
+      if (/^(a|button|label|summary)$/i.test(n.tagName) || n.getAttribute("role") === "button") { el = n; break; }
+      if (!INLINE.test(n.tagName)) break;
+      el = n.parentElement;
+    }
+    // Too small to mean something by itself (a line, a dot): what holds it.
+    var r = el.getBoundingClientRect();
+    if ((r.width < 6 || r.height < 6) && el.parentElement && el.parentElement !== document.body) el = el.parentElement;
     return el;
+  }
+  function pick(x, y) {
+    var all = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [document.elementFromPoint(x, y)];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!el || el === ed.host || el === document.documentElement || el === document.body) return null;
+      if (emptyLayer(el)) continue;
+      return meaningful(el);
+    }
+    return null;
+  }
+  /** The same place on the screen as its only content: one of the two is enough (wrappers). */
+  function sameBox(a, b) {
+    var x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
+    return Math.abs(x.left - y.left) < 2 && Math.abs(x.top - y.top) < 2 && Math.abs(x.width - y.width) < 2 && Math.abs(x.height - y.height) < 2;
+  }
+  function shown(el) { var r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 && visible(el); }
+  /** The larger part around it (↑), skipping wrappers that look the same. */
+  function outer(el) {
+    var p = el && el.parentElement;
+    while (p && p !== document.body && sameBox(p, el) && p.parentElement && p.parentElement !== document.body) p = p.parentElement;
+    return p && p !== document.body && p !== document.documentElement ? p : null;
+  }
+  /** The first part inside it (↓), skipping wrappers that look the same. */
+  function inner(el) {
+    var c = el && Array.prototype.find.call(el.children, shown);
+    while (c && sameBox(c, el)) { var d = Array.prototype.find.call(c.children, shown); if (!d) break; c = d; }
+    return c || null;
+  }
+  /** The part beside it (← →), among those shown. */
+  function sibling(el, dir) {
+    for (var n = dir < 0 ? el.previousElementSibling : el.nextElementSibling; n; n = dir < 0 ? n.previousElementSibling : n.nextElementSibling) if (shown(n)) return n;
+    return null;
   }
   function place(node, r) {
     node.style.left = r.left + "px"; node.style.top = r.top + "px";
@@ -351,7 +416,10 @@
     var r = el.getBoundingClientRect();
     ed.box.style.display = ed.chip.style.display = "block";
     place(ed.box, r);
-    ed.chip.textContent = tr("kind." + kindOf(el), kindOf(el));
+    var words = text(el);
+    ed.chip.textContent = tr("kind." + kindOf(el), kindOf(el)) + (words ? " · “" + (words.length > 28 ? words.slice(0, 27) + "…" : words) + "”" : "");
+    var dim = document.createElement("span"); dim.className = "dim"; dim.textContent = Math.round(r.width) + "×" + Math.round(r.height);
+    ed.chip.appendChild(dim);
     ed.chip.style.left = Math.max(2, r.left) + "px";
     ed.chip.style.top = (r.top > 22 ? r.top - 20 : r.bottom + 2) + "px";
   }
@@ -386,25 +454,28 @@
     b.addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); fn(b); });
     return b;
   }
+  /** What a framed area of the page (page coordinates) holds: the parts mostly inside it, the heading near them. */
+  function areaInfo(rect) {
+    var info = { kind: "area", tag: "", text: "", html: "", path: "", src: "", heading: "" };
+    var inside = [];
+    document.querySelectorAll("body *").forEach(function (n) {
+      if (inside.length >= 8 || ed.host === n) return;
+      var r = n.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8 || !visible(n)) return;
+      // Mostly inside the frame (half of it or more), and not already counted through a larger part.
+      var ix = Math.max(0, Math.min(r.right, rect.x - scrollX + rect.w) - Math.max(r.left, rect.x - scrollX));
+      var iy = Math.max(0, Math.min(r.bottom, rect.y - scrollY + rect.h) - Math.max(r.top, rect.y - scrollY));
+      if (ix * iy >= 0.5 * r.width * r.height && !inside.some(function (o) { return o.contains(n); })) inside.push(n);
+    });
+    if (!inside.length) { var mid = pick(rect.x - scrollX + rect.w / 2, rect.y - scrollY + rect.h / 2); if (mid) inside.push(mid); }
+    info.inside = inside.map(function (n) { var d = describe(n); return d.kind + " <" + d.tag + "> " + JSON.stringify(d.text.slice(0, 60)) + " (" + d.path + ")"; });
+    info.heading = inside[0] ? nearHeading(inside[0]) : "";
+    info.area = Math.round(rect.w) + "x" + Math.round(rect.h) + " px at " + Math.round(rect.x) + "," + Math.round(rect.y) + " of the page";
+    return info;
+  }
   function openPop(target, rect) {
     closePop();
-    var info = target ? describe(target) : { kind: "area", tag: "", text: "", html: "", path: "", src: "", heading: "" };
-    if (!target) {
-      var inside = [];
-      document.querySelectorAll("body *").forEach(function (n) {
-        if (inside.length >= 8 || ed.host === n) return;
-        var r = n.getBoundingClientRect();
-        if (r.width < 8 || r.height < 8 || !visible(n)) return;
-        // Mostly inside the frame (half of it or more), and not already counted through a larger part.
-        var ix = Math.max(0, Math.min(r.right, rect.x - scrollX + rect.w) - Math.max(r.left, rect.x - scrollX));
-        var iy = Math.max(0, Math.min(r.bottom, rect.y - scrollY + rect.h) - Math.max(r.top, rect.y - scrollY));
-        if (ix * iy >= 0.5 * r.width * r.height && !inside.some(function (o) { return o.contains(n); })) inside.push(n);
-      });
-      if (!inside.length) { var mid = pick(rect.x - scrollX + rect.w / 2, rect.y - scrollY + rect.h / 2); if (mid) inside.push(mid); }
-      info.inside = inside.map(function (n) { var d = describe(n); return d.kind + " <" + d.tag + "> " + JSON.stringify(d.text.slice(0, 60)) + " (" + d.path + ")"; });
-      info.heading = inside[0] ? nearHeading(inside[0]) : "";
-      info.area = Math.round(rect.w) + "x" + Math.round(rect.h) + " px at " + Math.round(rect.x) + "," + Math.round(rect.y) + " of the page";
-    }
+    var info = target ? describe(target) : areaInfo(rect);
     var kind = target ? "change" : "add";
     var pop = document.createElement("div"); pop.className = "pop";
     var what = document.createElement("div"); what.className = "what";
@@ -425,7 +496,7 @@
     pop.appendChild(kinds);
     pop.appendChild(note);
     var row = document.createElement("div"); row.className = "row";
-    var leaf = target && target.children.length === 0 && text(target).length > 1 && !/^(input|textarea|select|img)$/i.test(target.tagName);
+    var leaf = leafText(target);
     if (leaf) row.appendChild(button(tr("edittext", "Edit the text"), "grow", function () { closePop(); editText(target); }));
     else if (target && target.parentElement && target.parentElement !== document.body) row.appendChild(button(tr("parent", "Whole section"), "grow", function () { openPop(target.parentElement); }));
     row.appendChild(button(tr("cancel", "Cancel"), "", closePop));
@@ -494,7 +565,7 @@
   }
 
   function editText(el) {
-    var before = text(el);
+    var before = text(el), html = el.innerHTML;
     var info = describe(el);
     ed.editing = { el: el, was: el.contentEditable };
     el.contentEditable = "true";
@@ -504,7 +575,7 @@
     var hint = document.createElement("div"); hint.className = "hint"; hint.textContent = tr("texthint", "Type the new text, then Done.");
     pop.appendChild(hint);
     var row = document.createElement("div"); row.className = "row";
-    row.appendChild(button(tr("cancel", "Cancel"), "", function () { el.textContent = before; closePop(); }));
+    row.appendChild(button(tr("cancel", "Cancel"), "", function () { el.innerHTML = html; closePop(); }));
     var done = function () {
       var after = text(el);
       closePop();
@@ -519,6 +590,178 @@
     pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 308)) + "px";
     pop.style.top = (r.bottom + 90 < innerHeight ? r.bottom + 6 : Math.max(8, r.top - 90)) + "px";
   }
+  // ---- drawing on the page (owner's request, 2026-12-01): circles, arrows and boxes, with a note, for the AI.
+  // The drawing sticks to the page while it scrolls; when it is added, a picture of the page with the drawing
+  // on it goes to the app with the parts it covers and what each arrow points at.
+  var DRAW_COLORS = ["#ef4444", "#f59e0b", "#22d3ee"];
+  function startDraw() {
+    if (!ed || ed.draw) return;
+    endMove(); closePop(); select(null);
+    if (ed.help) { ed.help.remove(); ed.help = null; }
+    var cv = document.createElement("canvas"); cv.className = "draw";
+    var bar = document.createElement("div"); bar.className = "drawbar";
+    var d = ed.draw = { canvas: cv, bar: bar, tool: "pen", color: DRAW_COLORS[0], shapes: [], cur: null };
+    var row = document.createElement("div"); row.className = "tools2";
+    var tools = [["pen", "✏️ " + tr("draw.pen", "Pen")], ["arrow", "➚ " + tr("draw.arrow", "Arrow")], ["box", "▭ " + tr("draw.box", "Box")]];
+    var toolBtns = tools.map(function (x) {
+      var b = button(x[1], "", function () { d.tool = x[0]; toolBtns.forEach(function (o) { o.classList.toggle("on", o === b); }); });
+      if (x[0] === d.tool) b.classList.add("on");
+      row.appendChild(b);
+      return b;
+    });
+    var sep = document.createElement("span"); sep.className = "sep"; row.appendChild(sep);
+    var sws = DRAW_COLORS.map(function (c) {
+      var b = button("", "sw", function () { d.color = c; sws.forEach(function (o) { o.classList.toggle("on", o === b); }); });
+      b.style.background = c; b.title = tr("draw.color", "Colour");
+      if (c === d.color) b.classList.add("on");
+      row.appendChild(b);
+      return b;
+    });
+    var undo = button("↶", "", function () { d.shapes.pop(); paint(); }); undo.title = tr("draw.undo", "Undo the last mark");
+    row.appendChild(undo);
+    var hint = document.createElement("span"); hint.className = "dh"; hint.textContent = tr("draw.hint", "Draw on the page: circle, arrow or box. Then say what to change.");
+    row.appendChild(hint);
+    d.hint = hint;
+    var note = document.createElement("textarea"); note.placeholder = tr("draw.note", "What should the AI do here?");
+    d.note = note;
+    var btns = document.createElement("div"); btns.className = "row";
+    btns.appendChild(button(tr("cancel", "Cancel"), "grow", function () { endDraw(); }));
+    btns.appendChild(button(tr("sendnow", "Send to the AI now"), "", function () { commitDraw(true); }));
+    btns.appendChild(button(tr("ok", "Add to the list"), "go", function () { commitDraw(false); }));
+    bar.appendChild(row); bar.appendChild(note); bar.appendChild(btns);
+    ed.root.appendChild(cv); ed.root.appendChild(bar);
+    var at = function (e) { return [e.clientX + scrollX, e.clientY + scrollY]; };
+    cv.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      d.cur = { tool: d.tool, color: d.color, pts: [at(e), at(e)] };
+      // Drawing near the bar: it moves to the other edge, out of the way.
+      var br = bar.getBoundingClientRect();
+      if (e.clientY >= br.top - 40 && e.clientY <= br.bottom + 40) bar.classList.toggle("low");
+      if (d.tool === "pen") d.cur.pts.pop();
+    });
+    cv.addEventListener("pointermove", function (e) {
+      if (!d.cur) return;
+      if (d.cur.tool === "pen") d.cur.pts.push(at(e)); else d.cur.pts[1] = at(e);
+      paint();
+    });
+    var up = function () {
+      var c = d.cur; d.cur = null;
+      if (!c) return;
+      var a = c.pts[0], b = c.pts[c.pts.length - 1];
+      if (c.pts.length > 1 && (c.tool === "pen" || Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) > 8)) d.shapes.push(c);
+      hint.classList.remove("warn");
+      paint();
+    };
+    cv.addEventListener("pointerup", up);
+    cv.addEventListener("pointercancel", up);
+    d.onScroll = paint;
+    window.addEventListener("scroll", paint, true);
+    window.addEventListener("resize", paint);
+    paint();
+    toApp({ type: "draw", on: true });
+  }
+  function strokes(ctx, shapes, dx, dy, k) {
+    shapes.forEach(function (sh) {
+      ctx.strokeStyle = sh.color; ctx.fillStyle = sh.color;
+      ctx.lineWidth = 4 * k; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      var p = sh.pts.map(function (q) { return [(q[0] - dx) * k, (q[1] - dy) * k]; });
+      ctx.beginPath();
+      if (sh.tool === "box") ctx.rect(Math.min(p[0][0], p[1][0]), Math.min(p[0][1], p[1][1]), Math.abs(p[1][0] - p[0][0]), Math.abs(p[1][1] - p[0][1]));
+      else p.forEach(function (q, i) { if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
+      ctx.stroke();
+      if (sh.tool === "arrow") {
+        var a = p[0], b = p[1], ang = Math.atan2(b[1] - a[1], b[0] - a[0]), L = 16 * k;
+        ctx.beginPath();
+        ctx.moveTo(b[0], b[1]);
+        ctx.lineTo(b[0] - L * Math.cos(ang - 0.45), b[1] - L * Math.sin(ang - 0.45));
+        ctx.lineTo(b[0] - L * Math.cos(ang + 0.45), b[1] - L * Math.sin(ang + 0.45));
+        ctx.closePath(); ctx.fill();
+      }
+    });
+  }
+  function paint() {
+    var d = ed && ed.draw;
+    if (!d) return;
+    var cv = d.canvas, r = window.devicePixelRatio || 1;
+    if (cv.width !== Math.round(innerWidth * r) || cv.height !== Math.round(innerHeight * r)) { cv.width = Math.round(innerWidth * r); cv.height = Math.round(innerHeight * r); }
+    var ctx = cv.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    strokes(ctx, d.cur ? d.shapes.concat([d.cur]) : d.shapes, scrollX, scrollY, r);
+  }
+  function endDraw() {
+    var d = ed && ed.draw;
+    if (!d) return;
+    window.removeEventListener("scroll", paint, true);
+    window.removeEventListener("resize", paint);
+    d.canvas.remove(); d.bar.remove();
+    ed.draw = null;
+    toApp({ type: "draw", on: false });
+  }
+  /** In words, for the AI: each mark, and what an arrow starts from and points at. */
+  function shapeWords(sh) {
+    var at = function (q) { var el = pick(q[0] - scrollX, q[1] - scrollY); if (!el) return "an empty place"; var g = describe(el); return g.kind + " <" + g.tag + "> " + JSON.stringify(g.text.slice(0, 50)) + " (" + g.path + ")"; };
+    var xs = sh.pts.map(function (q) { return q[0]; }), ys = sh.pts.map(function (q) { return q[1]; });
+    var box = Math.round(Math.max.apply(null, xs) - Math.min.apply(null, xs)) + "x" + Math.round(Math.max.apply(null, ys) - Math.min.apply(null, ys)) + " px at " + Math.round(Math.min.apply(null, xs)) + "," + Math.round(Math.min.apply(null, ys));
+    if (sh.tool === "arrow") return "an arrow from " + at(sh.pts[0]) + " pointing at " + at(sh.pts[1]);
+    var r = { x: Math.min.apply(null, xs), y: Math.min.apply(null, ys) };
+    r.w = Math.max.apply(null, xs) - r.x; r.h = Math.max.apply(null, ys) - r.y;
+    var inside = areaInfo(r).inside.slice(0, 3);
+    return (sh.tool === "box" ? "a box around " : "a hand-drawn line or circle around ") + box + " of the page" + (inside.length ? ", over: " + inside.join("; ") : "");
+  }
+  function picture(shapes) {
+    var w = Math.min(innerWidth, 1600), h = Math.min(innerHeight, 2000), k = Math.min(1, 1280 / w);
+    var bg = [document.body, document.documentElement].map(function (n) { return n && getComputedStyle(n).backgroundColor; }).filter(function (c) { return c && c !== "transparent" && !/rgba\(.*,\s*0\)$/.test(c); })[0] || "#ffffff";
+    var sx = scrollX, sy = scrollY;
+    return loadCapture().then(function (lib) {
+      return lib.toJpeg(document.documentElement, {
+        quality: 0.8, pixelRatio: 1, backgroundColor: bg, width: w, height: h,
+        canvasWidth: Math.round(w * k), canvasHeight: Math.round(h * k),
+        style: { transform: "translate(" + -sx + "px," + -sy + "px)" },
+        filter: function (n) { return !(n.id === "__bitpull_cursor") && !(n.tagName === "BITPULL-EDIT"); },
+        cacheBust: false, imagePlaceholder: "data:image/gif;base64,R0lGODlhAQABAAAAACw=",
+      });
+    }).then(function (data) {
+      return new Promise(function (resolve) {
+        var img = new Image();
+        img.onload = function () {
+          var c = document.createElement("canvas"); c.width = img.width; c.height = img.height;
+          var ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+          strokes(ctx, shapes, sx, sy, k);
+          resolve(c.toDataURL("image/jpeg", 0.85));
+        };
+        img.onerror = function () { resolve(null); };
+        img.src = data;
+      });
+    }).catch(function () { return null; });
+  }
+  function commitDraw(now) {
+    var d = ed && ed.draw;
+    if (!d) return;
+    if (!d.shapes.length) { d.hint.classList.add("warn"); return; }
+    var xs = [], ys = [];
+    d.shapes.forEach(function (sh) { sh.pts.forEach(function (q) { xs.push(q[0]); ys.push(q[1]); }); });
+    var rect = { x: Math.min.apply(null, xs) - 8, y: Math.min.apply(null, ys) - 8 };
+    rect.w = Math.max.apply(null, xs) + 8 - rect.x; rect.h = Math.max.apply(null, ys) + 8 - rect.y;
+    // The picture shows the drawing: the page scrolls to it first if it is out of sight.
+    if (rect.y < scrollY || rect.y + Math.min(rect.h, innerHeight - 60) > scrollY + innerHeight) scrollTo(scrollX, Math.max(0, rect.y - 40));
+    var shapes = d.shapes.slice(), note = d.note.value.trim();
+    // What is under the drawing: read with the drawing sheet out of the way.
+    d.canvas.style.display = "none"; d.bar.style.visibility = "hidden";
+    var info = areaInfo(rect);
+    info.kind = "draw";
+    info.shapes = shapes.map(shapeWords);
+    picture(shapes).then(function (image) {
+      endDraw();
+      var n = (ed.count = (ed.count || 0) + 1);
+      var m = { id: "m" + n + "-" + Date.now(), n: n, kind: "draw", note: note, el: null, rect: rect, url: here() };
+      addMark(m);
+      ed.undos[m.id] = function () {}; ed.order.push(m.id);
+      toApp({ type: "mark", now: now, mark: { id: m.id, n: n, kind: "draw", note: note, url: m.url, target: info, image: image } });
+    });
+  }
   function ours(e) { return ed && (e.target === ed.host || (ed.host.contains && ed.host.contains(e.target))); }
   function inEditing(e) { return ed && ed.editing && ed.editing.el.contains(e.target); }
   var stop = function (e) {
@@ -532,7 +775,11 @@
   // A click selects an element: a frame, a small bar (✥ drag, ✏️ text, 🗑 remove, ⬆ whole section, 💬 ask the
   // AI) and a corner to resize. Each change shows at once in the page and goes to the app's list; removing it
   // from the list (or Ctrl+Z) puts the page back.
-  function leafText(el) { return !!el && el.children.length === 0 && text(el).length > 1 && !/^(input|textarea|select|img)$/i.test(el.tagName); }
+  // A text, also with a word in bold or a link inside it ("Welcome to <strong>my</strong> site").
+  function leafText(el) {
+    if (!el || text(el).length <= 1 || /^(input|textarea|select|img|svg|video|canvas)$/i.test(el.tagName)) return false;
+    return Array.prototype.every.call(el.children, function (c) { return INLINE.test(c.tagName) || (c.tagName === "A" && !c.children.length); });
+  }
   function here() { return location.pathname + location.search + location.hash; }
   function newMark(kind, el, info, extra, undo) {
     var n = (ed.count = (ed.count || 0) + 1);
@@ -552,8 +799,27 @@
   }
   function select(el) {
     ed.sel = el && el !== document.body && el !== document.documentElement ? el : null;
+    // The first choice made: the short help has done its job.
+    if (ed.sel && ed.help) { ed.help.remove(); ed.help = null; }
     drawHover(null);
+    drawCrumbs();
     drawSel();
+  }
+  /** Where the selected part sits, from the larger parts to it: a click picks one, hovering shows it. */
+  function drawCrumbs() {
+    var box = ed.crumbs;
+    box.replaceChildren();
+    if (!ed.sel) return;
+    var chain = [ed.sel];
+    for (var p = outer(ed.sel); p && chain.length < 5; p = outer(p)) chain.unshift(p);
+    chain.forEach(function (n, i) {
+      if (i) { var gt = document.createElement("span"); gt.className = "gt"; gt.textContent = "›"; box.appendChild(gt); }
+      var words = n === ed.sel ? text(n) : "";
+      var b = button(tr("kind." + kindOf(n), kindOf(n)) + (words ? " “" + words.slice(0, 18) + (words.length > 18 ? "…" : "") + "”" : ""), n === ed.sel ? "on" : "", function () { select(n); });
+      b.addEventListener("pointerenter", function () { if (n !== ed.sel) drawHover(n); });
+      b.addEventListener("pointerleave", function () { drawHover(null); });
+      box.appendChild(b);
+    });
   }
   function drawSel() {
     if (!ed || !ed.selBox) return;
@@ -565,7 +831,8 @@
     if (!show) return;
     place(ed.selBox, r);
     ed.textBtn.style.display = leafText(el) ? "" : "none";
-    ed.parentBtn.style.display = el.parentElement && el.parentElement !== document.body ? "" : "none";
+    ed.parentBtn.style.display = outer(el) ? "" : "none";
+    ed.childBtn.style.display = inner(el) ? "" : "none";
     ed.tools.style.display = "flex";
     var tw = ed.tools.offsetWidth || 220, th = ed.tools.offsetHeight || 40;
     ed.tools.style.left = Math.max(4, Math.min(r.left, innerWidth - tw - 4)) + "px";
@@ -663,7 +930,7 @@
     if (ours(e)) return;
     if (ed.moving) { drawDrop(moveTarget(e.clientX, e.clientY, ed.moving.el)); return; }
     if (ed.press) {
-      if (Math.abs(e.clientX - ed.press.x) + Math.abs(e.clientY - ed.press.y) > 6) { var p = ed.press; ed.press = null; startDrag(p.x, p.y); dragMove(e); }
+      if (Math.abs(e.clientX - ed.press.x) + Math.abs(e.clientY - ed.press.y) > 10) { var p = ed.press; ed.press = null; startDrag(p.x, p.y); dragMove(e); }
       return;
     }
     if (ed.down) {
@@ -687,7 +954,8 @@
     if (ours(e) || inEditing(e)) return;
     stop(e);
     if (ed.ignoreUp) { ed.ignoreUp = false; ed.down = null; return; }
-    if (ed.press) { ed.press = null; if (leafText(ed.sel)) { var s = ed.sel; select(null); editText(s); } return; }
+    // A click inside the selected part: the smaller part under the pointer (texts change with a double-click).
+    if (ed.press) { ed.press = null; var deeper = pick(e.clientX, e.clientY); if (deeper && deeper !== ed.sel && ed.sel.contains(deeper)) select(deeper); return; }
     var d = ed.down; ed.down = null;
     if (!d) return;
     if (ed.dragging) {
@@ -699,8 +967,8 @@
       return;
     }
     var el = pick(e.clientX, e.clientY);
-    // A tap on the selected text edits it; elsewhere it selects.
-    if (el && el === ed.sel && leafText(el)) { select(null); editText(el); return; }
+    // A tap on the selected text edits it (a finger has no double-click); elsewhere it selects.
+    if (d.touch && el && el === ed.sel && leafText(el)) { select(null); editText(el); return; }
     select(el);
   }
   function onCancel() { if (ed) { ed.down = null; ed.press = null; } }
@@ -708,12 +976,14 @@
     if (!ed || ours(e) || inEditing(e)) return;
     stop(e);
     var el = pick(e.clientX, e.clientY);
+    if (!leafText(el) && ed.sel && leafText(ed.sel) && ed.sel.contains(e.target)) el = ed.sel;
     if (leafText(el)) { closePop(); select(null); editText(el); }
   }
   function onKey(e) {
     if (!ed) return;
     // Typing in the note: the site's own shortcuts must not see it.
     if (ours(e) && e.key !== "Escape") { e.stopPropagation(); return; }
+    if (ed.draw) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endDraw(); } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.stopPropagation(); ed.draw.shapes.pop(); paint(); } return; }
     if (ed.editing) {
       if (e.key === "Escape") { e.preventDefault(); ed.editing.el.blur(); closePop(); }
       else if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ed.done && ed.done(); }
@@ -727,6 +997,15 @@
       return;
     }
     if ((e.key === "Delete" || e.key === "Backspace") && ed.sel && !ed.pop) { e.preventDefault(); e.stopPropagation(); removeSel(); return; }
+    // The arrows choose the part: ↑ the larger one around it, ↓ the one inside, ← → the ones beside it.
+    if (ed.sel && !ed.pop && !ed.moving && /^Arrow(Up|Down|Left|Right)$/.test(e.key)) {
+      e.preventDefault(); e.stopPropagation();
+      var next = e.key === "ArrowUp" ? outer(ed.sel) : e.key === "ArrowDown" ? inner(ed.sel) : sibling(ed.sel, e.key === "ArrowLeft" ? -1 : 1);
+      if (next) { select(next); try { next.scrollIntoView({ block: "nearest" }); } catch (err) {} drawSel(); }
+      return;
+    }
+    // Enter: change the text, or say to the AI what to change.
+    if (e.key === "Enter" && ed.sel && !ed.pop) { e.preventDefault(); e.stopPropagation(); var s = ed.sel; if (leafText(s)) { select(null); editText(s); } else openPop(s); return; }
     if (e.key === "Escape" && ed.moving) { e.preventDefault(); endMove(); return; }
     if (e.key === "Escape") { e.preventDefault(); if (ed.pop) closePop(); else if (ed.sel) select(null); else toApp({ type: "exit" }); return; }
   }
@@ -744,10 +1023,19 @@
     grab(dragBtn, function (e) { startDrag(e.clientX, e.clientY); });
     ed.textBtn = button("✏️ " + tr("tb.text", "Text"), "", function () { var s = ed.sel; select(null); editText(s); });
     var delBtn = button("🗑", "", removeSel); delBtn.title = tr("tb.remove", "Remove");
-    ed.parentBtn = button("⬆", "", function () { if (ed.sel && ed.sel.parentElement) select(ed.sel.parentElement); }); ed.parentBtn.title = tr("tb.parent", "Whole section");
+    ed.parentBtn = button("⬆", "", function () { var p = outer(ed.sel); if (p) select(p); }); ed.parentBtn.title = tr("tb.parent", "Whole section");
+    ed.childBtn = button("⬇", "", function () { var c = inner(ed.sel); if (c) select(c); }); ed.childBtn.title = tr("tb.child", "Part inside");
     var askBtn = button("💬 " + tr("tb.ask", "Ask the AI"), "", function () { var s = ed.sel; openPop(s); });
     var offBtn = button("✕", "", function () { select(null); }); offBtn.title = tr("tb.close", "Deselect");
-    [dragBtn, ed.textBtn, delBtn, ed.parentBtn, askBtn, offBtn].forEach(function (b) { ed.tools.appendChild(b); });
+    var btns = document.createElement("div"); btns.className = "btns";
+    [dragBtn, ed.textBtn, delBtn, ed.parentBtn, ed.childBtn, askBtn, offBtn].forEach(function (b) { btns.appendChild(b); });
+    ed.crumbs = document.createElement("div"); ed.crumbs.className = "crumbs";
+    ed.tools.appendChild(btns); ed.tools.appendChild(ed.crumbs);
+    // How it works, in one line, until the first part is chosen.
+    ed.help = document.createElement("div"); ed.help.className = "help";
+    var helpText = document.createElement("span"); helpText.textContent = tr("help", "Click a part to select it · double-click a text to change it · ↑ ↓ larger or smaller part · Esc to stop");
+    var helpOff = button("✕", "", function () { if (ed.help) { ed.help.remove(); ed.help = null; } }); helpOff.title = tr("helpclose", "Hide this help");
+    ed.help.appendChild(helpText); ed.help.appendChild(helpOff); root.appendChild(ed.help);
     ed.grip.title = tr("resize", "Drag the corner to resize");
     grab(ed.grip, startResize);
     document.documentElement.appendChild(host);
@@ -759,6 +1047,7 @@
   function editOff() {
     if (!ed) return;
     endMove();
+    endDraw();
     if (ed.drag) dragEnd();
     if (ed.resize) resizeEnd();
     closePop();
@@ -775,6 +1064,8 @@
     var m = e.data;
     if (m.on === true) editOn(m.texts || {});
     else if (m.on === false) editOff();
+    if (ed && m.draw === true) startDraw();
+    else if (ed && m.draw === false) endDraw();
     if (ed && m.remove) undoMark(m.remove);
     if (ed && m.clear) {
       // "Clear" throws the changes away: the page goes back. Sent to the AI: the page keeps them until it reloads.

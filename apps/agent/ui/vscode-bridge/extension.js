@@ -144,7 +144,8 @@ async function commands() {
   let failures = 0;
   while (!stopped) {
     try {
-      const r = await call("/bridge/poll");
+      // Each project has its own window: only the commands for this one.
+      const r = await call(`/bridge/poll?folder=${encodeURIComponent(root())}`);
       failures = 0;
       if (r && r.cmd) await run(r.cmd).catch((e) => console.error("bitpull:", e && e.message));
     } catch (e) {

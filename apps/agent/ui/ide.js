@@ -64,7 +64,7 @@
     browser: ["M2 3h12v10H2z", "M2 6h12", "M4 4.5h.01M5.5 4.5h.01"], desktop: ["M2 3h12v8H2z", "M6 14h4M8 11v3"],
     tablet: ["M3.5 2h9v12h-9z", "M7.5 12h1"], phone: ["M5 2h6v12H5z", "M7.5 12h1"], external: ["M9 3h4v4", "M13 3 7.5 8.5", "M11 9.5V13H3V5h3.5"],
     rocket: ["M9.5 2.5c2.5 0 4 1.5 4 4L9 11 5 7z", "M5 7 2.5 7.5 4 5.5h3M9 11l-.5 2.5 2-1.5V9", "M4.5 11.5 2.5 13.5"],
-    eye: ["M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z", "M8 6a2 2 0 1 1 0 4a2 2 0 1 1 0-4z"], pointer: ["M4 2.5v10l2.8-2.6 1.8 4 1.6-.7-1.8-4H12z"],
+    eye: ["M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z", "M8 6a2 2 0 1 1 0 4a2 2 0 1 1 0-4z"], pointer: ["M4 2.5v10l2.8-2.6 1.8 4 1.6-.7-1.8-4H12z"], pen: ["M11 2.5 13.5 5 6 12.5 2.8 13.2l.7-3.2z", "M9.5 4 12 6.5"],
   };
   function icon(name) {
     const svg = document.createElementNS(NS, "svg");
@@ -1066,15 +1066,45 @@
     syncVscodeTheme();
     pollVscode();
   }
+  // One VS Code window per project, kept open (hidden) while the person works on another one: its terminals
+  // and the AI assistants running in them go on, and are there as they were on coming back. The oldest
+  // beyond VS_KEEP closes, to spare memory. The window shown is always the one with id "vscode-frame".
+  const VS_KEEP = 4;
+  const vsFrames = new Map();
   function showVscodeFolder() {
     if (!vs.on || !vs.url || !folder || vs.folderShown === folder) return;
     vs.folderShown = folder;
     const u = new URL(vs.url);
     u.searchParams.set("folder", folder);
-    const frame = $("vscode-frame");
-    frame.onload = () => vscodeLoading("");
+    const src = u.toString();
+    const current = $("vscode-frame");
+    let frame = vsFrames.get(folder);
+    // VS Code moved (BitPull restarted): that window opens again at the new address.
+    if (frame && frame.dataset.src !== src) { vsFrames.delete(folder); if (frame !== current) frame.remove(); else frame.dataset.src = ""; frame = null; }
+    if (current && current !== frame) {
+      if (current.dataset.src) { current.removeAttribute("id"); current.hidden = true; }
+      else frame = current; // the page's first window, not used yet
+    }
+    if (!frame) {
+      frame = document.createElement("iframe");
+      frame.title = "VS Code";
+      if (current && current !== frame) current.before(frame);
+    }
+    frame.id = "vscode-frame";
     frame.hidden = false;
-    frame.src = u.toString();
+    vsFrames.delete(folder);
+    vsFrames.set(folder, frame);
+    if (frame.dataset.src !== src) {
+      frame.onload = () => vscodeLoading("");
+      frame.dataset.src = src;
+      frame.src = src;
+    } else vscodeLoading("");
+    for (const [f, old] of vsFrames) {
+      if (vsFrames.size <= VS_KEEP) break;
+      if (old === frame) continue;
+      vsFrames.delete(f);
+      old.remove();
+    }
   }
   /** What VS Code tells: "Ask the agent" (Cmd+L) puts the selection in the agent's message. */
   async function pollVscode() {
@@ -1126,7 +1156,7 @@
     if (!vs.on || !frame || frame.hidden) return false;
     const r = frame.getBoundingClientRect();
     if (x < r.left || x > r.right || y < r.top || y > r.bottom) return false;
-    api("/api/ide/vscode/drop", { paths }).catch((err) => output(explain(err)));
+    api("/api/ide/vscode/drop", { paths, folder }).catch((err) => output(explain(err)));
     return true;
   });
   // Files dropped anywhere else in Projects: pictures go with the agent's next message (never "to the chat").
@@ -1667,7 +1697,7 @@
   /** The agent's change to a file: compared with the file as it was before the agent started. */
   async function reviewAgentChange(path) {
     if (!session) return;
-    if (vs.on) return vscodeCommand({ type: "diff", id: session.id, path });
+    if (vs.on) return vscodeCommand({ type: "diff", id: session.id, path, folder });
     try {
       const r = await api("/api/projects/original", { id: session.id, path });
       showReview({
@@ -1989,6 +2019,8 @@
   function previewLoad(url, target) {
     pv.url = url;
     if (target) pv.target = target;
+    // Remembered with the project: coming back to it shows its own site again.
+    if (folder) { const sites = store.get("pvSites", {}); sites[folder] = { url, target: pv.target }; store.set("pvSites", sites); }
     $("pv-url").value = pv.target || url;
     $("pv-empty").hidden = true;
     $("pv-frame").hidden = false;
@@ -2013,20 +2045,51 @@
     $("pv-frame").className = d === "desktop" ? "" : d;
     for (const b of document.querySelectorAll(".pv-devices button")) b.classList.toggle("on", b.dataset.device === d);
   }
+  /** The site's servers that belong to another project than the one open: their previews are not this one's. */
+  const sameFolder = (a, b) => String(a || "").replace(/[\\/]+$/, "").toLowerCase() === String(b || "").replace(/[\\/]+$/, "").toLowerCase();
+  const sameOrigin = (a, b) => { try { const x = new URL(a), y = new URL(b); return x.port === y.port && x.protocol === y.protocol; } catch { return false; } };
+  const otherProject = (st, target) => (st.servers || []).some((s) => s.url && sameOrigin(s.url, target) && !sameFolder(s.cwd, folder));
+  /** Shows the site of the project open now: its running server, or the address last shown with it; else nothing. */
+  async function previewForFolder() {
+    if (!folder) return;
+    let st = null;
+    try { st = await api("/api/preview/state"); } catch { return; }
+    const mine = (st.servers || []).filter((s) => s.running && s.url && sameFolder(s.cwd, folder)).sort((a, b) => b.started - a.started)[0];
+    const saved = store.get("pvSites", {})[folder];
+    if (mine) { await previewOpen(saved && sameOrigin(saved.target, mine.url) ? saved.target : mine.url); return; }
+    if (saved && saved.target && !otherProject(st, saved.target)) { await previewOpen(saved.target); return; }
+    // Nothing for this project yet: the "Start preview" button, not another project's site.
+    $("pv-msg").textContent = "";
+  }
+  /** Another project: the preview forgets the last one's site (it stays remembered with that project). */
+  function previewReset() {
+    if (pv.editing) editMode(false);
+    marks.length = 0; marksCount = 0; drawMarks("");
+    pv.url = ""; pv.target = ""; pv.src = ""; pv.lastLog = 0;
+    $("pv-frame").src = "about:blank";
+    $("pv-frame").hidden = true;
+    $("pv-empty").hidden = false;
+    $("pv-url").value = "";
+    $("pv-msg").textContent = "";
+    $("pv-fixrow").hidden = true;
+    clear($("pv-console")).hidden = true;
+    if (pv.open) previewForFolder();
+  }
   async function previewPoll() {
     clearTimeout(pv.timer);
     try {
       const st = await api("/api/preview/state");
-      // Someone else opened a preview (the agent, an AI through MCP): it shows here.
-      if (pv.opened !== null && st.opened > pv.opened && st.current) { if (!pv.open) previewShow(true); previewLoad(st.current.url, st.current.target); }
+      // Someone else opened a preview (the agent, an AI through MCP): it shows here, unless it is another project's site.
+      if (pv.opened !== null && st.opened > pv.opened && st.current && !otherProject(st, st.current.target)) { if (!pv.open) previewShow(true); previewLoad(st.current.url, st.current.target); }
       pv.opened = st.opened;
       if (pv.open) {
         if (st.page && document.activeElement !== $("pv-url") && (pv.target || pv.url)) $("pv-url").value = new URL(st.page.url, pv.target || pv.url).href;
         const box = clear($("pv-servers"));
-        for (const s of st.servers) box.append(el("div", { class: "srv" }, el("span", { class: `dot${s.running ? "" : " off"}` }), el("code", { text: s.command, title: s.cwd }), el("span", { class: "grow" }),
+        const servers = st.servers.filter((s) => sameFolder(s.cwd, folder));
+        for (const s of servers) box.append(el("div", { class: "srv" }, el("span", { class: `dot${s.running ? "" : " off"}` }), el("code", { text: s.command, title: s.cwd }), el("span", { class: "grow" }),
           s.url ? el("a", { href: "#", text: s.url, onclick: (e) => { e.preventDefault(); previewOpen(s.url); } }) : el("span", { class: "muted", text: t("ide.pv.starting") }),
           el("button", { class: "ib", "data-tip": "tip.ide.pv.stop", onclick: () => api("/api/preview/stop", { id: s.id }).then(previewPoll).catch((err) => output(explain(err))) }, icon("stop"))));
-        box.hidden = !st.servers.length;
+        box.hidden = !servers.length;
         const fresh = st.logs.filter((l) => l.n > pv.lastLog && l.level !== "log" && l.level !== "info" && l.level !== "page");
         if (st.logs.length) pv.lastLog = Math.max(pv.lastLog, st.logs[st.logs.length - 1].n);
         const con = $("pv-console");
@@ -2083,7 +2146,7 @@
     $("prompt").focus();
   });
   $("pv-auto").addEventListener("click", previewAuto);
-  $("toggle-preview").addEventListener("click", () => previewShow(!pv.open));
+  $("toggle-preview").addEventListener("click", () => { previewShow(!pv.open); if (pv.open && !pv.src) previewForFolder(); });
   $("pv-close").addEventListener("click", () => previewShow(false));
   $("pv-start").addEventListener("click", previewStart);
   $("pv-command").addEventListener("keydown", (e) => { if (e.key === "Enter") previewStart(); });
@@ -2096,7 +2159,8 @@
   // The page itself (preview-inject.js) draws the marks; the list lives here and goes to the agent in one go.
   const PG_KEYS = ["kind.image", "kind.button", "kind.link", "kind.title", "kind.field", "kind.form", "kind.menu", "kind.text", "kind.section", "kind.area",
     "k.change", "k.remove", "k.add", "k.move", "ph.change", "ph.remove", "ph.add", "ok", "cancel", "edittext", "parent", "texthint", "done", "movehint", "sendnow",
-    "tb.drag", "tb.text", "tb.remove", "tb.parent", "tb.ask", "tb.close", "resize", "draghint"];
+    "tb.drag", "tb.text", "tb.remove", "tb.parent", "tb.child", "tb.ask", "tb.close", "resize", "draghint", "help", "helpclose",
+    "draw.pen", "draw.arrow", "draw.box", "draw.color", "draw.undo", "draw.hint", "draw.note"];
   const marks = [];
   let marksCount = 0;
   const pvWin = () => $("pv-frame").contentWindow;
@@ -2108,12 +2172,14 @@
   function editMode(on) {
     pv.editing = on;
     $("pv-edit").classList.toggle("on", on);
+    if (!on) $("pv-draw").classList.remove("on");
     const texts = {};
     for (const k of PG_KEYS) texts[k] = t(`ide.pv.pg.${k}`);
     toPage(on ? { on: true, texts, count: marksCount } : { on: false });
     drawMarks();
   }
   function markLine(m) {
+    if (m.kind === "draw") return m.note || t("ide.pv.mk.drawnonote");
     const what = m.target.kind === "area" ? t("ide.pv.pg.kind.area") : `${t(`ide.pv.pg.kind.${m.target.kind}`)}${m.target.text ? ` “${m.target.text.slice(0, 60)}”` : ""}`;
     if (m.kind === "move" && m.dest) {
       const dest = `${t(`ide.pv.pg.kind.${m.dest.kind}`)}${m.dest.text ? ` “${m.dest.text.slice(0, 50)}”` : ""}`;
@@ -2136,10 +2202,22 @@
     $("pv-marks-send").textContent = t("ide.pv.mk.send", { n: marks.length });
     if (msg !== undefined) { $("pv-marks-msg").hidden = !msg; $("pv-marks-msg").textContent = msg || ""; }
   }
-  function markPrompt() {
+  /** The drawings' pictures go with the message (at most 4 pictures in all): their numbers, for the text. */
+  function markPictures() {
+    let room = 4 - promptImages.length;
+    const pics = new Map();
+    for (const m of marks) if (m.kind === "draw" && m.image && room > 0) { pics.set(m, promptImages.length + pics.size + 1); room--; }
+    return pics;
+  }
+  function markPrompt(pics = new Map()) {
     const lines = marks.map((m, i) => {
       const g = m.target;
       const head = `${i + 1}. ${t(`ide.pv.mk.k.${m.kind}`)} — ${markLine(m)}`;
+      if (m.kind === "draw") {
+        return [head, `   page: ${m.url}`, "   the person drew on the page to show what they mean:", ...(g.shapes || []).map((x) => `   - ${x}`),
+          pics.has(m) ? `   picture ${pics.get(m)} sent with this message shows the page with the drawing on it` : "",
+          g.heading ? `   near the heading: "${g.heading}"` : "", ...(g.inside || []).map((x) => `   the drawing covers: ${x}`)].filter(Boolean).join("\n");
+      }
       const where = g.kind === "area"
         ? [`   area: ${g.area}`, g.heading ? `   near the heading: "${g.heading}"` : "", ...(g.inside || []).map((x) => `   contains: ${x}`)]
         : [`   element: ${g.html}`, `   where: ${g.path}${g.heading ? `, near the heading "${g.heading}"` : ""}`, g.src ? `   image file: ${g.src}` : "",
@@ -2154,6 +2232,7 @@
     if (!d || d.__bitpull !== "edit" || e.source !== pvWin() || e.origin !== pvOrigin()) return;
     if (d.type === "ready") { if (pv.editing) editMode(true); return; }
     if (d.type === "exit") { editMode(false); return; }
+    if (d.type === "draw") { $("pv-draw").classList.toggle("on", !!d.on); return; }
     // Ctrl+Z on the page: that change is gone from the list too.
     if (d.type === "unmark") { const i = marks.findIndex((m) => m.id === d.id); if (i >= 0) { marks.splice(i, 1); marks.forEach((m, k) => (m.n = k + 1)); } drawMarks(""); return; }
     if (d.type === "mark" && d.mark) {
@@ -2180,11 +2259,21 @@
     }
   });
   $("pv-edit").addEventListener("click", () => { if (!pv.src) return output(t("ide.pv.mk.nosite")); editMode(!pv.editing); });
+  // The pen: circles, arrows and boxes drawn on the site, with a note, for the AI (the page draws them).
+  $("pv-draw").addEventListener("click", () => {
+    if (!pv.src) return output(t("ide.pv.mk.nosite"));
+    if ($("pv-draw").classList.contains("on")) return toPage({ draw: false });
+    if (!pv.editing) editMode(true);
+    toPage({ draw: true });
+  });
   $("pv-marks-clear").addEventListener("click", () => { marks.length = 0; marksCount = 0; toPage({ clear: true }); drawMarks(""); });
   /** The list goes to the agent that works on the site; the edit mode stays on for the next ones. */
   function sendMarks() {
     if (!marks.length) return;
-    $("prompt").value = markPrompt();
+    const pics = markPictures();
+    $("prompt").value = markPrompt(pics);
+    for (const m of pics.keys()) promptImages.push(m.image);
+    drawPromptImages();
     marks.length = 0;
     marksCount = 0;
     // Sent: the page keeps showing them until the AI has changed the files.
@@ -2688,6 +2777,7 @@
     await refreshGit();
     refreshTree();
     if (terminal && terminal.folderChanged) terminal.folderChanged(f);
+    previewReset();
     if (quick) quick.refreshSkills();
     try { await refreshAgents(); } finally { restoreWork(f).catch(() => {}); }
   }

@@ -476,7 +476,7 @@ button.small { padding: 2px 8px; font-size: 12px; min-height: 22px; }
 .pv-marks li .body { flex: 1; min-width: 0; }
 .pv-marks li .k { color: var(--bright); font-weight: 600; }
 .pv-marks .row { margin-top: 6px; gap: 6px; }
-#pv-edit.on { color: #22d3ee; background: var(--raised); }
+#pv-edit.on, #pv-draw.on { color: #22d3ee; background: var(--raised); }
 .pv-console { max-height: 120px; overflow: auto; border-top: 1px solid var(--line); padding: 4px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; }
 .pv-console .error, .pv-console .network { color: var(--bad); }
 .pv-console .warn { color: var(--warn); }
