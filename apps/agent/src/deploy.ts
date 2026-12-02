@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFile, chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join, relative, sep } from "node:path";
+import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
 import {
   DomainError,
   fillWorkerAnnotations,
@@ -26,6 +27,7 @@ import { bitpullHome } from "./config.js";
 import { cleanEnv, isSecretPath } from "./projects.js";
 import { PORTABLE_NODE, prepareCommand } from "./toolpath.js";
 import { ToolError } from "./tools.js";
+import { describe as describeFinding, securityCheck, SecurityCheckError, type Finding } from "./securitycheck.js";
 
 /**
  * Publishing a site and creating its services on the person's OWN accounts (Cloudflare, Vercel, Supabase,
@@ -85,14 +87,62 @@ const loadAccounts = () => readJson<Partial<Record<Provider, Account>>>(accounts
 /** What BitPull's own hosting needs from the logged-in BitPull account (set by the dashboard). */
 export interface HostingClient {
   hostingStart(body: { site?: string; name: string; manifest: Record<string, { hash: string; size: number }> }): Promise<{ site: string; jwt: string; buckets: string[][]; uploadUrl: string }>;
-  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean }): Promise<{ site: string; url: string; expiresAt?: string | null }>;
+  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean; server?: ServerPart }): Promise<{ site: string; url: string; expiresAt?: string | null; backend?: { migrations: string[] } }>;
   hostingDomainAdd?(site: string, hostname: string): Promise<DomainState & { site: string }>;
   hostingDomainCheck?(hostname: string): Promise<DomainState & { site: string }>;
   hostingDomainRemove?(hostname: string): Promise<unknown>;
   hostingVersions?(site: string, limit?: number): Promise<{ versions: SiteVersion[] }>;
   hostingRollback?(site: string, version: string): Promise<{ already?: boolean }>;
+  statsCreate?(label: string): Promise<{ id: string }>;
+  machineQuote?(): Promise<{ available: boolean; creditsPerHour: number; creditsPerMonth: number; paidCredits: number }>;
+  machineStart?(body: { site?: string; name: string; kind: "php"; bytes: number }): Promise<{ site: string; upload: string }>;
+  machineFinish?(site: string): Promise<{ site: string; url: string }>;
+  readonly baseUrl?: string;
 }
 let hostingClient: () => HostingClient | null = () => null;
+
+/** The server part of an app with BitPull's backend: its bundled code and its database migrations. */
+export interface ServerPart {
+  /** JavaScript: one bundled module. Python: the .py files of server/, entry.py first. */
+  script: string;
+  migrations: { name: string; sql: string }[];
+  language?: "js" | "python";
+  modules?: { name: string; text: string }[];
+}
+
+/** Whether a folder is an "App with BitPull backend" (bitpull.json says so). */
+export async function hasBackend(folder: string): Promise<boolean> {
+  return (await readJson<{ backend?: boolean }>(join(folder, "bitpull.json"), {})).backend === true;
+}
+export const backendLanguage = async (folder: string) => (await readJson<{ language?: string }>(join(folder, "bitpull.json"), {})).language ?? "js";
+
+/** Bundles the server (wrangler, already among the project's packages) and reads the migrations. */
+async function serverPart(folder: string, say: (line: string) => void): Promise<ServerPart> {
+  const migDir0 = join(folder, "db", "migrations");
+  const readMigrations = async () => Promise.all((await readdir(migDir0).catch(() => [] as string[])).filter((n) => /^[A-Za-z0-9_.-]+\.sql$/.test(n)).sort().map(async (name) => ({ name, sql: await readFile(join(migDir0, name), "utf8") })));
+  const lang = await backendLanguage(folder);
+  if (lang === "python") {
+    // Python Workers: the .py files as they are, no bundling.
+    const names = (await readdir(join(folder, "server")).catch(() => [] as string[])).filter((n) => /^[A-Za-z0-9_]+\.py$/.test(n)).sort();
+    if (!names.includes("entry.py")) throw new ToolError("backend_bundle_failed");
+    const modules = await Promise.all(names.map(async (name) => ({ name, text: await readFile(join(folder, "server", name), "utf8") })));
+    const migrations = await readMigrations();
+    say(`BitPull: Python server, ${modules.length} files, ${migrations.length} migrations`);
+    return { script: "", language: "python", modules, migrations };
+  }
+  const out = join(folder, ".bitpull", "server");
+  say("$ npx wrangler deploy --dry-run --outdir .bitpull/server");
+  await runHere("npx wrangler deploy --dry-run --outdir .bitpull/server", folder, say, 300);
+  const js = (await readdir(out).catch(() => [] as string[])).filter((n) => n.endsWith(".js"));
+  const main = js.includes("index.js") ? "index.js" : js[0];
+  if (!main) throw new ToolError("backend_bundle_failed");
+  const script = await readFile(join(out, main), "utf8");
+  const migDir = join(folder, "db", "migrations");
+  const names = (await readdir(migDir).catch(() => [] as string[])).filter((n) => /^[A-Za-z0-9_.-]+\.sql$/.test(n)).sort();
+  const migrations = await Promise.all(names.map(async (name) => ({ name, sql: await readFile(join(migDir, name), "utf8") })));
+  say(`BitPull: server ${Math.round(Buffer.byteLength(script) / 1024)} KB, ${migrations.length} migrations`);
+  return { script, migrations };
+}
 export function setHostingClient(get: () => HostingClient | null) {
   hostingClient = get;
 }
@@ -207,6 +257,8 @@ async function account(provider: Provider): Promise<Account> {
 export interface SiteRecord {
   hosting?: { provider: "bitpull" | "cloudflare" | "vercel"; name: string; url: string; projectId?: string; at: string; domains?: DomainState[] };
   services: { service: Provider; mode: "account" | "instant"; name: string; vars: string[]; claimUrl?: string; expiresAt?: string; at: string; ref?: string; migrations?: string[] }[];
+  /** Visit statistics: the counter's id (not a secret) and whether its script goes in the pages. */
+  stats?: { id?: string; on: boolean };
 }
 interface SitesFile {
   sites: Record<string, SiteRecord>;
@@ -478,12 +530,47 @@ async function assetManifest(files: { rel: string; abs: string; size: number }[]
  * On BitPull's own hosting: the server checks the limits and opens the upload; the files go from this
  * computer straight to Cloudflare with a token valid only for this upload.
  */
-async function publishBitpull(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"]) {
+/** What a PHP app's machine costs, before publishing. */
+export async function machineQuote() {
+  const c = hostingClient();
+  if (!c?.machineQuote) throw new ToolError("not_logged_in");
+  return c.machineQuote();
+}
+
+/** A PHP app: its sources go to a machine BitPull rents, always on, and the site passes every request to it. */
+async function publishMachine(folder: string, say: (line: string) => void, previous: SiteRecord["hosting"] | undefined, force: boolean) {
+  const client = hostingClient();
+  if (!client?.machineStart || !client.machineFinish || !client.machineQuote) throw new ToolError("not_logged_in");
+  const files = (await collectFiles(folder, new Set(["data"]))).filter((f) => f.rel !== "data" && !f.rel.startsWith("data/"));
+  if (!files.some((f) => f.rel === "index.php" || f.rel === "public/index.php" || f.rel === "index.html")) throw new ToolError("no_index_php");
+  await guard(folder, files, say, force);
+  const q = await client.machineQuote();
+  say(`BitPull: a machine for this PHP app, about ${q.creditsPerHour} credits an hour (${q.creditsPerMonth} a month), always on, bought credits only.`);
+  const dir = await mkdtemp(join(tmpdir(), "bitpull-php-"));
+  const list = join(dir, "files.txt");
+  const archive = join(dir, "code.tgz");
+  await writeFile(list, files.map((f) => f.rel).join("\n"));
+  await runHere(`tar -czf "${archive}" -T "${list}"`, folder, say, 600);
+  const size = (await stat(archive)).size;
+  const start = await client.machineStart({ site: previous?.provider === "bitpull" ? previous.name : undefined, name: projectName(folder), kind: "php", bytes: size });
+  say(`BitPull: uploading ${files.length} files`);
+  const res = await fetch(start.upload, { method: "PUT", body: await readFile(archive), headers: { "content-length": String(size) } });
+  if (!res.ok) throw new ToolError(`hosting_provider_error: upload ${res.status}`);
+  say("BitPull: starting the machine (the first time takes a few minutes)…");
+  const r = await client.machineFinish(start.site);
+  return { name: r.site, url: r.url };
+}
+
+async function publishBitpull(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"], force = false) {
   const client = hostingClient();
   if (!client) throw new ToolError("not_logged_in");
+  if ((await backendLanguage(folder)) === "php") return publishMachine(folder, say, previous, force);
   const dir = await buildSite(folder, say);
-  const files = await collectFiles(dir);
+  const server = (await hasBackend(folder)) ? await serverPart(folder, say) : undefined;
+  let files = await collectFiles(dir);
   if (!files.some((f) => f.rel === "index.html")) throw new ToolError("no_index_html");
+  await guard(folder, files, say, force);
+  files = await withStats(folder, files, say);
   const { manifest, byHash } = await assetManifest(files);
   say(`BitPull: ${files.length} files`);
   const fresh = () => client.hostingStart({ name: projectName(folder), manifest });
@@ -492,7 +579,8 @@ async function publishBitpull(folder: string, say: (line: string) => void, previ
   // The files go only to Cloudflare's upload address, whatever the answer says.
   if (!session.uploadUrl.startsWith(`${CF}/accounts/`)) throw new ToolError("hosting_provider_error");
   const completion = await uploadAssets(session.uploadUrl, session, byHash, say);
-  const r = await client.hostingFinish({ site: session.site, completion, files: files.length, bytes: files.reduce((n, f) => n + f.size, 0), spa: !files.some((f) => f.rel === "404.html") });
+  const r = await client.hostingFinish({ site: session.site, completion, files: files.length, bytes: files.reduce((n, f) => n + f.size, 0), spa: !files.some((f) => f.rel === "404.html"), ...(server ? { server } : {}) });
+  if (r.backend) say(r.backend.migrations.length ? `BitPull: database updated (${r.backend.migrations.join(", ")})` : "BitPull: database up to date");
   // Pay as you go, or more sites than the plan keeps: the site is deleted on this date unless a plan covers it.
   if (r.expiresAt) say(`BitPull: this site will be deleted on ${new Date(r.expiresAt).toISOString().slice(0, 10)} unless you choose a plan (Base, Pro or Max) before then.`);
   return { name: r.site, url: r.url, expiresAt: r.expiresAt ?? undefined };
@@ -520,11 +608,13 @@ async function createWorkersSubdomain(base: string, a: Account, say: (line: stri
   return undefined;
 }
 
-async function publishCloudflare(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"]) {
+async function publishCloudflare(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"], force = false) {
   const a = await account("cloudflare");
   const dir = await buildSite(folder, say);
-  const files = await collectFiles(dir);
+  let files = await collectFiles(dir);
   if (!files.some((f) => f.rel === "index.html")) throw new ToolError("no_index_html");
+  await guard(folder, files, say, force);
+  files = await withStats(folder, files, say);
   const base = `${CF}/accounts/${a.accountId}/workers`;
   // A first publication never replaces a Worker the person already has with the same name.
   const name =
@@ -555,7 +645,7 @@ async function publishCloudflare(folder: string, say: (line: string) => void, pr
   return { name, url: `https://${name}.${subdomain}.workers.dev` };
 }
 
-async function publishVercel(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"]) {
+async function publishVercel(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"], force = false) {
   const a = await account("vercel");
   const s = await shape(folder);
   const exists = async (n: string) => !!(await call(`${VERCEL}/v9/projects/${encodeURIComponent(n)}`, { headers: bearer(a.token) }).catch(() => null));
@@ -564,6 +654,7 @@ async function publishVercel(folder: string, say: (line: string) => void, previo
   // Vercel builds the site itself: the sources go, never installed packages or earlier builds.
   const files = await collectFiles(folder, new Set(s.build ? ["dist", "build", "out"] : []));
   if (!files.length) throw new ToolError("no_files_to_publish");
+  await guard(folder, files, say, force);
   // The project first, so that its settings and variables are there before the first build.
   let project = await call(`${VERCEL}/v9/projects/${encodeURIComponent(name)}`, { headers: bearer(a.token) }).catch(() => null);
   if (!project) {
@@ -766,6 +857,85 @@ async function upstashService(folder: string, instant: boolean, say: (line: stri
   return { name, vars: { UPSTASH_REDIS_REST_URL: `https://${host}`, UPSTASH_REDIS_REST_TOKEN: r.rest_token as string }, mode: "account" as const };
 }
 
+// ---- the security check before publishing ----------------------------------------------------------
+
+/** Stops a publication that would put keys or data at risk, unless the person chose "publish anyway". */
+async function guard(folder: string, files: { rel: string; abs: string; size: number }[], say: (line: string) => void, force: boolean) {
+  say("Security check…");
+  const { findings } = await securityCheck(folder, { published: files, audit: true });
+  for (const f of findings) say(`${f.level === "block" ? "✗" : "!"} ${describeFinding(f)}`);
+  const blocking = findings.filter((f) => f.level === "block");
+  if (!findings.length) say("Security check: no problems found.");
+  if (blocking.length && !force) throw new SecurityCheckError(findings);
+  if (blocking.length) say(`Security check: ${blocking.length} problems left as they are, by your choice.`);
+}
+
+// ---- visit statistics ----------------------------------------------------------------------------
+
+/** The line that loads BitPull's counter in a page. */
+export const statsTag = (base: string, id: string) => `<script defer src="${base}/s.js" data-site="${id}"></script>`;
+
+/** Pages with the counter's script, written to a copy: the person's own files are never changed. */
+export async function injectStats(files: { rel: string; abs: string; size: number }[], tag: string): Promise<{ rel: string; abs: string; size: number }[]> {
+  const out: { rel: string; abs: string; size: number }[] = [];
+  let stage = "";
+  for (const f of files) {
+    if (!/\.html?$/i.test(f.rel) || f.size > 5 * 1024 * 1024) {
+      out.push(f);
+      continue;
+    }
+    const html = await readFile(f.abs, "utf8");
+    if (html.includes("/s.js\" data-site=")) {
+      out.push(f);
+      continue;
+    }
+    const changed = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${tag}</head>`) : /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${tag}</body>`) : `${html}\n${tag}`;
+    stage = stage || (await mkdtemp(join(tmpdir(), "bitpull-publish-")));
+    const abs = join(stage, f.rel);
+    await mkdir(dirname(abs), { recursive: true });
+    await writeFile(abs, changed);
+    out.push({ rel: f.rel, abs, size: Buffer.byteLength(changed) });
+  }
+  return out;
+}
+
+async function withStats(folder: string, files: { rel: string; abs: string; size: number }[], say: (line: string) => void) {
+  const client = hostingClient();
+  const rec = await siteInfo(folder);
+  if (rec.stats?.on === false || !client?.statsCreate || !client.baseUrl) return files;
+  try {
+    let id = rec.stats?.id;
+    if (!id) {
+      id = (await client.statsCreate(projectName(folder))).id;
+      await saveSite(folder, (s) => {
+        s.stats = { id, on: true };
+      });
+    }
+    say("Visit statistics: on (no cookies; turn them off in Publish).");
+    return await injectStats(files, statsTag(client.baseUrl.replace(/\/$/, ""), id));
+  } catch {
+    // Statistics never stop a publication.
+    return files;
+  }
+}
+
+/** Turns the counter on or off for a folder (it applies from the next publication). */
+export async function setStats(folder: string, on: boolean) {
+  await saveSite(folder, (s) => {
+    s.stats = { ...s.stats, on };
+  });
+  return { on };
+}
+
+/** The visits of a folder's site. */
+export async function statsReport(folder: string, days = 30) {
+  const rec = await siteInfo(folder);
+  const client = hostingClient() as (HostingClient & { statsReport?: (id: string, days: number) => Promise<unknown> }) | null;
+  if (!rec.stats?.id) return { none: true };
+  if (!client?.statsReport) throw new ToolError("not_logged_in");
+  return client.statsReport(rec.stats.id, days);
+}
+
 // ---- the jobs, with their progress -------------------------------------------------------------------
 
 export interface DeployJob {
@@ -777,6 +947,8 @@ export interface DeployJob {
   lines: string[];
   result?: { url?: string; vars?: string[]; claimUrl?: string; expiresAt?: string; name?: string };
   error?: string;
+  /** What the security check found, when it stopped the publication. */
+  findings?: Finding[];
 }
 const jobs = new Map<string, DeployJob>();
 /** How often a provider is asked whether a build or a database is ready (tests shorten it). */
@@ -1071,12 +1243,15 @@ export async function siteRollback(target: { folder?: string | null; site?: stri
 }
 
 /** Starts publishing a folder; the job's lines say how it goes. */
-export function startPublish(folder: string, provider: Provider): DeployJob {
+export function startPublish(folder: string, provider: Provider, o: { force?: boolean } = {}): DeployJob {
   if (provider !== "bitpull" && provider !== "cloudflare" && provider !== "vercel") throw new ToolError("not_a_hosting_provider");
   const host = provider;
   return track("publish", folder, provider, async (say) => {
+    // The backend included runs only on BitPull's hosting.
+    if (provider !== "bitpull" && (await hasBackend(folder))) throw new ToolError("backend_needs_bitpull_hosting");
     const previous = (await siteInfo(folder)).hosting;
-    const r = provider === "bitpull" ? await publishBitpull(folder, say, previous) : provider === "cloudflare" ? await publishCloudflare(folder, say, previous) : await publishVercel(folder, say, previous);
+    const force = o.force === true;
+    const r = provider === "bitpull" ? await publishBitpull(folder, say, previous, force) : provider === "cloudflare" ? await publishCloudflare(folder, say, previous, force) : await publishVercel(folder, say, previous, force);
     await saveSite(folder, (s) => {
       const domains = s.hosting?.provider === host && s.hosting.name === r.name ? s.hosting.domains : undefined;
       s.hosting = { provider: host, name: r.name, url: r.url, projectId: (r as { projectId?: string }).projectId, at: new Date().toISOString(), ...(domains?.length ? { domains } : {}) };
@@ -1138,6 +1313,7 @@ function track(kind: DeployJob["kind"], folder: string, provider: Provider, work
     },
     (err: Error) => {
       job.error = err.message;
+      if (err instanceof SecurityCheckError) job.findings = err.findings;
       job.status = "error";
       say(`Error: ${err.message}`);
     },

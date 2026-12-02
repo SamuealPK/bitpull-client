@@ -10,7 +10,7 @@ import { hasProjectHooks, hookCommands, loadHooks, type HookEvent, type LoadedHo
 import { systemNotify } from "./schedule.js";
 import { uiAsset } from "./uiassets.js";
 import { docsEmbed, gitContext, isWebAddress, listDocs, searchDocs, webContext } from "./agentcontext.js";
-import { addWorktree, canBranch, mergeWorktree, removeWorktree, worktreeDiff, worktreeHasWork, type Worktree } from "./worktrees.js";
+import { addWorktree, canBranch, commitWorktree, mergeWorktree, removeWorktree, worktreeDiff, worktreeHasWork, type Worktree } from "./worktrees.js";
 
 /** Bytes read to show the start of a piece found in the index. */
 const MAX_INDEX_PEEK = 2_000_000;
@@ -474,6 +474,13 @@ function jsonAction(text: string): { action?: ProjectAction; error?: string; fou
   return { found: false };
 }
 
+/** Levels of sub-agents under the agent the person talks to, and sub-agents in all for one request. */
+export const MAX_DELEGATION_DEPTH = 3;
+export const MAX_TREE_AGENTS = 12;
+/** What /multitask adds before the person's request. */
+export const MULTITASK_PROMPT =
+  "/multitask: split this request into separate parts that can be done at the same time and give them to sub-agents with delegate (2 to 6 parts; the person already agreed to start them). Read the project first only as much as you need to split it well. When they finish, check their work, use merge_agents and test the whole. If the request cannot be split, say so in one line and do it yourself.";
+
 const SYSTEM = `You are a coding agent working on a project folder on the person's own computer, through the BitPull app.
 You CAN act on this computer: list and read files, search, write and edit files, and run shell commands in the project folder (npm, git, python, tests, servers...). The app runs them for you and sends back their output; the person approves them when the mode asks for it. Never say you have no access to the computer or the terminal: use the actions.
 
@@ -498,7 +505,7 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"publish","provider":"cloudflare"}   (puts the site on the internet and returns its address; builds it first. provider "bitpull" needs no other account; "cloudflare" or "vercel" use the person's own account. The person approves.)
 {"action":"tool","server":"github","tool":"create_issue","arguments":{"title":"..."}}   (only tools listed in <tools>, when there are any)
 {"action":"use_skill","name":"frontend-design","arguments":"..."}   (loads a skill listed in <skills>: its instructions come back, follow them. "file":"reference.md" reads another file of that skill)
-{"action":"delegate","tasks":[{"title":"API","prompt":"Add the /orders endpoint…"},{"title":"Page","prompt":"Build the orders page…"}],"shared":"What every part must know: names, formats, decisions"}   (for a big job made of separate parts: 2 to 6 sub-agents work at the same time, each in its own copy of the project (from the last commit), with the same model; you wait for them and get each one's summary and changed files. Only for parts that do not edit the same files. Needs git)
+{"action":"delegate","tasks":[{"title":"API","prompt":"Add the /orders endpoint…"},{"title":"Page","prompt":"Build the orders page…"}],"shared":"What every part must know: names, formats, decisions"}   (for a big job made of separate parts: 2 to 6 sub-agents work at the same time, each in its own copy of the project (from the last commit), with the same model; you wait for them and get each one's summary and changed files. Only for parts that do not edit the same files. Needs git. A sub-agent may split its own part once more: at most ${MAX_DELEGATION_DEPTH} levels and ${MAX_TREE_AGENTS} sub-agents in all)
 {"action":"merge_agents"}   (after delegate: merges the sub-agents' work into the project, after the person says yes; conflicts are reported)
 {"action":"projects"}   (the person's other projects on this computer: their folders. read_file, list_dir, write_file, edit_file and notebook_edit also take a full path inside one of them, e.g. "/Users/ann/shop/src/app.js")
 {"action":"find_folder","name":"shop"}   (looks for folders with that name on this computer, when the person mentions a project that is not in the list; a full path outside the projects is allowed by the person, this time or always)
@@ -944,6 +951,10 @@ interface Session {
   /** A sub-agent: the coordinator that started it. A coordinator: its sub-agents. */
   parent?: string;
   children?: string[];
+  /** A sub-agent of a sub-agent: its work is merged into its coordinator's copy (that path), not the project. */
+  mergeInto?: string;
+  /** The person asked for /multitask: splitting the work into sub-agents needs no further yes. */
+  multitask?: boolean;
   /** The person wrote @web: the next answer of a paid model may search the web. */
   webSearchNext?: boolean;
   reminded: boolean;
@@ -990,6 +1001,8 @@ const Open = z.object({
   remoteConfirmed: z.boolean().optional(),
   /** Works for hours: goes on with the window closed, keeps the computer awake, notifies at the end. */
   background: z.boolean().optional(),
+  /** The branch its copy starts from (a sub-agent of a sub-agent starts from its coordinator's branch). */
+  base: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$/).optional(),
 });
 export const Limits = z.object({ steps: z.number().int().min(1).max(500), minutes: z.number().min(1).max(600), credits: z.number().min(0).max(100_000) });
 
@@ -1004,7 +1017,7 @@ function toSaved(s: Session) {
     placement: s.placement, mode: s.mode, status: s.status, limits: s.limits, autoLimits: s.autoLimits, limitsManual: s.limitsManual,
     title: s.title, updated: s.updated, used: s.used, messages: s.messages, events: s.events.slice(-500).map((e) => (e.image ? { ...e, image: undefined } : e)),
     nextEvent: s.nextEvent, changes: [...s.changes], checkpoint: s.checkpoint, hasCheckpoint: s.hasCheckpoint, contextSent: s.contextSent,
-    background: s.background, parent: s.parent, children: s.children, wasRunning: s.running,
+    background: s.background, parent: s.parent, children: s.children, mergeInto: s.mergeInto, wasRunning: s.running,
     // Restore points: kept while small (big file contents are not worth a slow save).
     turns: (s.turns ?? []).map((t) => ({ ...t, originals: [...t.originals].filter(([, c]) => (c?.length ?? 0) < 200_000) })),
   };
@@ -1012,6 +1025,8 @@ function toSaved(s: Session) {
 
 export class ProjectManager {
   private sessions = new Map<string, Session>();
+  /** Places taken by sub-agents being started, per top agent (siblings may split at the same moment). */
+  private reserved = new Map<string, number>();
 
   /** Agents working or waiting for the person right now (an update must not restart the app under them). */
   working(): number {
@@ -1099,7 +1114,7 @@ export class ProjectManager {
     // A background agent works for hours: the limits of 500 steps or 10 hours, its credits in proportion.
     const auto = o.background ? { steps: 500, minutes: 600, credits: quick.credits ? Math.ceil(quick.credits * (500 / quick.steps)) : 0 } : quick;
     const id = randomUUID();
-    const where = await this.chooseWorkspace(folder, o.workspace, id);
+    const where = await this.chooseWorkspace(folder, o.workspace, id, o.base);
     const s: Session = {
       id,
       ...(o.background ? { background: true } : {}),
@@ -1189,8 +1204,13 @@ export class ProjectManager {
     return this.view(s, after);
   }
 
-  async send(b: { id?: unknown; text?: unknown; editor?: unknown; images?: unknown }) {
+  async send(b: { id?: unknown; text?: unknown; editor?: unknown; images?: unknown; multitask?: unknown }) {
     const s = this.get(b.id);
+    if (b.multitask === true && !s.running) {
+      // /multitask: the person asks for sub-agents; the agent is told to split the request and needs no yes to start them.
+      s.multitask = true;
+      b = { ...b, text: `${MULTITASK_PROMPT}\n\n${String(b.text ?? "").trim()}` };
+    } else if (!s.parent) s.multitask = undefined;
     const images = z.array(z.string().max(8_000_000).regex(/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/)).max(4).optional().parse(b.images) ?? [];
     const text = (String(b.text ?? "").trim() || (images.length ? "Look at the picture." : "")).slice(0, 20_000);
     if (!text) throw new ToolError("project_empty_message");
@@ -1591,6 +1611,49 @@ export class ProjectManager {
     return { ...parseDescription(r.content), cost: r.cost };
   }
 
+  /** Pull request autopilots started from the Git panel: they live as long as the app. */
+  private autopilots = new Map<string, { id: string; folder: string; pr: string; started: number; end: string | null; lines: string[]; stop: AbortController }>();
+
+  /** "Autopilot": keeps a pull request under control until it is merged (autopilot.ts), with the model chosen for agents. */
+  async autopilotStart(b: Record<string, unknown>) {
+    const folder = await authorisedFolder(this.ctx.config, String(b.folder ?? ""));
+    if (!folder) throw new ToolError("project_folder_not_authorised");
+    const pr = String(b.pr ?? "").trim();
+    if (pr && !/^(\d{1,7}|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d{1,7})$/.test(pr)) throw new ToolError("invalid_request");
+    if ([...this.autopilots.values()].some((a) => !a.end && a.folder === folder && a.pr === pr)) throw new ToolError("project_busy");
+    const o = Open.pick({ model: true, modelName: true, paid: true, rented: true, placement: true, remoteConfirmed: true }).parse(b);
+    const own = !o.paid && !o.rented && o.placement === "mine";
+    if (!own && !o.remoteConfirmed) throw new ToolError("project_needs_remote_confirmation");
+    const mode = b.mode === "auto" ? "auto" : "edits";
+    const run = { id: randomUUID(), folder, pr, started: Date.now(), end: null as string | null, lines: [] as string[], stop: new AbortController() };
+    this.autopilots.set(run.id, run);
+    const { runAutopilot } = await import("./autopilot.js");
+    void runAutopilot(this, {
+      folder, pr: pr || undefined, model: o.model, modelName: o.modelName, paid: !!o.paid, rented: !!o.rented, own, mode, yes: false, signal: run.stop.signal,
+      say: (kind, _d, text) => {
+        if (kind === "answer" || kind === "output") return;
+        run.lines = [...run.lines, `${new Date().toTimeString().slice(0, 5)} ${text}`].slice(-200);
+        if (kind === "end" || kind === "pushed") this.notify("BitPull autopilot", text);
+      },
+    }).then((end) => { run.end = end; }, (err: Error) => {
+      run.end = "error";
+      run.lines = [...run.lines, `! ${err.message}`].slice(-200);
+    });
+    return { id: run.id };
+  }
+
+  autopilotList() {
+    return { autopilots: [...this.autopilots.values()].map(({ stop: _s, ...a }) => a) };
+  }
+
+  autopilotStop(b: { id?: unknown }) {
+    const a = this.autopilots.get(String(b.id ?? ""));
+    if (!a) throw new ToolError("invalid_request");
+    if (a.end) this.autopilots.delete(a.id);
+    else a.stop.abort();
+    return { ok: true };
+  }
+
   /** "/compact": the conversation becomes a summary, so the model has room again. */
   async compact(b: { id?: unknown; instructions?: unknown }) {
     const s = this.get(b.id);
@@ -1772,7 +1835,7 @@ export class ProjectManager {
    * there, in its own git worktree when another agent is (running, waiting for a click, or with changes
    * not yet reviewed), or when the person asks for it. A folder without git history has no worktree.
    */
-  private async chooseWorkspace(folder: string, wanted: "auto" | "folder" | "worktree", id: string): Promise<(Worktree & { why: "busy" | "asked" }) | null> {
+  private async chooseWorkspace(folder: string, wanted: "auto" | "folder" | "worktree", id: string, base?: string): Promise<(Worktree & { why: "busy" | "asked" }) | null> {
     if (wanted === "folder") return null;
     const busy = [...this.sessions.values()].some((x) => x.folder === folder && !x.worktree && (x.running || !!x.pending || x.changes.size > 0));
     if (wanted === "auto" && !busy) return null;
@@ -1780,7 +1843,13 @@ export class ProjectManager {
       if (wanted === "worktree") throw new ToolError("project_not_git");
       return null;
     }
-    return { ...(await addWorktree(folder, id.slice(0, 8))), why: wanted === "worktree" ? "asked" : "busy" };
+    return { ...(await addWorktree(folder, id.slice(0, 8), undefined, base)), why: wanted === "worktree" ? "asked" : "busy" };
+  }
+
+  /** Where an agent works: the project, and its own copy if it has one (autopilot commits and pushes from it). */
+  workspaceOf(b: { id?: unknown }) {
+    const s = this.get(b.id);
+    return { folder: s.folder, work: s.work, worktree: s.worktree ? { path: s.worktree.path, branch: s.worktree.branch } : null };
   }
 
   private worktreeOf(b: { id?: unknown }) {
@@ -1798,11 +1867,12 @@ export class ProjectManager {
   async worktreeMerge(b: { id?: unknown }) {
     const s = this.worktreeOf(b);
     if (s.running) throw new ToolError("project_busy");
-    const r = await mergeWorktree(s.folder, s.worktree, s.title || "BitPull agent");
+    const into = s.mergeInto ?? s.folder;
+    const r = await mergeWorktree(into, s.worktree, s.title || "BitPull agent");
     if (!r.merged) return { merged: false, conflicts: r.conflicts };
     const branch = s.worktree.branch;
     (s as Session).worktree = null;
-    s.work = s.folder;
+    s.work = into;
     s.contextSent = false;
     s.changes.clear();
     this.event(s, { kind: "notice", code: "worktree_merged", text: branch });
@@ -2064,25 +2134,88 @@ export class ProjectManager {
    * worktree. The person says yes first (each sub-agent may cost what an agent costs). The coordinator waits
    * for all of them (a sub-agent that asks for a click waits for the person, in its own panel).
    */
+  /** How many coordinators are above this agent (0 for the one the person talks to). */
+  private depthOf(s: Session) {
+    let d = 0;
+    for (let p = s.parent; p && d < 10; d++) p = this.sessions.get(p)?.parent;
+    return d;
+  }
+
+  /** The agent the person talks to, at the top of this agent's tree. */
+  private rootOf(s: Session) {
+    let r = s;
+    for (let i = 0; i < 10 && r.parent && this.sessions.has(r.parent); i++) r = this.sessions.get(r.parent)!;
+    return r;
+  }
+
+  /** Sub-agents under the top of this agent's tree, still open. */
+  private treeSize(s: Session) {
+    let n = 0;
+    const walk = (x: Session) => {
+      for (const id of x.children ?? []) {
+        const c = this.sessions.get(id);
+        if (c) { n++; walk(c); }
+      }
+    };
+    walk(this.rootOf(s));
+    return n;
+  }
+
+  /** /multitask was asked at the top of this tree: sub-agents start without another yes. */
+  private multitaskOf(s: Session) {
+    return !!this.rootOf(s).multitask;
+  }
+
   private async delegate(s: Session, a: Extract<ProjectAction, { action: "delegate" }>) {
-    if (s.parent) return "a sub-agent cannot start sub-agents: do the work yourself";
+    // Delegation in levels (as Cursor): a sub-agent may split its own part once more, within a total per tree.
+    const depth = this.depthOf(s);
+    if (depth >= MAX_DELEGATION_DEPTH) return `sub-agents ${MAX_DELEGATION_DEPTH} levels down cannot start more: do the work yourself`;
+    const full = `there are already ${MAX_TREE_AGENTS} sub-agents for this request: do the work yourself`;
+    if (MAX_TREE_AGENTS - this.treeSize(s) < 2) return full;
     if (!(await canBranch(s.folder))) return "delegate needs a git repository with at least one commit: do the work yourself, step by step";
-    if (!(await this.ask(s, { type: "delegate", tasks: a.tasks.map((t) => t.title) }))) {
+    if (!this.multitaskOf(s) && !(await this.ask(s, { type: "delegate", tasks: a.tasks.map((t) => t.title) }))) {
       this.event(s, { kind: "notice", code: "refused", text: "delegate" });
       return "the person did not want sub-agents: do the work yourself";
     }
+    // Counted again now, with the places other agents of the tree are taking at this moment (they split at the same time).
+    const root = this.rootOf(s);
+    const room = MAX_TREE_AGENTS - this.treeSize(s) - (this.reserved.get(root.id) ?? 0);
+    if (room < 2) return full;
+    const tasks = a.tasks.slice(0, room);
+    this.reserved.set(root.id, (this.reserved.get(root.id) ?? 0) + tasks.length);
+    let held = tasks.length;
+    const release = (n: number) => {
+      held -= n;
+      const left = (this.reserved.get(root.id) ?? 0) - n;
+      if (left > 0) this.reserved.set(root.id, left);
+      else this.reserved.delete(root.id);
+    };
+    try {
+      return await this.startSubAgents(s, a, tasks, depth, () => release(1));
+    } finally {
+      if (held > 0) release(held);
+    }
+  }
+
+  private async startSubAgents(s: Session, a: Extract<ProjectAction, { action: "delegate" }>, tasks: Extract<ProjectAction, { action: "delegate" }>["tasks"], depth: number, started: () => void) {
+    // A sub-agent that delegates: its work so far is committed on its branch, so that its own sub-agents start from it.
+    const base = s.worktree && s.parent ? await commitWorktree(s.worktree, `${s.title || "BitPull agent"}: before splitting`).then(() => s.worktree!.branch, () => undefined) : undefined;
     const ids: string[] = [];
-    for (const t of a.tasks) {
-      const sub = (await this.open({ folder: s.folder, model: s.model, modelName: s.modelName, paid: s.paid, rented: s.rented, placement: s.placement, mode: s.mode, workspace: "worktree", remoteConfirmed: true })) as { id: string };
+    for (const t of tasks) {
+      const sub = (await this.open({ folder: s.folder, model: s.model, modelName: s.modelName, paid: s.paid, rented: s.rented, placement: s.placement, mode: s.mode, workspace: "worktree", remoteConfirmed: true, ...(base ? { base } : {}) })) as { id: string };
       const child = this.get(sub.id);
       child.parent = s.id;
       child.title = t.title;
+      s.children = [...(s.children ?? []), sub.id];
+      started();
+      if (base) child.mergeInto = s.work;
+      if (s.multitask) child.multitask = true;
       ids.push(sub.id);
-      const brief = `You are a sub-agent of a coordinator. Your part: "${t.title}". Work only on it, in your own copy of the project; other sub-agents do the other parts at the same time. Do not commit: the coordinator merges your work. End with done and a short summary of what you changed and anything the others must know.${a.shared ? `\n\n<shared>\n${a.shared}\n</shared>` : ""}\n\n${t.prompt}`;
+      const nested = depth + 1 < MAX_DELEGATION_DEPTH ? " If your part is itself big and made of separate pieces, you may split it once more with delegate." : "";
+      const brief = `You are a sub-agent of a coordinator. Your part: "${t.title}". Work only on it, in your own copy of the project; other sub-agents do the other parts at the same time. Do not commit: the coordinator merges your work.${nested} End with done and a short summary of what you changed and anything the others must know.${a.shared ? `\n\n<shared>\n${a.shared}\n</shared>` : ""}\n\n${t.prompt}`;
       await this.send({ id: sub.id, text: brief });
       this.event(s, { kind: "notice", code: "delegated", text: t.title });
     }
-    s.children = [...(s.children ?? []), ...ids];
     await this.log(s, "delegate", { parts: ids.length });
     // Wait for all of them, or for the coordinator to be stopped.
     while (!s.stop.signal.aborted) {

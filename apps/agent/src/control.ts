@@ -29,8 +29,9 @@ import { localAddresses } from "./tunnel.js";
 import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
 import { previewHub } from "./preview.js";
+import { backendLanguage, hasBackend, machineQuote, setStats, statsReport } from "./deploy.js";
 import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService } from "./deploy.js";
-import { createSite } from "./sitekit.js";
+import { createSite, figmaUrl } from "./sitekit.js";
 import { cleanEnv } from "./projects.js";
 import { createReadStream } from "node:fs";
 import { readFile, realpath, stat, writeFile } from "node:fs/promises";
@@ -61,7 +62,10 @@ import { autoJob, startAuto } from "./siteauto.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
 import { stats } from "./stats.js";
 import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
-import { addIntegration, integrations, publicView, searchRegistry, testIntegration, updateIntegration } from "./mcpintegrations.js";
+import { securityCheck } from "./securitycheck.js";
+import { CollabGuest, CollabHost } from "./collab.js";
+import { copyTemplate, publishTemplate } from "./templates.js";
+import { addByAddress, addConnector, addIntegration, connectorList, finishLogin, integrations, login as integrationLogin, publicView, searchRegistry, setLoginReturn, testIntegration, updateIntegration } from "./mcpintegrations.js";
 import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
 import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
 import { logoutComputer } from "./devicelogin.js";
@@ -237,6 +241,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     const r = await p;
     await shareSkills(ctx).catch(() => undefined);
     return r;
+  };
+  let collab: CollabHost | CollabGuest | null = null;
+  const stopCollab = async () => {
+    const c = collab;
+    collab = null;
+    if (c instanceof CollabHost) await c.stop();
+    else c?.leave();
   };
   const routes: Record<string, (body: any) => Promise<unknown>> = {
     "GET /api/status": async () => {
@@ -638,6 +649,34 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       projects.setTitle(v.id, a.name);
       return projects.send({ id: v.id, text: agentMessage(a, { text: o.text }) });
     },
+    // Cloud agents (cloud.ts): on a machine BitPull rents for the person, paid with bought credits.
+    "POST /api/cloud/quote": async () => ctx.client.cloud("GET", "/quote"),
+    "POST /api/cloud/list": async () => ctx.client.cloud("GET", ""),
+    "POST /api/cloud/state": async (b) => ctx.client.cloud("GET", `/${encodeURIComponent(z.string().uuid().parse(b.id))}?after=${Number(b.after ?? 0) || 0}`),
+    "POST /api/cloud/send": async (b) => ctx.client.cloud("POST", `/${encodeURIComponent(z.string().uuid().parse(b.id))}/message`, { text: String(b.text ?? "") }),
+    "POST /api/cloud/stop": async (b) => ctx.client.cloud("POST", `/${encodeURIComponent(z.string().uuid().parse(b.id))}/stop`, {}),
+    "POST /api/cloud/snapshot/delete": async (b) => ctx.client.cloud("DELETE", `/snapshots/${encodeURIComponent(z.string().uuid().parse(b.id))}`),
+    "POST /api/cloud/github": async () => ctx.client.cloud("GET", "/github"),
+    "POST /api/cloud/start": async (b) => {
+      const o = z.object({
+        folder: z.string().max(4000), prompt: z.string().trim().min(1).max(40_000), from: z.enum(["github", "copy"]), title: z.string().max(120).optional(),
+        model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(),
+        createPr: z.boolean().optional(), autopilot: z.boolean().optional(), snapshotId: z.string().uuid().optional(), saveSnapshot: z.string().trim().max(80).optional(), setup: z.string().max(4000).optional(),
+        /** Handoff: this agent of Projects moves to the cloud with its conversation. */
+        session: z.string().uuid().optional(),
+      }).parse(b);
+      const folder = await authorisedFolder(ctx.config, o.folder);
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      const context = o.session ? ((await projects.exportMarkdown({ id: o.session })) as { markdown: string }).markdown : undefined;
+      const { startCloudAgent } = await import("./cloud.js");
+      return startCloudAgent(ctx.client, { ...o, folder, saveSnapshot: o.saveSnapshot || undefined, context });
+    },
+    "POST /api/cloud/bring-back": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("project_folder_not_authorised");
+      const { bringBack } = await import("./cloud.js");
+      return bringBack(ctx.client, folder, z.string().uuid().parse(b.id));
+    },
     "GET /api/hooks": async () => ({ hooks: ctx.config.hooks ?? [] }),
     "POST /api/hooks/new": async (b) => {
       const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), name: z.string().trim().min(1).max(80), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine") }).parse(b);
@@ -778,6 +817,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/projects/restore": async (b) => projects.restoreTo(b),
     "POST /api/projects/commit-message": async (b) => projects.commitMessage(b as never),
     "POST /api/projects/pr-description": async (b) => projects.prDescription(b),
+    "POST /api/projects/autopilot": async (b) => projects.autopilotStart(b),
+    "POST /api/projects/autopilot/list": async () => projects.autopilotList(),
+    "POST /api/projects/autopilot/stop": async (b) => projects.autopilotStop(b),
     "POST /api/projects/resolve-conflict": async (b) => projects.resolveConflict(b as never),
     "POST /api/projects/mode": async (b) => projects.setMode(b),
     "POST /api/projects/limits": async (b) => projects.setLimits(b),
@@ -828,6 +870,23 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/mcp/add": async (b) => addIntegration(b),
     "POST /api/mcp/update": async (b) => updateIntegration(b),
     "POST /api/mcp/test": async (b) => testIntegration(String(b.name ?? "")),
+    // Connectors: the catalog, and the person's own login at a service (opened in the browser).
+    "GET /api/connectors": async () => ({ connectors: await connectorList() }),
+    "POST /api/connectors/add": async (b) => {
+      const r = await addConnector(b);
+      if (r.loginUrl) openInBrowser(r.loginUrl);
+      return r;
+    },
+    "POST /api/connectors/address": async (b) => {
+      const r = await addByAddress(b);
+      if (r.loginUrl) openInBrowser(r.loginUrl);
+      return r;
+    },
+    "POST /api/connectors/login": async (b) => {
+      const r = await integrationLogin(String(b.name ?? ""));
+      if (r.loginUrl) openInBrowser(r.loginUrl);
+      return r;
+    },
     // Run and Debug: started only by the person, in an authorised folder, with the terminal turned on.
     "POST /api/debug/configs": async (b) => {
       const configs = await debugConfigurations(ctx.config, String(b.folder ?? ""));
@@ -974,20 +1033,94 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return p;
     },
     "POST /api/sites/new": async (b) => {
-      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" || b.template === "app" || b.template === "mobile" ? b.template : "static" });
+      const figma = b.from === "figma" ? figmaUrl(b.figma) : null;
+      if (b.from === "figma" && !figma) throw new ToolError("figma_link_invalid");
+      const from = b.from === "screenshot" ? ({ kind: "screenshot" } as const) : figma ? ({ kind: "figma", url: figma } as const) : undefined;
+      const site = await createSite({ name: String(b.name ?? ""), description: String(b.description ?? ""), template: b.template === "react" || b.template === "app" || b.template === "mobile" || b.template === "fullstack" || b.template === "fullstack-python" || b.template === "php" ? b.template : "static", from, starter: typeof b.starter === "string" && b.starter ? b.starter : undefined });
       await addFolder(site.folder);
       return site;
     },
     "POST /api/sites/info": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
-      return { folder, site: await siteInfo(folder), accounts: await accounts() };
+      return { folder, site: await siteInfo(folder), accounts: await accounts(), server: (await hasBackend(folder)) ? await backendLanguage(folder) : null };
     },
     "POST /api/sites/publish": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
       if (!isProvider(b.provider)) throw new ToolError("invalid_request");
-      return startPublish(folder, b.provider);
+      // "Publish anyway" after the security check: only the person, from the page.
+      return startPublish(folder, b.provider, { force: b.force === true });
+    },
+    // ---- working together on a project (collab.ts): this computer shares a folder, or joins someone's ----
+    "GET /api/collab": async () => {
+      if (collab instanceof CollabHost) return { role: "host", folder: collab.folder, link: collab.link, people: collab.people() };
+      if (collab instanceof CollabGuest) return { role: "guest", label: collab.label, state: collab.state };
+      return { role: null };
+    },
+    "POST /api/collab/share": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      await stopCollab();
+      const host = new CollabHost(folder, { baseUrl: ctx.client.baseUrl, token: ctx.client.sessionToken ?? null, collabCreate: (l) => ctx.client.collabCreate(l), collabEnd: (id) => ctx.client.collabEnd(id) });
+      collab = host;
+      return host.start();
+    },
+    "POST /api/collab/join": async (b) => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      await stopCollab();
+      const me = await ctx.client.me().catch(() => null);
+      const guest = new CollabGuest(String(b.link ?? ""), { baseUrl: ctx.client.baseUrl, token: ctx.client.sessionToken ?? null }, String(me?.email ?? "guest").split("@")[0]!.slice(0, 40));
+      guest.join();
+      collab = guest;
+      return { role: "guest", label: guest.label };
+    },
+    "POST /api/collab/stop": async () => {
+      await stopCollab();
+      return { role: null };
+    },
+    "POST /api/collab/approve": async (b) => {
+      if (!(collab instanceof CollabHost)) throw new ToolError("collab_off");
+      return collab.approve(String(b.id ?? ""), b.allow === true);
+    },
+    "POST /api/collab/do": async (b) => {
+      const req = { t: String(b.t ?? ""), path: b.path as string | undefined, base: b.base as number | undefined, op: b.op as never, pos: b.pos as number | undefined };
+      if (!["files", "open", "op", "cursor", "create"].includes(req.t)) throw new ToolError("collab_bad_request");
+      if (collab instanceof CollabHost) return collab.handle("host", "host", req);
+      if (collab instanceof CollabGuest) return collab.handle(req);
+      throw new ToolError("collab_off");
+    },
+    "POST /api/collab/events": async (b) => {
+      if (!collab) return { events: [{ n: 0, t: "ended" }], last: 0 };
+      return collab.events.after(Number(b.after) || 0, Math.min(25_000, Number(b.wait) || 25_000));
+    },
+    // ---- community templates: others' projects to copy, and publishing one's own ----
+    "POST /api/templates/search": async (b) => ctx.client.templatesList(String(b.q ?? "").slice(0, 80)),
+    "POST /api/templates/copy": async (b) => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      const r = await copyTemplate(ctx.client, String(b.id ?? ""), String(b.name ?? ""));
+      await addFolder(r.folder);
+      return r;
+    },
+    "POST /api/templates/publish": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      const liveUrl = typeof b.liveUrl === "string" && /^https:\/\//.test(b.liveUrl) ? b.liveUrl : (await siteInfo(folder)).hosting?.url;
+      return publishTemplate(ctx.client, folder, { title: String(b.title ?? "").trim(), description: String(b.description ?? "").trim(), liveUrl });
+    },
+    "POST /api/sites/machine-quote": async () => machineQuote(),
+    "POST /api/sites/stats": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      if (typeof b.on === "boolean") return setStats(folder, b.on);
+      return { ...((await statsReport(folder, Math.max(1, Math.min(365, Number(b.days) || 30)))) as object), on: (await siteInfo(folder)).stats?.on !== false };
+    },
+    "POST /api/sites/check": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return securityCheck(folder, { audit: true });
     },
     "POST /api/sites/service": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
@@ -1257,6 +1390,22 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         return send(res, 404, { error: { message: "not found" } });
       }
 
+      // The browser coming back from a connector's login page: a one-time state chosen here, then the page closes.
+      if (req.method === "GET" && url.pathname === "/oauth/mcp/callback") {
+        let title = "";
+        let ok = false;
+        try {
+          title = await finishLogin(url.searchParams.get("state") ?? "", url.searchParams.get("code") ?? "");
+          ok = true;
+        } catch {}
+        const raw = await dashboardStrings(/^[a-z]{2}$/.test(ctx.config.language ?? "") ? ctx.config.language! : "en").catch(() => null);
+        const words = raw ? (JSON.parse(raw) as Record<string, string>) : undefined;
+        const say = (k: string, fallback: string) => String(words?.[k] ?? fallback).replace("{name}", title);
+        const text = ok ? say("conn.done", "{name} is connected. You can close this page and go back to BitPull.") : say("conn.failed", "The login did not finish. Go back to BitPull and try again.");
+        const esc = text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+        res.writeHead(ok ? 200 : 400, { "content-type": "text/html; charset=utf-8", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>BitPull</title><body style="font:16px system-ui;background:#0b1220;color:#e6edf7;display:grid;place-items:center;height:100vh;margin:0"><p>${esc}</p></body>`);
+      }
       // The browser extension asking to be joined: a code that the person confirms in the app (no token yet).
       if (req.method === "POST" && url.pathname === "/api/browser/pair") return send(res, 200, browser.pairRequest((await readJson(req)) as never));
       if (req.method === "POST" && url.pathname === "/api/browser/pair/status") return send(res, 200, browser.pairStatus((await readJson(req)) as never));
@@ -1417,6 +1566,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () => {
       boundPort = (server.address() as { port: number }).port;
+      setLoginReturn(`http://127.0.0.1:${boundPort}`);
       remote.start();
       resolve(server);
     }),

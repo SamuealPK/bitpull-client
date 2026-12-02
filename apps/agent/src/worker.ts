@@ -87,6 +87,8 @@ export function withinHours(hours: [number, number] | null, now: Date): boolean 
 
 /** Whether the user's rules allow lending right now, and why not. */
 export async function lendingAllowed(rules: LendingRules, now = new Date()): Promise<{ ok: boolean; reason?: string }> {
+  // A machine BitPull rents for someone (BitPull in the browser, cloud agents) never lends to others.
+  if (process.env.BITPULL_CLOUD_AGENT) return { ok: false, reason: "lending_off" };
   if (!rules.enabled) return { ok: false, reason: "lending_off" };
   if (rules.paused) return { ok: false, reason: "paused" };
   const free = await freeDiskBytes();

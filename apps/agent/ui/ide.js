@@ -1518,7 +1518,8 @@
   $("collapse-all").addEventListener("click", () => { opened.clear(); opened.add("."); refreshTree(); });
 
   // ---- tabs, breadcrumbs, the editor ------------------------------------------------------------------
-  const isDirty = (tab) => tab.model && tab.model.getAlternativeVersionId() !== tab.saved;
+  // A shared tab is saved on the host's computer as people type: never "unsaved" here.
+  const isDirty = (tab) => tab.model && !tab.collab && tab.model.getAlternativeVersionId() !== tab.saved;
   function renderTabs() {
     const bar = clear($("tabs"));
     for (const tab of tabs) {
@@ -1571,6 +1572,7 @@
       const model = monaco.editor.getModel(uri) || monaco.editor.createModel(r.text, undefined, uri);
       tab = { path, model, mtime: r.mtime, saved: model.getAlternativeVersionId(), secret: r.secret };
       tabs.push(tab);
+      if (typeof collabHostTab === "function") collabHostTab(tab);
       if (r.secret) output(t("ide.secret_open", { path }));
     }
     activate(tab);
@@ -1606,7 +1608,7 @@
   }
   async function saveActive(force) {
     const tab = active;
-    if (!tab) return;
+    if (!tab || tab.collab) return;
     try {
       const r = await api("/api/ws/write", { folder, path: tab.path, content: tab.model.getValue(), mtime: tab.mtime, force: !!force });
       tab.mtime = r.mtime;
@@ -1808,6 +1810,9 @@
     { label: t("ide.agent.new"), keys: `${MOD}L`, run: () => newAgent() },
     { label: t("ide.agent.new.wt"), run: () => newAgent("worktree") },
     { label: t("ide.agent.new.bg"), run: newBackgroundAgent },
+    { label: t("cloud.new"), run: () => cloudNew(null) },
+    { label: t("cloud.handoff"), run: () => (session ? cloudNew(session) : cloudNew(null)) },
+    { label: t("cloud.title"), run: cloudBox },
     { label: t("ide.agents.files"), run: agentFilesBox },
     { label: t("ide.inline"), keys: `${MOD}K`, run: () => inlineEdit() },
     { label: t("ide.cmd.mode"), keys: "⇧Tab", run: () => cycleMode() },
@@ -1924,6 +1929,37 @@
     } catch (err) { $("git-msg").textContent = explain(err); }
     btn.disabled = false;
   });
+  // Autopilot (as Cursor's): the pull request is followed until it is merged; failed checks, conflicts and comments are fixed and pushed.
+  $("git-autopilot").addEventListener("click", () => autopilotBox());
+  async function autopilotBox() {
+    let list = [];
+    try { list = (await api("/api/projects/autopilot/list", {})).autopilots.filter((a) => a.folder === folder); } catch {}
+    const input = el("input", { type: "text", placeholder: t("ide.ap.pr"), "aria-label": t("ide.ap.pr") });
+    const auto = el("input", { type: "checkbox", id: "ap-auto" });
+    const runs = list.map((a) => el("div", { class: "ap-run" }, el("b", { text: `${a.pr ? `#${a.pr.replace(/^.*\/pull\//, "")}` : t("ide.ap.branch")} · ${a.end ? t(`ide.ap.end.${a.end}`) : t("ide.ap.running")}` }), el("pre", { class: "qc-pre", text: a.lines.slice(-12).join("\n") || "…" })));
+    const choice = await modal(t("ide.ap.title"), [
+      el("p", { class: "muted small", text: t("ide.ap.hint") }), input,
+      el("label", { class: "small", "data-tip": "tip.ide.ap.auto" }, auto, ` ${t("ide.ap.auto")}`), ...runs,
+    ], [
+      { label: t("ide.ok"), ghost: true, value: null },
+      ...(list.length ? [{ label: t("ide.ap.refresh"), ghost: true, value: "again" }] : []),
+      ...(list.some((a) => !a.end) ? [{ label: t("ide.ap.stop"), ghost: true, value: "stop" }] : []),
+      { label: t("ide.ap.start"), value: "start" },
+    ]);
+    if (choice === "again") return autopilotBox();
+    if (choice === "stop") {
+      for (const a of list.filter((x) => !x.end)) await api("/api/projects/autopilot/stop", { id: a.id }).catch(() => {});
+      return output(t("ide.ap.stopped"));
+    }
+    if (choice !== "start") return;
+    const m = await modelForOneAnswer();
+    if (!m) return;
+    try {
+      await api("/api/projects/autopilot", { folder, pr: input.value.trim(), mode: auto.checked ? "auto" : "edits", ...m });
+      output(t("ide.ap.started"));
+      return autopilotBox();
+    } catch (err) { output(explain(err)); }
+  }
   $("git-ai-message").addEventListener("click", async () => {
     const m = await modelForOneAnswer();
     if (!m) return;
@@ -2559,14 +2595,53 @@
   async function newSite() {
     const name = el("input", { type: "text", placeholder: t("ide.site.name.ph") });
     const desc = el("textarea", { rows: 4, placeholder: t("ide.site.desc.ph") });
-    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }), el("option", { value: "app", text: t("ide.site.tpl.app") }), el("option", { value: "mobile", text: t("ide.site.tpl.mobile") }));
+    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }), el("option", { value: "fullstack", text: t("ide.site.tpl.fullstack") }), el("option", { value: "fullstack-python", text: t("ide.site.tpl.fullstackpy") }), el("option", { value: "php", text: t("ide.site.tpl.php") }), el("option", { value: "app", text: t("ide.site.tpl.app") }), el("option", { value: "mobile", text: t("ide.site.tpl.mobile") }));
     const tplNote = el("p", { class: "muted small", hidden: true, text: t("ide.site.tpl.app.note") });
-    tpl.addEventListener("change", () => { tplNote.hidden = tpl.value !== "app"; });
-    const ok = await modal(t("ide.site.new"), [el("p", { class: "muted small", text: t("ide.site.intro") }), el("label", { class: "blk", text: t("ide.site.name") }), name, el("label", { class: "blk", text: t("ide.site.desc") }), desc, el("label", { class: "blk", text: t("ide.site.tpl") }), tpl, tplNote],
+    tpl.addEventListener("change", () => { tplNote.hidden = tpl.value !== "app" && !tpl.value.startsWith("fullstack"); tplNote.textContent = t(tpl.value.startsWith("fullstack") ? "ide.site.tpl.fullstack.note" : "ide.site.tpl.app.note"); });
+    // The gallery: a kind of site with a precise brief (the template follows from it).
+    const STARTERS = { landing: "react", portfolio: "static", blog: "react", restaurant: "static", shop: "react", booking: "app", dashboard: "react", saas: "app", linkinbio: "static", event: "static", docs: "react", todo: "app", phoneapp: "mobile" };
+    const gallery = el("select", { "data-tip": "tip.gallery" }, el("option", { value: "", text: t("gallery.none") }), ...Object.keys(STARTERS).map((id) => el("option", { value: id, text: t(`gallery.${id}`) })), el("option", { value: "@community", text: t("tpl.community") }));
+    gallery.addEventListener("change", () => {
+      if (gallery.value === "@community") { $("modal-buttons").firstChild.click(); openCommunity(); return; }
+      if (gallery.value) tpl.value = STARTERS[gallery.value];
+      tpl.disabled = !!gallery.value;
+      tplNote.hidden = tpl.value !== "app" && !tpl.value.startsWith("fullstack");
+    });
+    // Where to start: nothing, a picture of the design (screenshot, mock-up, drawing), or a Figma link.
+    const from = el("select", { "data-tip": "tip.site.from" }, el("option", { value: "", text: t("site.from.none") }), el("option", { value: "screenshot", text: t("site.from.screenshot") }), el("option", { value: "figma", text: t("site.from.figma") }));
+    const pic = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", hidden: true });
+    const figma = el("input", { type: "url", placeholder: "https://www.figma.com/design/…", hidden: true });
+    const fromNote = el("p", { class: "muted small", hidden: true });
+    from.addEventListener("change", () => {
+      pic.hidden = from.value !== "screenshot";
+      figma.hidden = from.value !== "figma";
+      fromNote.hidden = !from.value;
+      fromNote.textContent = from.value ? t(`site.from.${from.value}.note`) : "";
+    });
+    const ok = await modal(t("ide.site.new"), [el("p", { class: "muted small", text: t("ide.site.intro") }), el("label", { class: "blk", text: t("ide.site.name") }), name, el("label", { class: "blk", text: t("ide.site.desc") }), desc, el("label", { class: "blk", text: t("gallery") }), gallery, el("label", { class: "blk", text: t("ide.site.tpl") }), tpl, tplNote, el("label", { class: "blk", text: t("site.from") }), from, pic, figma, fromNote],
       [{ label: t("pj.no"), ghost: true, value: false }, { label: t("ide.site.create"), value: () => !!name.value.trim() }]);
     if (!ok) return;
+    let picture = null;
+    if (from.value === "screenshot") {
+      const f = pic.files && pic.files[0];
+      if (!f) return output(t("site.from.screenshot.missing"));
+      if (f.size > 6_000_000) return output(t("site.from.screenshot.big"));
+      picture = await new Promise((ok2) => { const fr = new FileReader(); fr.onload = () => ok2(fr.result); fr.onerror = () => ok2(null); fr.readAsDataURL(f); });
+      if (!picture) return output(t("site.from.screenshot.missing"));
+    }
+    if (from.value === "figma") {
+      // The design is read with the person's own Figma login: connected first if it is not.
+      try {
+        const c = (await api("/api/connectors")).connectors.find((x) => x.id === "figma");
+        if (c && !c.loggedIn) {
+          const r = await api(c.added ? "/api/connectors/login" : "/api/connectors/add", c.added ? { name: "figma" } : { id: "figma" });
+          if (r.loginUrl) output(t("conn.waiting", { name: "Figma" }));
+        }
+      } catch (err) { output(explain(err)); }
+    }
     try {
-      const r = await api("/api/sites/new", { name: name.value.trim(), description: desc.value.trim(), template: tpl.value });
+      const r = await api("/api/sites/new", { name: name.value.trim(), description: desc.value.trim(), template: tpl.value, ...(gallery.value ? { starter: gallery.value } : {}), ...(from.value ? { from: from.value } : {}), ...(from.value === "figma" ? { figma: figma.value.trim() } : {}) });
+      if (picture) { promptImages.push(picture); drawPromptImages(); }
       await loadFolders();
       $("folder").value = r.folder;
       await setFolder(r.folder);
@@ -2577,6 +2652,49 @@
       previewShow(true);
       output(t("ide.site.created", { folder: r.folder }));
     } catch (err) { output(explain(err)); }
+  }
+
+  // ---- community templates: copy someone's project, or publish one's own -----------------------------
+  async function openCommunity() {
+    const q = el("input", { type: "search", placeholder: t("tpl.search"), autocomplete: "off" });
+    const list = el("div", { class: "pub-cards" });
+    const draw = async () => {
+      clear(list).append(el("p", { class: "muted small", text: t("ver.loading") }));
+      let r;
+      try { r = await api("/api/templates/search", { q: q.value.trim() }); } catch (err) { clear(list).append(el("p", { class: "small warn", text: explain(err) })); return; }
+      clear(list);
+      if (!r.templates.length) list.append(el("p", { class: "muted small", text: t("tpl.none") }));
+      for (const x of r.templates) {
+        const copy = el("button", { class: "primary small", text: t("tpl.copy"), "data-tip": "tip.tpl.copy" });
+        copy.addEventListener("click", async () => {
+          copy.disabled = true;
+          try {
+            const c = await api("/api/templates/copy", { id: x.id });
+            $("modal-buttons").lastChild.click();
+            await loadFolders();
+            $("folder").value = c.folder;
+            await setFolder(c.folder);
+            $("prompt").value = c.prompt;
+            if (!layoutState.agentOpen) toggle("agentOpen");
+            output(t("tpl.copied", { title: c.title, folder: c.folder }));
+          } catch (err) { copy.disabled = false; output(explain(err)); }
+        });
+        const live = x.liveUrl ? el("a", { href: "#", text: t("tpl.live"), onclick: (e) => { e.preventDefault(); api("/api/open", { url: x.liveUrl }).catch(() => {}); } }) : null;
+        list.append(el("div", { class: "pub-card" }, el("div", { class: "name" }, el("span", { text: x.title }), el("span", { class: "muted small", text: `${t(`tpl.kind.${x.kind}`)} · ${t("tpl.copies", { n: x.copies })}` })), el("div", { class: "muted small", text: x.description }), el("div", { class: "row" }, live, copy)));
+      }
+    };
+    let timer = null;
+    q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(draw, 350); });
+    draw();
+    await modal(t("tpl.community"), [el("p", { class: "muted small", text: t("tpl.intro") }), q, list, el("p", { class: "pub-note", text: t("tpl.note") })], [{ label: t("ide.close"), value: null }]);
+  }
+  async function publishAsTemplate() {
+    const title = el("input", { type: "text", placeholder: t("tpl.title.ph"), maxlength: 80 });
+    const desc = el("textarea", { rows: 3, placeholder: t("tpl.desc.ph"), maxlength: 600 });
+    const ok = await modal(t("tpl.publish"), [el("p", { class: "muted small", text: t("tpl.publish.intro") }), el("label", { class: "blk", text: t("tpl.title") }), title, el("label", { class: "blk", text: t("tpl.desc") }), desc], [{ label: t("pj.no"), ghost: true, value: false }, { label: t("tpl.publish"), value: () => title.value.trim().length >= 3 && desc.value.trim().length >= 10 }]);
+    if (!ok) return;
+    output(t("tpl.publishing"));
+    try { const r = await api("/api/templates/publish", { folder, title: title.value.trim(), description: desc.value.trim() }); output(t("tpl.published", { n: r.files })); } catch (err) { output(explain(err)); }
   }
 
   // ---- publishing: on the person's own accounts; their keys stay on this computer ----------------------
@@ -2631,6 +2749,25 @@
       await new Promise((r) => setTimeout(r, 800));
       job = await api("/api/sites/job", { id: job.id });
     }
+  }
+  /** Visits of the folder's site: a bar per day, the most visited pages and where visitors came from. */
+  async function openStats() {
+    const body = el("div", {}, el("p", { class: "muted small", text: t("ver.loading") }));
+    const shown = modal(t("stats.title"), body, [{ label: t("ide.close"), value: null }]);
+    try {
+      const r = await api("/api/sites/stats", { folder, days: 30 });
+      clear(body);
+      if (r.none) body.append(el("p", { class: "muted small", text: t("stats.none") }));
+      else {
+        const max = Math.max(1, ...r.days.map((d) => d.views));
+        body.append(el("p", { text: t("stats.total", { views: r.views, visitors: r.visitors }) }),
+          el("div", { class: "stats-bars", style: "display:flex;align-items:flex-end;gap:2px;height:90px;margin:8px 0" }, ...r.days.map((d) => el("div", { title: `${d.day}: ${d.views} / ${d.visitors}`, style: `flex:1;background:var(--accent,#3b82f6);opacity:.85;min-height:1px;height:${Math.round((d.views / max) * 100)}%` }))));
+        const table = (title, rows) => el("div", {}, el("div", { class: "pub-sec", text: title }), rows.length ? el("ul", { class: "sec-list" }, ...rows.map((x) => el("li", {}, el("span", { text: x.key || "—" }), el("span", { class: "muted small", text: ` ${x.count}` })))) : el("p", { class: "muted small", text: "—" }));
+        body.append(table(t("stats.pages"), r.pages), table(t("stats.refs"), r.referrers));
+      }
+      body.append(el("p", { class: "pub-note", text: t("stats.privacy") }));
+    } catch (err) { clear(body).append(el("p", { class: "small warn", text: explain(err) })); }
+    await shown;
   }
   /** The versions of the folder's published site (the provider's own history); an earlier one can go back online. */
   async function openVersions(hosting) {
@@ -2695,6 +2832,7 @@
     if (site.hosting) body.append(el("div", { class: "pub-live" }, icon("browser"), el("span", { text: t("ide.pub.live") }), el("a", { href: "#", text: site.hosting.url, onclick: (e) => { e.preventDefault(); api("/api/open", { url: site.hosting.url }).catch(() => {}); } }),
       el("span", { class: "muted small", text: `${acc[site.hosting.provider].name} · ${new Date(site.hosting.at).toLocaleString()}` }),
       el("button", { class: "ghost", text: t("ver.open"), "data-tip": "tip.ver.open", onclick: () => closeThen(() => openVersions(site.hosting)) }),
+      el("button", { class: "ghost", text: t("stats.open"), "data-tip": "tip.stats.open", onclick: () => closeThen(() => openStats()) }),
       site.hosting.provider === "bitpull" ? el("button", { class: "ghost", text: t("ide.pub.unpublish"), "data-tip": "tip.ide.pub.unpublish", onclick: () => closeThen(async () => {
         if (!(await confirmBox(t("ide.pub.unpublish"), t("ide.pub.unpublish.ask", { url: site.hosting.url }), t("ide.pub.unpublish"), true))) return;
         try { await api("/api/hosting/remove", { folder }); output(t("ide.pub.unpublished")); } catch (err) { output(explain(err)); }
@@ -2743,17 +2881,71 @@
       }
       svc.append(card);
     }
-    body.append(extras, log, el("p", { class: "pub-note", text: t("ide.pub.privacy") }));
+    const secOut = el("div");
+    const secBtn = el("button", { class: "ghost", text: t("sec.check"), "data-tip": "tip.sec.check" });
+    secBtn.addEventListener("click", async () => {
+      secBtn.disabled = true;
+      clear(secOut).append(el("p", { class: "muted small", text: t("sec.checking") }));
+      try {
+        const r = await api("/api/sites/check", { folder });
+        clear(secOut).append(r.findings.length ? findingsList(r.findings) : el("p", { class: "small", text: t("sec.clean", { n: r.files }) }));
+      } catch (err) { clear(secOut).append(el("p", { class: "small warn", text: explain(err) })); }
+      secBtn.disabled = false;
+    });
+    // Visit statistics: on unless the person turns them off (no cookies, no IP kept). Not for Vercel, which builds the sources itself.
+    const statsOn = el("input", { type: "checkbox", checked: !(site.stats && site.stats.on === false), "data-tip": "tip.stats.switch" });
+    statsOn.addEventListener("change", () => api("/api/sites/stats", { folder, on: statsOn.checked }).catch((err) => output(explain(err))));
+    body.append(el("label", { class: "small row" }, statsOn, ` ${t("stats.switch")}`));
+    const tplBtn = el("button", { class: "ghost", text: t("tpl.publish"), "data-tip": "tip.tpl.publish" });
+    tplBtn.addEventListener("click", () => closeThen(publishAsTemplate));
+    body.append(extras, el("div", { class: "row" }, secBtn, tplBtn), secOut, log, el("p", { class: "pub-note", text: t("ide.pub.privacy") }));
     const go = await modal(t("ide.pub.title"), body, [{ label: t("ide.close"), ghost: true, value: false }, { label: site.hosting ? t("ide.pub.update") : t("ide.pub.go"), value: () => chosen }]);
     if (after) { await after(); return openPublish(); }
     if (!go) return;
     if (go === "bitpull" && !acc.bitpull.connected) return output(t("ide.pub.bitpull.login"));
+    // A PHP site runs on a machine BitPull rents: the person sees the price and says yes first.
+    if (info.server === "php") {
+      if (go !== "bitpull") return output(t("ide.err.backend_needs_bitpull_hosting"));
+      try {
+        const q = await api("/api/sites/machine-quote", {});
+        if (!(await confirmBox(t("php.title"), t("php.price", { hour: q.creditsPerHour, month: q.creditsPerMonth, have: Math.floor(q.paidCredits) }), t("ide.pub.go")))) return;
+      } catch (err) { return output(explain(err)); }
+    }
     if (!acc[go].connected) { if (!(await connectAccount(acc[go]))) return; }
     const plog = el("div", { class: "pub-log" });
     const result = el("div");
     const done = modal(t("ide.pub.title"), [el("p", { class: "muted small", text: t("ide.pub.working", { name: acc[go].name }) }), plog, result], [{ label: t("ide.close"), value: null }]);
+    await runPublish(folder, go, plog, result, false);
+    await done;
+  }
+  /** The problems the security check found, in words, each with where it is. */
+  function findingsList(findings) {
+    return el("ul", { class: "sec-list" }, ...findings.map((f) => el("li", { class: f.level === "block" ? "warn" : "muted" },
+      el("strong", { text: `${f.level === "block" ? "✗" : "!"} ${t(`sec.${f.code}`) !== `sec.${f.code}` ? t(`sec.${f.code}`) : f.code}` }),
+      el("span", { class: "muted small", text: `${f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : ""}${f.detail ? ` (${f.detail})` : ""}` }))));
+  }
+  async function runPublish(folder, go, plog, result, force) {
+    clear(result);
     try {
-      const job = await followJob(await api("/api/sites/publish", { folder, provider: go }), plog);
+      const job = await followJob(await api("/api/sites/publish", { folder, provider: go, force }), plog);
+      if (job.status === "error" && job.findings && job.findings.length) {
+        const anyway = el("button", { class: "ghost", text: t("sec.anyway"), "data-tip": "tip.sec.anyway" });
+        // Twice, on purpose: the first press says what it means.
+        let sure = false;
+        anyway.addEventListener("click", () => {
+          if (!sure) { sure = true; anyway.textContent = t("sec.anyway.confirm"); anyway.classList.add("danger"); return; }
+          runPublish(folder, go, plog, result, true);
+        });
+        const fix = el("button", { class: "primary", text: t("sec.fix"), "data-tip": "tip.sec.fix" });
+        fix.addEventListener("click", () => {
+          const ta = $("prompt");
+          ta.value = t("sec.fix.prompt", { list: job.findings.map((f) => `- ${f.code}${f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : ""}`).join("\n") });
+          $("modal-buttons").lastChild.click();
+          ta.focus();
+        });
+        result.append(el("p", { class: "small warn", text: t("sec.stopped") }), findingsList(job.findings), el("div", { class: "row" }, fix, anyway));
+        return;
+      }
       if (job.status === "done" && job.result && job.result.url) {
         const url = job.result.url;
         result.append(el("div", { class: "pub-live" }, el("span", { text: t("ide.pub.done") }), el("a", { href: "#", text: url, onclick: (e) => { e.preventDefault(); api("/api/open", { url }).catch(() => {}); } }),
@@ -2767,9 +2959,212 @@
         }
       } else result.append(el("p", { class: "small warn", text: explain(job.error || "") }));
     } catch (err) { result.append(el("p", { class: "small warn", text: explain(err) })); }
-    await done;
   }
   $("publish-btn").addEventListener("click", openPublish);
+
+  // ---- working together on a project, live (collab.ts on this computer, collabot.ts for the merging) ----------
+  // The same steps as src/collabot.ts: a number keeps (> 0) or deletes (< 0) characters, a string inserts.
+  const OT = (() => {
+    const R = (s) => typeof s === "number" && s > 0, D = (s) => typeof s === "number" && s < 0, I = (s) => typeof s === "string";
+    const keep = (o, n) => { if (n <= 0) return; if (R(o[o.length - 1])) o[o.length - 1] += n; else o.push(n); };
+    const ins = (o, s) => { if (!s) return; const l = o[o.length - 1]; if (I(l)) o[o.length - 1] = l + s; else if (D(l)) { const b = o[o.length - 2]; if (I(b)) o[o.length - 2] = b + s; else o.splice(o.length - 1, 0, s); } else o.push(s); };
+    const del = (o, n) => { if (n <= 0) return; if (D(o[o.length - 1])) o[o.length - 1] -= n; else o.push(-n); };
+    function transform(op1, op2) {
+      const a1 = [], b1 = []; let i1 = 0, i2 = 0, a = op1[i1++], b = op2[i2++], n;
+      for (;;) {
+        if (a === undefined && b === undefined) break;
+        if (I(a)) { ins(a1, a); keep(b1, a.length); a = op1[i1++]; continue; }
+        if (I(b)) { keep(a1, b.length); ins(b1, b); b = op2[i2++]; continue; }
+        if (a === undefined || b === undefined) throw new Error("op_length");
+        if (R(a) && R(b)) { if (a > b) { n = b; a -= b; b = op2[i2++]; } else if (a === b) { n = b; a = op1[i1++]; b = op2[i2++]; } else { n = a; b -= a; a = op1[i1++]; } keep(a1, n); keep(b1, n); }
+        else if (D(a) && D(b)) { if (-a > -b) { a -= b; b = op2[i2++]; } else if (a === b) { a = op1[i1++]; b = op2[i2++]; } else { b -= a; a = op1[i1++]; } }
+        else if (D(a) && R(b)) { if (-a > b) { n = b; a += b; b = op2[i2++]; } else if (-a === b) { n = b; a = op1[i1++]; b = op2[i2++]; } else { n = -a; b += a; a = op1[i1++]; } del(a1, n); }
+        else if (R(a) && D(b)) { if (a > -b) { n = -b; a += b; b = op2[i2++]; } else if (a === -b) { n = a; a = op1[i1++]; b = op2[i2++]; } else { n = a; b += a; a = op1[i1++]; } del(b1, n); }
+      }
+      return [a1, b1];
+    }
+    function compose(op1, op2) {
+      const out = []; let i1 = 0, i2 = 0, a = op1[i1++], b = op2[i2++];
+      for (;;) {
+        if (a === undefined && b === undefined) break;
+        if (D(a)) { del(out, -a); a = op1[i1++]; continue; }
+        if (I(b)) { ins(out, b); b = op2[i2++]; continue; }
+        if (a === undefined || b === undefined) throw new Error("op_length");
+        if (R(a) && R(b)) { if (a > b) { keep(out, b); a -= b; b = op2[i2++]; } else if (a === b) { keep(out, a); a = op1[i1++]; b = op2[i2++]; } else { keep(out, a); b -= a; a = op1[i1++]; } }
+        else if (I(a) && D(b)) { if (a.length > -b) { a = a.slice(-b); b = op2[i2++]; } else if (a.length === -b) { a = op1[i1++]; b = op2[i2++]; } else { b += a.length; a = op1[i1++]; } }
+        else if (I(a) && R(b)) { if (a.length > b) { ins(out, a.slice(0, b)); a = a.slice(b); b = op2[i2++]; } else if (a.length === b) { ins(out, a); a = op1[i1++]; b = op2[i2++]; } else { ins(out, a); b -= a.length; a = op1[i1++]; } }
+        else if (R(a) && D(b)) { if (a > -b) { del(out, -b); a += b; b = op2[i2++]; } else if (a === -b) { del(out, -b); a = op1[i1++]; b = op2[i2++]; } else { del(out, a); b += a; a = op1[i1++]; } }
+      }
+      return out;
+    }
+    const replacement = (len, at, removed, text) => { const o = []; keep(o, at); ins(o, text); del(o, removed); keep(o, len - at - removed); return o; };
+    return { transform, compose, replacement, R, D, I };
+  })();
+  window.__bitpullOT = OT;
+
+  let collabState = { role: null };
+  let collabAfter = 0;
+  let collabLoop = false;
+  const collabDocs = new Map(); // shared path → { model, version, inflight, waiting, applying, cursors }
+  const collabDo = (body) => api("/api/collab/do", body);
+  /** Monaco's changes of one event, as one change of the whole text. */
+  function changeOf(model, e, before) {
+    let len = before;
+    let op = null;
+    for (const c of [...e.changes].sort((x, y) => y.rangeOffset - x.rangeOffset)) {
+      const one = OT.replacement(len, c.rangeOffset, c.rangeLength, c.text);
+      op = op ? OT.compose(op, one) : one;
+      len = len - c.rangeLength + c.text.length;
+    }
+    return op;
+  }
+  /** Someone else's change, applied to the editor's text without counting as ours. */
+  function applyRemote(d, op) {
+    const edits = [];
+    let i = 0;
+    for (const s of op) {
+      if (OT.R(s)) i += s;
+      else if (OT.I(s)) edits.push({ at: i, del: 0, text: s });
+      else { edits.push({ at: i, del: -s, text: "" }); i += -s; }
+    }
+    d.applying = true;
+    d.model.applyEdits(edits.map((x) => { const a = d.model.getPositionAt(x.at), b = d.model.getPositionAt(x.at + x.del); return { range: new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column), text: x.text, forceMoveMarkers: true }; }));
+    d.applying = false;
+  }
+  function sendOp(path, d) {
+    collabDo({ t: "op", path, base: d.version, op: d.inflight }).catch((err) => output(explain(err)));
+  }
+  async function collabBind(path, model) {
+    if (collabDocs.has(path)) return;
+    const r = await collabDo({ t: "open", path });
+    const d = { model, version: r.version, inflight: null, waiting: null, applying: false, cursors: [], length: r.text.length };
+    collabDocs.set(path, d);
+    if (model.getValue() !== r.text) { d.applying = true; model.setValue(r.text); d.applying = false; }
+    d.length = model.getValueLength();
+    model.onDidChangeContent((e) => {
+      const before = d.length;
+      d.length = model.getValueLength();
+      if (d.applying) return;
+      const op = changeOf(model, e, before);
+      if (!op) return;
+      if (!d.inflight) { d.inflight = op; sendOp(path, d); } else d.waiting = d.waiting ? OT.compose(d.waiting, op) : op;
+    });
+    collabEvents();
+  }
+  /** The others' changes, confirmations of ours and their cursors (long poll). */
+  async function collabEvents() {
+    if (collabLoop) return;
+    collabLoop = true;
+    while (collabState.role) {
+      let r;
+      try { r = await api("/api/collab/events", { after: collabAfter }); } catch { await new Promise((x) => setTimeout(x, 2000)); continue; }
+      collabAfter = r.last;
+      for (const e of r.events) {
+        if (e.t === "ended") { collabState = { role: null }; output(t("collab.ended")); break; }
+        if (e.t === "people") { collabState.people = e.people; continue; }
+        if (e.t === "files") { output(t("collab.created", { path: e.path, name: e.by })); if (collabState.role === "host") refreshTree(); continue; }
+        const d = collabDocs.get(e.path);
+        if (!d) continue;
+        if (e.t === "ack") {
+          d.version = e.version; d.inflight = d.waiting; d.waiting = null;
+          if (d.inflight) sendOp(e.path, d);
+        } else if (e.t === "op") {
+          d.version = e.version;
+          let o = e.op;
+          if (d.inflight) [d.inflight, o] = OT.transform(d.inflight, o);
+          if (d.waiting) [d.waiting, o] = OT.transform(d.waiting, o);
+          applyRemote(d, o);
+          d.length = d.model.getValueLength();
+        } else if (e.t === "cursor") {
+          const p = d.model.getPositionAt(e.pos || 0);
+          d.cursors = d.model.deltaDecorations(d.cursors, [{ range: new monaco.Range(p.lineNumber, p.column, p.lineNumber, p.column), options: { className: "collab-cursor", hoverMessage: { value: e.by }, after: { content: ` ${e.by}`, inlineClassName: "collab-name" } } }]);
+        }
+      }
+    }
+    collabLoop = false;
+    collabDocs.clear();
+  }
+  // Our cursor, a few times a second at most.
+  let cursorTimer = null;
+  function collabCursor() {
+    if (!collabState.role || !active || !active.collabPath) return;
+    clearTimeout(cursorTimer);
+    cursorTimer = setTimeout(() => { const ed = focused || editor; const pos = ed.getModel() ? ed.getModel().getOffsetAt(ed.getPosition()) : 0; collabDo({ t: "cursor", path: active.collabPath, pos }).catch(() => {}); }, 150);
+  }
+  editorReady.then(() => { editor.onDidChangeCursorPosition(collabCursor); });
+  /** A file of the shared folder: for the host its own tab, for a guest a tab of the host's file. */
+  async function collabOpen(path) {
+    let tab = tabs.find((x) => x.collabPath === path);
+    if (!tab) {
+      const uri = monaco.Uri.from({ scheme: "shared", path: `/${path}` });
+      const model = monaco.editor.getModel(uri) || monaco.editor.createModel("", undefined, uri);
+      tab = { path: `⇄ ${path}`, collabPath: path, model, saved: -1, collab: true };
+      tabs.push(tab);
+      try { await collabBind(path, model); } catch (err) { output(explain(err)); }
+    }
+    activate(tab);
+  }
+  /** While this computer shares the open folder, its own tabs of that folder are live too. */
+  function collabHostTab(tab) {
+    if (collabState.role !== "host" || collabState.folder !== folder || tab.collab) return;
+    tab.collabPath = tab.path;
+    collabBind(tab.path, tab.model).catch(() => {});
+  }
+  async function openCollab() {
+    try { collabState = await api("/api/collab"); } catch (err) { return output(explain(err)); }
+    const body = el("div");
+    const s = collabState;
+    if (!s.role) {
+      body.append(el("p", { class: "muted small", text: t("collab.intro") }));
+      const share = el("button", { class: "primary", text: t("collab.share"), "data-tip": "tip.collab.share", disabled: !folder });
+      share.addEventListener("click", async () => { try { collabState = { ...(await api("/api/collab/share", { folder })), role: "host", folder }; for (const tb of tabs) collabHostTab(tb); collabEvents(); $("modal-buttons").lastChild.click(); openCollab(); } catch (err) { output(explain(err)); } });
+      const link = el("input", { type: "url", placeholder: "https://bitpull.cloud/collab#c=…", autocomplete: "off" });
+      const join = el("button", { class: "ghost", text: t("collab.join"), "data-tip": "tip.collab.join" });
+      join.addEventListener("click", async () => { try { collabState = await api("/api/collab/join", { link: link.value.trim() }); collabEvents(); $("modal-buttons").lastChild.click(); openCollab(); } catch (err) { output(explain(err)); } });
+      body.append(el("div", { class: "row" }, share), el("p", { class: "muted small", text: t("collab.join.hint") }), link, el("div", { class: "row" }, join));
+    } else if (s.role === "host") {
+      const copy = el("button", { class: "ghost", text: t("remote.copy"), "data-tip": "tip.collab.copy" });
+      copy.addEventListener("click", () => navigator.clipboard && navigator.clipboard.writeText(s.link));
+      body.append(el("p", { text: t("collab.sharing", { folder: folderLabel(s.folder) }) }), el("p", { class: "muted small", text: t("collab.link.hint") }), el("code", { style: "word-break:break-all", text: s.link }), el("div", { class: "row" }, copy));
+      const list = el("ul", { class: "sec-list" });
+      for (const p of s.people || []) {
+        const li = el("li", {}, el("strong", { text: p.name }), el("span", { class: "muted small", text: ` ${p.email}` }));
+        if (!p.approved) {
+          const yes = el("button", { class: "primary small", text: t("collab.allow"), "data-tip": "tip.collab.allow" });
+          const no = el("button", { class: "ghost small", text: t("collab.refuse"), "data-tip": "tip.collab.refuse" });
+          yes.addEventListener("click", () => api("/api/collab/approve", { id: p.id, allow: true }).then(() => { $("modal-buttons").lastChild.click(); openCollab(); }).catch((err) => output(explain(err))));
+          no.addEventListener("click", () => api("/api/collab/approve", { id: p.id, allow: false }).then(() => { $("modal-buttons").lastChild.click(); openCollab(); }).catch((err) => output(explain(err))));
+          li.append(el("span", { class: "muted small", text: ` ${t("collab.waiting")} ` }), yes, no);
+        } else li.append(el("span", { class: "muted small", text: ` · ${t("collab.in")}` }));
+        list.append(li);
+      }
+      body.append(el("div", { class: "pub-sec", text: t("collab.people") }), (s.people || []).length ? list : el("p", { class: "muted small", text: t("collab.nobody") }));
+    } else {
+      body.append(el("p", { text: t(s.state === "joined" ? "collab.joined" : "collab.asking", { name: s.label }) }));
+      if (s.state === "joined") {
+        try {
+          const r = await collabDo({ t: "files" });
+          const list = el("ul", { class: "sec-list" });
+          for (const f of r.files.slice(0, 500)) {
+            const a = el("a", { href: "#", text: f });
+            a.addEventListener("click", (e) => { e.preventDefault(); $("modal-buttons").lastChild.click(); collabOpen(f); });
+            list.append(el("li", {}, a));
+          }
+          // A new file, made in the shared folder on the owner's computer.
+          const name = el("input", { type: "text", placeholder: "src/new-file.js", autocomplete: "off" });
+          const make = el("button", { class: "ghost small", text: t("collab.newfile"), "data-tip": "tip.collab.newfile" });
+          make.addEventListener("click", async () => { const path = name.value.trim(); if (!path) return; try { await collabDo({ t: "create", path }); $("modal-buttons").lastChild.click(); collabOpen(path); } catch (err) { output(explain(err)); } });
+          body.append(list, el("div", { class: "row" }, name, make));
+        } catch (err) { body.append(el("p", { class: "small warn", text: explain(err) })); }
+      }
+    }
+    const buttons = [{ label: t("ide.close"), ghost: true, value: null }];
+    if (s.role) buttons.unshift({ label: t(s.role === "host" ? "collab.stop" : "collab.leave"), danger: true, value: "stop" });
+    const go = await modal(t("collab.title"), body, buttons);
+    if (go === "stop") { await api("/api/collab/stop", {}).catch(() => {}); collabState = { role: null }; for (const tb of [...tabs]) if (tb.collab) closeTab(tb, true); output(t("collab.ended")); }
+  }
+  $("collab-btn").addEventListener("click", openCollab);
+
 
   // ---- models, folder, mode, limits ---------------------------------------------------------------------
   // The same picker as the chats (ui/modelpicker.js): grouped by where a model runs, with filters.
@@ -3064,6 +3459,100 @@
     const name = await askText(t("ide.agents.new"), t("ide.agents.new.ph"), "");
     if (!name) return;
     try { const r = await api("/api/projects/agents/new", { folder, name }); refreshTree(); openFile(r.path); } catch (err) { output(explain(err)); }
+  }
+  // ---- cloud agents: the agent on a machine BitPull rents, with this computer off (cloud.ts) ----
+  const cloudErr = (err) => {
+    const code = String(err?.message || err || "").split(":")[0].trim();
+    const known = t(`cloud.err.${code}`);
+    return known && known !== `cloud.err.${code}` ? known : explain(err);
+  };
+  async function cloudBox() {
+    let list = [], quote = null;
+    try { [list, quote] = await Promise.all([api("/api/cloud/list", {}).then((r) => r.agents), api("/api/cloud/quote", {})]); } catch (err) { return output(cloudErr(err)); }
+    const rows = list.map((a) => el("div", { class: "ap-run" },
+      el("b", { text: `${a.title}` }), " ",
+      el("span", { class: "muted small", text: `· ${t(`cloud.st.${a.status}`)} · ${a.repo || t("cloud.copy")}${a.credits ? ` · ${a.credits} cr` : ""}` }), " ",
+      el("button", { class: "ghost", "data-tip": "tip.cloud.open", text: t("cloud.open"), onclick: () => { $("modal").hidden = true; cloudView(a.id); } })));
+    const head = el("p", { class: "muted small", text: quote ? (quote.available ? t("cloud.about", { n: quote.creditsPerHour, paid: Math.floor(quote.paidCredits) }) : t("cloud.off")) : "" });
+    const choice = await modal(t("cloud.title"), [head, ...(rows.length ? rows : [el("p", { class: "muted", text: t("cloud.none") })])], [
+      { label: t("ide.close"), ghost: true, value: null },
+      ...(quote?.available && session ? [{ label: t("cloud.handoff"), ghost: true, value: "handoff" }] : []),
+      ...(quote?.available ? [{ label: t("cloud.new"), value: "new" }] : []),
+    ]);
+    if (choice === "new") return cloudNew(null, quote);
+    if (choice === "handoff") return cloudNew(session, quote);
+  }
+  /** A new cloud agent; with `from` an agent of this computer moves to the cloud with its conversation (handoff). */
+  async function cloudNew(from, quote) {
+    quote = quote || (await api("/api/cloud/quote", {}).catch(() => null));
+    if (!quote?.available) return output(t("cloud.off"));
+    const prompt = el("textarea", { rows: 4, placeholder: t("cloud.prompt"), "aria-label": t("cloud.prompt") });
+    if (from) prompt.value = t("cloud.handoff.prompt");
+    const src = el("select", { "aria-label": t("cloud.from"), "data-tip": "tip.cloud.from" },
+      el("option", { value: "github", text: t("cloud.from.github") }), el("option", { value: "copy", text: t("cloud.from.copy") }));
+    if (from || !quote.github.installations.length) src.value = "copy";
+    const pr = el("input", { type: "checkbox", checked: true });
+    const auto = el("input", { type: "checkbox" });
+    const snap = el("select", { "aria-label": t("cloud.snapshot") }, el("option", { value: "", text: t("cloud.snapshot.none") }), ...quote.snapshots.filter((s) => s.ready).map((s) => el("option", { value: s.id, text: `${s.name} (${s.repo})` })));
+    const saveSnap = el("input", { type: "text", placeholder: t("cloud.snapshot.save"), "aria-label": t("cloud.snapshot.save") });
+    const setup = el("input", { type: "text", placeholder: t("cloud.setup"), "aria-label": t("cloud.setup") });
+    const gh = quote.github.configured && !quote.github.installations.length ? el("p", { class: "small" }, t("cloud.github.connect"), " ", el("button", { class: "ghost", "data-tip": "tip.cloud.github", text: t("cloud.github.button"), onclick: async () => { const g = await api("/api/cloud/github", {}).catch(() => null); if (g?.installUrl) window.open(g.installUrl, "_blank"); } })) : null;
+    const choice = await modal(from ? t("cloud.handoff") : t("cloud.new"), [
+      el("p", { class: "muted small", text: t("cloud.new.hint", { n: quote.creditsPerHour }) }), prompt,
+      el("label", { class: "small" }, `${t("cloud.from")} `, src), gh,
+      el("label", { class: "small", "data-tip": "tip.cloud.pr" }, pr, ` ${t("cloud.pr")}`),
+      el("label", { class: "small", "data-tip": "tip.cloud.autopilot" }, auto, ` ${t("cloud.autopilot")}`),
+      el("label", { class: "small" }, `${t("cloud.snapshot")} `, snap), saveSnap, setup,
+    ], [{ label: t("pj.no"), ghost: true, value: null }, { label: t("cloud.start"), value: "go" }]);
+    if (choice !== "go" || !prompt.value.trim()) return;
+    const m = await modelForOneAnswer();
+    if (!m) return;
+    output(t("cloud.starting"));
+    try {
+      const r = await api("/api/cloud/start", {
+        folder, prompt: prompt.value.trim(), from: src.value, model: m.model, paid: m.paid, rented: m.rented,
+        createPr: src.value === "github" && pr.checked, autopilot: src.value === "github" && pr.checked && auto.checked,
+        ...(snap.value ? { snapshotId: snap.value } : {}), ...(saveSnap.value.trim() ? { saveSnapshot: saveSnap.value.trim() } : {}), ...(setup.value.trim() ? { setup: setup.value.trim() } : {}),
+        ...(from ? { session: from.id } : {}),
+      });
+      cloudView(r.id);
+    } catch (err) { output(cloudErr(err)); }
+  }
+  /** One cloud agent: what it does, live; write to it, stop it, bring its work here. */
+  async function cloudView(id) {
+    const log = el("pre", { class: "qc-pre", text: "…" });
+    const status = el("p", { class: "small" });
+    const msg = el("input", { type: "text", placeholder: t("cloud.message"), "aria-label": t("cloud.message") });
+    let after = 0, lines = [], agent = null, open = true;
+    const poll = async () => {
+      try {
+        const r = await api("/api/cloud/state", { id, after });
+        agent = r.agent;
+        for (const e of r.events) { lines.push(e.kind === "user" ? `> ${e.text}` : e.text); after = e.seq; }
+        lines = lines.slice(-300);
+        log.textContent = lines.join("\n") || "…";
+        log.scrollTop = log.scrollHeight;
+        status.textContent = `${t(`cloud.st.${agent.status}`)}${agent.result?.prUrl ? ` · ${agent.result.prUrl}` : agent.result?.branch ? ` · ${agent.result.branch}` : ""} · ${agent.credits} cr`;
+      } catch {}
+      if (open) setTimeout(poll, 3000);
+    };
+    poll();
+    const choice = await modal(t("cloud.title"), [status, log, msg], [
+      { label: t("ide.close"), ghost: true, value: null },
+      { label: t("cloud.stop"), ghost: true, value: "stop" },
+      { label: t("cloud.back"), ghost: true, value: "back" },
+      { label: t("cloud.send"), value: () => (msg.value.trim() ? `send:${msg.value.trim()}` : null) },
+    ]);
+    open = false;
+    try {
+      if (choice === "stop") { await api("/api/cloud/stop", { id }); output(t("cloud.stopped")); }
+      else if (choice === "back") {
+        if (agent?.result?.prUrl) window.open(agent.result.prUrl, "_blank");
+        const r = await api("/api/cloud/bring-back", { folder, id });
+        output(t("cloud.back.done", { branch: r.branch }));
+        showSide("git");
+      } else if (typeof choice === "string" && choice.startsWith("send:")) { await api("/api/cloud/send", { id, text: choice.slice(5) }); return cloudView(id); }
+    } catch (err) { output(cloudErr(err)); }
   }
   /** An agent that works for hours: on with the window closed, the computer kept awake, a notification at the end. */
   async function newBackgroundAgent() {
@@ -3494,7 +3983,7 @@
   const jsonc = (text) => JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m, str) => str || "").replace(/,(\s*[}\]])/g, "$1"));
   function extensionsOpened() {
     for (const b of document.querySelectorAll("[data-ext-tab]")) b.classList.toggle("on", b.dataset.extTab === extTab);
-    $("ext-q").placeholder = t(extTab === "mcp" ? "ide.ext.mcp.search" : "ide.ext.search");
+    $("ext-q").placeholder = t(extTab === "mcp" ? "ide.ext.mcp.search" : extTab === "conn" ? "conn.search" : "ide.ext.search");
     loadExtTab();
   }
   for (const b of document.querySelectorAll("[data-ext-tab]")) b.addEventListener("click", () => { extTab = b.dataset.extTab; extensionsOpened(); });
@@ -3510,6 +3999,18 @@
         const have = new Map(inst.extensions.map((e) => [e.id, e]));
         extInfo(r.results.length ? "" : t("ide.ext.none"));
         for (const e of r.results) ul.append(extRow(e, have.has(e.id)));
+      } else if (extTab === "conn") {
+        const r = await api("/api/connectors");
+        const ql = q.toLowerCase();
+        const list = r.connectors.filter((c) => !ql || c.name.toLowerCase().includes(ql) || t(`conn.cat.${c.category}`).toLowerCase().includes(ql));
+        extInfo(list.length ? t("conn.hint") : t("ide.ext.none"));
+        const add = el("button", { class: "ghost small", "data-tip": "tip.conn.address", text: t("conn.address") });
+        add.addEventListener("click", connectorByAddress);
+        ul.append(el("li", { class: "ext-row" }, el("span", { class: "grow" }), add));
+        for (const cat of [...new Set(list.map((c) => c.category))]) {
+          ul.append(el("li", { class: "sub-head", text: t(`conn.cat.${cat}`) }));
+          for (const c of list.filter((x) => x.category === cat)) ul.append(connectorRow(c));
+        }
       } else if (extTab === "mcp") {
         const [r, inst] = await Promise.all([api("/api/mcp/search", { query: q }), api("/api/mcp")]);
         extInfo(r.servers.length ? t("ide.ext.mcp.hint") : t("ide.ext.none"));
@@ -3591,6 +4092,59 @@
       loadExtTab();
     } catch (err) { extInfo(explain(err)); }
   }
+  /** After a login was opened in the browser: waits for it to come back, then says so. */
+  async function waitLogin(name, title) {
+    extInfo(t("conn.waiting", { name: title }));
+    for (let n = 0; n < 150; n++) {
+      await new Promise((ok) => setTimeout(ok, 2000));
+      try {
+        const r = await api("/api/mcp");
+        if (r.integrations.some((i) => i.name === name && i.loggedIn)) { extInfo(t("conn.done", { name: title })); loadExtTab(); return; }
+      } catch {}
+      if (extTab !== "conn" && extTab !== "installed") return;
+    }
+    extInfo(t("conn.failed"));
+  }
+  const connectorResult = (r) => {
+    if (r.loginUrl) {
+      waitLogin(r.name, r.title);
+      return;
+    }
+    extInfo(t("ide.ext.mcp.added.ok", { name: r.title }));
+    loadExtTab();
+  };
+  function connectorRow(c) {
+    const badge = t(`conn.auth.${c.auth}`);
+    const btn = el("button", { class: c.added ? "ghost small" : "primary small", "data-tip": c.added && c.auth === "oauth" ? "tip.conn.relogin" : "tip.conn.add", text: t(c.added ? (c.auth === "oauth" && !c.loggedIn ? "conn.login" : "conn.added") : "conn.add") });
+    btn.disabled = c.added && !(c.auth === "oauth" && !c.loggedIn);
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      let key;
+      if (c.auth === "key") {
+        const input = el("input", { type: "password", autocomplete: "off" });
+        const link = el("a", { href: c.keyUrl, target: "_blank", rel: "noopener", text: t("conn.key.where") });
+        const ok = await modal(t("ide.ext.mcp.add.title", { name: c.name }), [el("label", { class: "mcp-field" }, el("span", { text: t("conn.key") }), input), link, el("p", { class: "muted small", text: t("ide.ext.mcp.privacy") })], [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.add"), value: true }]);
+        if (!ok) return;
+        key = input.value;
+      }
+      btn.disabled = true;
+      try { connectorResult(c.added ? await api("/api/connectors/login", { name: c.id }) : await api("/api/connectors/add", { id: c.id, key })); } catch (err) { extInfo(explain(err)); btn.disabled = false; }
+    });
+    let host = "";
+    try { host = new URL(c.url).hostname; } catch {}
+    return el("li", { class: "ext-row" }, el("span", { class: "ext-icon blank" }, codicon("plug")),
+      el("div", { class: "ext-body" }, el("div", { class: "ext-title" }, el("strong", { text: c.name }), el("span", { class: "muted small", text: ` ${host}` })),
+        el("div", { class: "ext-meta" }, el("span", { class: "muted small", text: badge }), el("span", { class: "grow" }), btn)));
+  }
+  /** Any MCP server by its address, as a custom connector: a login at the service, a key, or nothing. */
+  async function connectorByAddress() {
+    const url = el("input", { type: "url", placeholder: "https://…/mcp", autocomplete: "off" });
+    const title = el("input", { type: "text", autocomplete: "off", placeholder: t("ide.ext.mcp.optional") });
+    const key = el("input", { type: "password", autocomplete: "off", placeholder: t("ide.ext.mcp.optional") });
+    const ok = await modal(t("conn.address"), [el("label", { class: "mcp-field" }, el("span", { text: t("conn.address.url") }), url), el("label", { class: "mcp-field" }, el("span", { text: t("conn.address.name") }), title), el("label", { class: "mcp-field" }, el("span", { text: t("conn.key") }), el("span", { class: "muted small", text: t("conn.address.keyhint") }), key), el("p", { class: "muted small", text: t("ide.ext.mcp.privacy") })], [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.add"), value: true }]);
+    if (!ok) return;
+    try { connectorResult(await api("/api/connectors/address", { url: url.value, title: title.value, key: key.value })); } catch (err) { extInfo(explain(err)); }
+  }
   function integrationRow(i) {
     const on = el("input", { type: "checkbox", checked: i.enabled, "data-tip": "tip.ide.ext.mcp.enabled" });
     const ask = el("input", { type: "checkbox", checked: i.ask, "data-tip": "tip.ide.ext.mcp.ask" });
@@ -3599,12 +4153,14 @@
     ask.addEventListener("change", () => upd({ ask: ask.checked }));
     const test = el("button", { class: "ghost small", "data-tip": "tip.ide.ext.mcp.test", text: t("ide.ext.mcp.test") });
     test.addEventListener("click", async () => { test.disabled = true; extInfo(t("ide.ext.loading")); try { const r = await api("/api/mcp/test", { name: i.name }); extInfo(t("ide.ext.mcp.tools", { name: i.title, n: r.tools.length, list: r.tools.slice(0, 8).map((x) => x.name).join(", ") })); } catch (err) { extInfo(explain(err)); } test.disabled = false; });
+    const relog = i.kind === "http" && !i.keys.length ? el("button", { class: "ghost small", "data-tip": "tip.conn.relogin", text: t(i.loggedIn ? "conn.relogin" : "conn.login") }) : null;
+    relog?.addEventListener("click", async () => { try { connectorResult(await api("/api/connectors/login", { name: i.name })); } catch (err) { extInfo(explain(err)); } });
     const del = el("button", { class: "ghost small", "data-tip": "tip.ide.ext.mcp.remove", text: t("ide.ext.uninstall") });
     del.addEventListener("click", async () => { if (await confirmBox(t("ide.ext.mcp.remove"), i.title, t("ide.ext.uninstall"), true)) { await upd({ remove: true }); loadExtTab(); } });
     return el("li", { class: "ext-row" }, el("span", { class: "ext-icon blank" }, codicon("plug")),
       el("div", { class: "ext-body" }, el("div", { class: "ext-title" }, el("strong", { text: i.title }), el("span", { class: "muted small", text: ` ${i.name}` })),
         el("div", { class: "ext-desc muted small", text: i.command || i.url || "" }),
-        el("div", { class: "ext-meta" }, el("label", { class: "small" }, on, ` ${t("ide.ext.mcp.on")}`), el("label", { class: "small" }, ask, ` ${t("ide.ext.mcp.askeach")}`), el("span", { class: "grow" }), test, del)));
+        el("div", { class: "ext-meta" }, el("label", { class: "small" }, on, ` ${t("ide.ext.mcp.on")}`), el("label", { class: "small" }, ask, ` ${t("ide.ext.mcp.askeach")}`), el("span", { class: "grow" }), relog, test, del)));
   }
 
   // ---- what the installed extensions declare, applied to the editor ---------------------------------------
@@ -4064,6 +4620,12 @@
     debug: (desc) => ask(`${PROMPTS.debug}${desc ? ` The problem: ${desc}` : ""}`),
     tasks: () => showTerminal(),
     "best-of": (text) => bestOfStart(text),
+    cloud: () => cloudBox(),
+    multitask: async (text) => {
+      if (!text) return say(t("qc.multitask.empty"), "warn");
+      if (!(await ensureAgent())) return;
+      try { renderAgent(await api("/api/projects/send", { id: session.id, text, multitask: true, ...editorContext() })); } catch (err) { output(explain(err)); say(explain(err), "warn"); }
+    },
     loop: (args) => {
       if (/^stop$/i.test(args) || (!args && loopTimer)) { clearInterval(loopTimer); loopTimer = null; return say(t("qc.loop.stopped"), "info"); }
       const m = /^(\d+)\s*([smh])\b\s*([\s\S]*)$/i.exec(args);

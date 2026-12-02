@@ -40,6 +40,7 @@ const BUILTIN: TuiCommand[] = [
   { name: "debug", args: "[problem]", desc: "find the cause of a problem step by step" },
   { name: "init", desc: "write an instruction file for this project (BITPULL.md)" },
   { name: "plan", args: "[description]", desc: "plan first, without changing files" },
+  { name: "multitask", args: "<request>", desc: "split a big request among sub-agents working at the same time, each in its own copy" },
   { name: "compact", args: "[focus]", desc: "summarise the conversation to make room" },
   { name: "btw", args: "<question>", desc: "a side question, kept out of the conversation", immediate: true },
   { name: "recap", desc: "what was done and what is left", immediate: true },
@@ -341,10 +342,10 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
     }
   }
 
-  async function send(text: string) {
+  async function send(text: string, multitask = false) {
     if (!session && !(await open())) return;
     try {
-      await pm.send({ id: session!.id, text });
+      await pm.send({ id: session!.id, text, ...(multitask ? { multitask: true } : {}) });
       await follow();
     } catch (err) {
       tui.print(c.red((err as Error).message));
@@ -401,6 +402,9 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
           await setMode("ask");
           if (arg) return send(`Make a plan, step by step, before changing anything: ${arg}`);
           return tui.print(result("mode: ask. The agent asks before every change."));
+        case "multitask":
+          if (!arg) return tui.print(c.gray("  Write the request after /multitask."));
+          return send(arg, true);
         case "review":
         case "security-review":
         case "simplify":

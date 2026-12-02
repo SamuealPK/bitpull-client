@@ -46,6 +46,7 @@
     <div class="grow"></div>
     <button class="tb" id="toggle-side" data-tip="tip.ide.toggle.side" data-icon="layout-left"></button>
     <button class="tb" id="toggle-panel" data-tip="tip.ide.toggle.panel" data-icon="layout-bottom"></button>
+    <button class="tb" id="collab-btn" data-tip="tip.collab.open"><span data-icon="organization"></span><span data-i18n="collab.open"></span></button>
     <button class="tb publish" id="publish-btn" data-tip="tip.ide.publish"><span data-icon="rocket"></span><span data-i18n="ide.publish"></span></button>
     <button class="tb" id="toggle-preview" data-tip="tip.ide.toggle.preview" data-icon="browser"></button>
     <button class="tb" id="toggle-agent" data-tip="tip.ide.toggle.agent" data-icon="layout-right"></button>
@@ -88,7 +89,7 @@
         <div class="pad">
           <div id="git-branch" class="muted small"></div>
           <textarea id="git-message" rows="2" data-i18n-placeholder="ide.git.message"></textarea>
-          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-ai-message" data-i18n="ide.git.ai" data-tip="tip.ide.git.ai"></button><button class="ghost" id="git-ai-pr" data-i18n="ide.git.pr" data-tip="tip.ide.git.pr"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
+          <div class="row"><button class="primary grow" id="git-commit" data-i18n="ide.git.commit" data-tip="tip.ide.git.commit"></button><button class="ghost" id="git-ai-message" data-i18n="ide.git.ai" data-tip="tip.ide.git.ai"></button><button class="ghost" id="git-ai-pr" data-i18n="ide.git.pr" data-tip="tip.ide.git.pr"></button><button class="ghost" id="git-autopilot" data-i18n="ide.ap" data-tip="tip.ide.ap"></button><button class="ghost" id="git-push" data-i18n="ide.git.push" data-tip="tip.ide.git.push"></button></div>
         </div>
         <div class="sub-head" data-i18n="ide.git.staged"></div>
         <ul id="git-staged" class="list"></ul>
@@ -102,6 +103,7 @@
           <div class="field"><span class="codicon">&#xea6d;</span><input type="text" id="ext-q" data-i18n-placeholder="ide.ext.search"></div>
           <div class="seg" role="tablist">
             <button class="on" data-ext-tab="market" data-i18n="ide.ext.market" data-tip="tip.ide.ext.market"></button>
+            <button data-ext-tab="conn" data-i18n="conn.tab" data-tip="tip.conn.tab"></button>
             <button data-ext-tab="mcp" data-i18n="ide.ext.mcp" data-tip="tip.ide.ext.mcp"></button>
             <button data-ext-tab="installed" data-i18n="ide.ext.installed" data-tip="tip.ide.ext.installed"></button>
           </div>

@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { GPU_CLASSES, isGpuClass, MANIFEST_FILE } from "@bitpull/core";
 import { ApiError, CoordinatorClient } from "./client.js";
-import { bitpullHome, loadConfig, localApiKey, saveConfig, type Config } from "./config.js";
+import { authorisedFolder, bitpullHome, loadConfig, localApiKey, saveConfig, type Config } from "./config.js";
 import { startControlServer } from "./control.js";
 import { autoSetupCompletion } from "./complete.js";
 import { runMcpStdio } from "./mcp.js";
@@ -80,6 +80,16 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
                                   reviews every pull request (needs a robot token, BITPULL_TOKEN); --fix proposes
                                   a fix for each finding, applied and committed after a yes (--no-commit);
                                   --describe writes the pull request's title and description, --create opens it
+  bitpull cloud "request"         a cloud agent: the agent on a machine BitPull rents, with this computer off (bought
+                                  credits per hour); --copy sends what is here (uncommitted changes too) instead of
+                                  the pushed GitHub branch, --pr opens a pull request, --autopilot follows it until
+                                  merged, --model <name>, --snapshot <id>, --save-snapshot <name>, --setup "<cmd>"
+  bitpull cloud list | logs <id> | send <id> "text" | stop <id> | pull <id>   follow it, write to it, stop it,
+                                  bring its result here as branch bitpull/cloud-<id>
+  bitpull autopilot [pr]          keeps a GitHub pull request under control until it is merged: failed checks,
+                                  conflicts and new comments are fixed by the agent in a copy of the branch, pushed
+                                  and answered on the pull request (needs "gh"); --model <name>, --mode edits|auto,
+                                  --every <seconds> (120), --rounds <n> (10), --hours <n> (24), --yes, --json
   bitpull agent list|new|run      agents written as files of the project (.bitpull/agents/<name>.md): list them,
                                   write a first one, or run one here (--model <name>); webhooks that start them
                                   on this computer are added in Projects
@@ -525,6 +535,69 @@ async function main(argv: string[]): Promise<void> {
       }
       await runReview(ctx, { pr: opt("--pr"), base: opt("--base"), model: opt("--model"), security: words.includes("--security"), post: words.includes("--post"), yes: words.includes("--yes"), fix: words.includes("--fix"), commit: !words.includes("--no-commit"), describe: words.includes("--describe") || words.includes("--create"), create: words.includes("--create") });
       process.exit(0);
+    }
+    case "cloud-workspace": {
+      // Only on a BitPull cloud machine for "BitPull in the browser" (cloudworkspace.ts).
+      const { cloudWorkspaceMain } = await import("./cloudworkspace.js");
+      process.exit(await cloudWorkspaceMain());
+    }
+    case "cloud-worker": {
+      // Only on a BitPull cloud machine (cloudworker.ts): its token and agent come from its environment.
+      const { cloudWorkerMain } = await import("./cloudworker.js");
+      process.exit(await cloudWorkerMain());
+    }
+    case "cloud": {
+      requireLogin(cfg);
+      const words = [arg, ...rest].filter((x): x is string => x !== undefined);
+      const opt = (n: string) => ((i) => (i >= 0 ? words[i + 1] : undefined))(words.indexOf(n));
+      const sub = words[0];
+      const c = ctx.client;
+      if (!sub || sub === "list") {
+        const { agents } = await c.cloud("GET", "");
+        console.log(agents.length ? agents.map((a: any) => `${a.id}  ${a.status.padEnd(9)}  ${a.repo ?? "copy"}  ${a.result?.prUrl ?? a.result?.branch ?? ""}  ${a.title}`).join("\n") : 'No cloud agents. Start one with: bitpull cloud "what to do"');
+        return;
+      }
+      if (sub === "logs") {
+        let after = 0;
+        for (;;) {
+          const r = await c.cloud("GET", `/${encodeURIComponent(words[1] ?? "")}?after=${after}`);
+          for (const e of r.events) { console.log(e.kind === "user" ? `> ${e.text}` : e.text); after = e.seq; }
+          if (r.agent.endedAt || !words.includes("--follow")) return;
+          await new Promise((res) => setTimeout(res, 3000));
+        }
+      }
+      if (sub === "send") { await c.cloud("POST", `/${encodeURIComponent(words[1] ?? "")}/message`, { text: words.slice(2).join(" ") }); console.log("Sent."); return; }
+      if (sub === "stop") { await c.cloud("POST", `/${encodeURIComponent(words[1] ?? "")}/stop`, {}); console.log("Stopping: the agent saves its work and the machine shuts down."); return; }
+      if (sub === "pull") {
+        const { bringBack } = await import("./cloud.js");
+        const r = await bringBack(c, process.cwd(), words[1] ?? "");
+        console.log(`The work is here as branch ${r.branch}${r.prUrl ? ` (pull request ${r.prUrl})` : ""}. Look at it, then: git merge ${r.branch}`);
+        return;
+      }
+      const valued = new Set(["--model", "--snapshot", "--save-snapshot", "--setup"]);
+      const prompt = words.filter((w, i) => !w.startsWith("--") && !valued.has(words[i - 1] ?? "")).join(" ").trim();
+      if (!prompt) throw new Error('Usage: bitpull cloud "what to do" [--copy] [--pr] [--autopilot] [--model <name>] [--snapshot <id>] [--save-snapshot <name>] [--setup "<cmd>"]');
+      const folder = await authorisedFolder(cfg, process.cwd());
+      if (!folder) throw new Error(`This folder is not authorised for BitPull: ${process.cwd()}. Run "bitpull allow ." first.`);
+      const { pickModel, termModels } = await import("./termchat.js");
+      const m = pickModel(await termModels(ctx), opt("--model"));
+      if (!m) throw new Error("No model you can use right now.");
+      const { startCloudAgent } = await import("./cloud.js");
+      const r = await startCloudAgent(c, { folder, prompt, from: words.includes("--copy") ? "copy" : "github", model: m.model, modelName: m.name, paid: m.paid, rented: !!m.rented, createPr: words.includes("--pr"), autopilot: words.includes("--autopilot"), snapshotId: opt("--snapshot"), saveSnapshot: opt("--save-snapshot"), setup: opt("--setup") });
+      console.log(`Cloud agent ${r.id} started (${r.from === "copy" ? "copy of this folder" : r.repo}). Follow it: bitpull cloud logs ${r.id} --follow`);
+      return;
+    }
+    case "autopilot": {
+      requireLogin(cfg);
+      // bitpull autopilot [pr] [--model <name>] [--mode edits|auto] [--every <s>] [--rounds <n>] [--hours <n>] [--yes] [--json] [--allow-folder]
+      const words = [arg, ...rest].filter((x): x is string => x !== undefined);
+      const opt = (n: string) => ((i) => (i >= 0 ? words[i + 1] : undefined))(words.indexOf(n));
+      const valued = new Set(["--model", "--mode", "--every", "--rounds", "--hours"]);
+      const pr = words.find((w, i) => !w.startsWith("--") && !valued.has(words[i - 1] ?? ""));
+      const mode = opt("--mode") ?? "edits";
+      if (mode !== "edits" && mode !== "auto") throw new Error("--mode is edits or auto");
+      const { runAutopilotCli } = await import("./autopilot.js");
+      process.exit(await runAutopilotCli(cfg, ctx, { pr, model: opt("--model"), mode, everySec: Number(opt("--every") ?? 120), maxRounds: Number(opt("--rounds") ?? 10), hours: Number(opt("--hours") ?? 24), yes: words.includes("--yes"), json: words.includes("--json"), allowFolder: words.includes("--allow-folder") }));
     }
     case "register":
     case "login": {

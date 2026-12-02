@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { auth, UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { randomBytes } from "node:crypto";
+import { CONNECTORS, type Connector } from "./connectorcatalog.js";
 import { bitpullHome } from "./config.js";
 import { cleanEnv } from "./projects.js";
 import { ToolError } from "./tools.js";
@@ -38,6 +42,10 @@ export interface Integration {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  /** The person's own login at the service (OAuth): kept only here, never sent to BitPull or a model. */
+  oauth?: { client?: OAuthClientInformationMixed; tokens?: OAuthTokens; verifier?: string; redirect?: string };
+  /** From the connectors' catalog. */
+  connector?: string;
   enabled: boolean;
   /** Each use waits for the person's yes (default). */
   ask: boolean;
@@ -99,6 +107,8 @@ export const publicView = (i: Integration) => ({
   command: i.command ? [i.command, ...(i.args ?? [])].join(" ") : undefined,
   url: i.url,
   keys: Object.keys({ ...(i.env ?? {}), ...(i.headers ?? {}) }),
+  connector: i.connector,
+  loggedIn: i.kind === "http" ? !!i.oauth?.tokens : undefined,
   enabled: i.enabled,
   ask: i.ask,
 });
@@ -169,9 +179,15 @@ async function client(i: Integration): Promise<Client> {
   const c = new Client({ name: "bitpull-projects", version: "1.0.0" });
   const transport =
     i.kind === "http"
-      ? new StreamableHTTPClientTransport(new URL(i.url!), { requestInit: { headers: i.headers ?? {} } })
+      ? new StreamableHTTPClientTransport(new URL(i.url!), { requestInit: { headers: i.headers ?? {} }, authProvider: Object.keys(i.headers ?? {}).length ? undefined : new StoredLogin(i.name, false) })
       : new StdioClientTransport({ command: i.command!, args: i.args ?? [], env: { ...(cleanEnv() as Record<string, string>), ...(i.env ?? {}) }, stderr: "ignore" });
-  await Promise.race([c.connect(transport), new Promise((_, ko) => setTimeout(() => ko(new ToolError("integration_unreachable")), 60_000))]);
+  try {
+    await Promise.race([c.connect(transport), new Promise((_, ko) => setTimeout(() => ko(new ToolError("integration_unreachable")), 60_000))]);
+  } catch (err) {
+    await c.close().catch(() => {});
+    if (err instanceof UnauthorizedError || /unauthori[sz]ed|401/i.test(String((err as Error).message))) throw new ToolError("integration_needs_login");
+    throw err;
+  }
   clients.set(i.name, { client: c, used: Date.now() });
   return c;
 }
@@ -212,4 +228,183 @@ export async function testIntegration(name: string) {
   const c = await client(i);
   const r = await c.listTools();
   return { tools: r.tools.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 200) })) };
+}
+
+// ---- connectors: the person's own login at the service (OAuth 2.1 with PKCE) ----------------------------
+//
+// BitPull registers itself with the service on its own (dynamic client registration) with this computer's
+// address as the return address, opens the service's login page in the browser, and keeps the tokens in
+// ~/.bitpull/integrations.json (only readable by the person). Nothing passes through BitPull's server.
+
+let returnBase = "";
+/** The panel's own address on this computer, for the services to send the browser back to. */
+export function setLoginReturn(base: string) {
+  returnBase = base.replace(/\/$/, "");
+}
+const RETURN_PATH = "/oauth/mcp/callback";
+const pending = new Map<string, { name: string; at: number }>();
+const PENDING_MS = 15 * 60_000;
+
+class StoredLogin implements OAuthClientProvider {
+  /** The page the service asked to open, when a login is needed. */
+  loginUrl?: URL;
+  private stateValue?: string;
+  constructor(
+    private readonly name: string,
+    private readonly interactive: boolean,
+  ) {}
+  get redirectUrl() {
+    return `${returnBase}${RETURN_PATH}`;
+  }
+  get clientMetadata(): OAuthClientMetadata {
+    return { client_name: "BitPull", client_uri: "https://bitpull.cloud", redirect_uris: [this.redirectUrl], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" };
+  }
+  state() {
+    this.stateValue = randomBytes(24).toString("base64url");
+    pending.set(this.stateValue, { name: this.name, at: Date.now() });
+    return this.stateValue;
+  }
+  private async entry() {
+    return (await integrations()).find((x) => x.name === this.name);
+  }
+  private async change(f: (o: NonNullable<Integration["oauth"]>) => void) {
+    const list = await integrations();
+    const i = list.find((x) => x.name === this.name);
+    if (!i) return;
+    i.oauth = i.oauth ?? {};
+    f(i.oauth);
+    await save(list);
+  }
+  async clientInformation() {
+    const o = (await this.entry())?.oauth;
+    // Registered for another return address (the panel moved to another port): registered again.
+    if (!o?.client || o.redirect !== this.redirectUrl) return undefined;
+    return o.client;
+  }
+  async saveClientInformation(c: OAuthClientInformationMixed) {
+    await this.change((o) => {
+      o.client = c;
+      o.redirect = this.redirectUrl;
+    });
+  }
+  async tokens() {
+    return (await this.entry())?.oauth?.tokens;
+  }
+  async saveTokens(t: OAuthTokens) {
+    await this.change((o) => {
+      o.tokens = t;
+    });
+  }
+  redirectToAuthorization(url: URL) {
+    if (!this.interactive) throw new ToolError("integration_needs_login");
+    this.loginUrl = url;
+  }
+  async saveCodeVerifier(v: string) {
+    await this.change((o) => {
+      o.verifier = v;
+    });
+  }
+  async codeVerifier() {
+    const v = (await this.entry())?.oauth?.verifier;
+    if (!v) throw new ToolError("integration_needs_login");
+    return v;
+  }
+  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
+    await this.change((o) => {
+      if (scope === "all" || scope === "client") delete o.client;
+      if (scope === "all" || scope === "tokens") delete o.tokens;
+      if (scope === "all" || scope === "verifier") delete o.verifier;
+    });
+  }
+}
+
+/** The catalog, with what is already connected. */
+export async function connectorList() {
+  const have = new Map((await integrations()).map((i) => [i.connector ?? "", i]));
+  return CONNECTORS.map((c) => ({ ...c, added: have.has(c.id), loggedIn: have.get(c.id)?.oauth?.tokens ? true : c.auth === "oauth" ? false : undefined }));
+}
+
+/**
+ * Starts the login at the service: the address of its login page, to open in the browser. The connection is
+ * finished by `finishLogin` when the browser comes back to this computer.
+ */
+export async function login(name: string): Promise<{ name: string; title: string; loginUrl?: string; connected?: boolean }> {
+  if (!returnBase) throw new ToolError("integration_unreachable");
+  const i = (await integrations()).find((x) => x.name === name);
+  if (!i || i.kind !== "http" || !i.url) throw new ToolError("integration_not_found");
+  for (const [k, v] of pending) if (Date.now() - v.at > PENDING_MS) pending.delete(k);
+  const p = new StoredLogin(name, true);
+  let r: string;
+  try {
+    r = await auth(p, { serverUrl: i.url });
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw new ToolError(`integration_login_failed: ${String((err as Error).message).slice(0, 200)}`);
+  }
+  await closeClient(name);
+  if (r === "AUTHORIZED") return { name, title: i.title, connected: true };
+  if (!p.loginUrl) throw new ToolError("integration_login_failed");
+  return { name, title: i.title, loginUrl: p.loginUrl.toString() };
+}
+
+/** The browser came back from the service's login: the code is exchanged for the person's tokens. */
+export async function finishLogin(state: string, code: string): Promise<string> {
+  const p = pending.get(state);
+  pending.delete(state);
+  if (!p || Date.now() - p.at > PENDING_MS || !code) throw new ToolError("integration_login_failed");
+  const i = (await integrations()).find((x) => x.name === p.name);
+  if (!i?.url) throw new ToolError("integration_not_found");
+  try {
+    const r = await auth(new StoredLogin(p.name, false), { serverUrl: i.url, authorizationCode: code });
+    if (r !== "AUTHORIZED") throw new Error("not authorised");
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw new ToolError(`integration_login_failed: ${String((err as Error).message).slice(0, 200)}`);
+  }
+  await closeClient(p.name);
+  return i.title;
+}
+
+/** Adds a connector of the catalog (with its key, for the few that use one) and, if it needs it, starts its login. */
+export async function addConnector(b: { id?: unknown; key?: unknown }) {
+  const c = CONNECTORS.find((x) => x.id === b.id);
+  if (!c) throw new ToolError("integration_not_found");
+  const key = typeof b.key === "string" ? b.key.trim() : "";
+  if (c.auth === "key" && (!key || key.length > 4000 || /[\r\n]/.test(key))) throw new ToolError("integration_needs_key");
+  return addRemote(c, c.auth === "key" ? { [c.header!]: `${c.prefix ?? ""}${key}` } : {});
+}
+
+/** Any MCP server by its address (https), as Claude's "custom connector": login, key or nothing. */
+export async function addByAddress(b: { url?: unknown; title?: unknown; header?: unknown; key?: unknown }) {
+  let url: URL;
+  try {
+    url = new URL(String(b.url ?? "").trim());
+  } catch {
+    throw new ToolError("integration_bad_address");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || String(b.url).length > 500) throw new ToolError("integration_bad_address");
+  const title = (typeof b.title === "string" && b.title.trim() ? b.title.trim() : url.hostname).slice(0, 60);
+  const header = typeof b.header === "string" && /^[A-Za-z][\w-]{0,60}$/.test(b.header) ? b.header : "Authorization";
+  const key = typeof b.key === "string" ? b.key.trim() : "";
+  if (key.length > 4000 || /[\r\n]/.test(key)) throw new ToolError("integration_needs_key");
+  const value = key && header === "Authorization" && !/^\w+ /.test(key) ? `Bearer ${key}` : key;
+  return addRemote({ id: "", name: title, category: "", url: url.toString(), auth: key ? "key" : "oauth" }, key ? { [header]: value } : {});
+}
+
+async function addRemote(c: Connector, headers: Record<string, string>) {
+  const name = c.id ? short(c.id) : `${short(new URL(c.url).hostname.replace(/^(mcp|api)\./, ""))}`;
+  const entry: Integration = { name, title: c.name, kind: "http", url: c.url, headers, connector: c.id || undefined, enabled: true, ask: true, addedAt: Date.now() };
+  const list = (await integrations()).filter((x) => x.name !== name);
+  list.push(entry);
+  await save(list);
+  await closeClient(name);
+  // A key or an open server: ready. Otherwise the login, if the service asks for one.
+  if (Object.keys(headers).length || c.auth === "open") return { ...publicView(entry), connected: true };
+  try {
+    return { ...publicView(entry), ...(await login(name)) };
+  } catch (err) {
+    // A server that wants no login answers "no authorization server": it is ready as it is.
+    if (/integration_login_failed: .*(authorization server|metadata|404|not found)/i.test(String((err as Error).message))) return { ...publicView(entry), connected: true };
+    throw err;
+  }
 }

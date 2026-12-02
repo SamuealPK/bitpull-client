@@ -13,7 +13,7 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function start(git = true) {
+async function start(git = true, custom?: (r: Parameters<NonNullable<ProjectOptions["model"]>>[0], saw: string[]) => { content: string }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bp-delegate-")));
   if (git) {
     const g = (...a: string[]) => execFileSync("git", a, { cwd: root, stdio: "pipe" });
@@ -27,6 +27,7 @@ async function start(git = true) {
   const coordinatorSaw: string[] = [];
   // One scripted model for everybody: sub-agents write their part; the coordinator delegates, merges, ends.
   const model: ProjectOptions["model"] = async (r) => {
+    if (custom) return custom(r, coordinatorSaw);
     const first = r.messages.find((m) => m.role === "user")!.content;
     const turns = r.messages.filter((m) => m.role === "assistant").length;
     const part = /Your part: "([^"]+)"/.exec(first);
@@ -91,5 +92,67 @@ describe("a coordinator and its sub-agents", () => {
     await q.api("/api/projects/approve", { id: id2, action: st.pending.id, approved: false });
     await q.until(id2, ["done", "waiting"]);
     expect(q.coordinatorSaw[1]).toContain("did not want sub-agents");
+  });
+
+  it("/multitask starts sub-agents without a yes, and a sub-agent can split its part once more (merged into its own copy)", async () => {
+    const write = (name: string) => JSON.stringify({ action: "write_file", path: `${name}.txt`, content: name });
+    const p = await start(true, (r, saw) => {
+      const first = r.messages.find((m) => m.role === "user")!.content;
+      const turns = r.messages.filter((m) => m.role === "assistant").length;
+      const part = /Your part: "([^"]+)"/.exec(first)?.[1];
+      if (part === "api") {
+        saw.push(`api:${r.messages.at(-1)!.content}`);
+        if (turns === 0) return { content: write("api") };
+        if (turns === 1) return { content: JSON.stringify({ action: "delegate", tasks: [{ title: "api-a", prompt: "a" }, { title: "api-b", prompt: "b" }] }) };
+        if (turns === 2) return { content: JSON.stringify({ action: "merge_agents" }) };
+        return { content: JSON.stringify({ action: "done", message: "api with two parts" }) };
+      }
+      if (part) return { content: turns === 0 ? write(part) : JSON.stringify({ action: "done", message: `${part} written` }) };
+      saw.push(r.messages.at(-1)!.content);
+      if (turns === 0) return { content: JSON.stringify({ action: "delegate", tasks: [{ title: "api", prompt: "api" }, { title: "page", prompt: "page" }] }) };
+      if (turns === 1) return { content: JSON.stringify({ action: "merge_agents" }) };
+      return { content: JSON.stringify({ action: "done", message: "all done" }) };
+    });
+    const id = (await p.api("/api/projects/open", { folder: p.root, model: "m", placement: "mine", mode: "edits" })).id;
+    await p.api("/api/projects/send", { id, text: "build orders", multitask: true });
+    // Only the merges ask: the api sub-agent's (its two parts into its copy), then the coordinator's.
+    const end = Date.now() + 20_000;
+    const asked: string[] = [];
+    for (;;) {
+      const list = (await p.api("/api/projects")).sessions as { id: string; status: string; title: string }[];
+      for (const x of list.filter((x) => x.status === "waiting")) {
+        const st = await p.api("/api/projects/state", { id: x.id });
+        if (!st.pending) continue;
+        asked.push(`${st.pending.type}:${(st.pending.tasks ?? []).join(",")}`);
+        await p.api("/api/projects/approve", { id: x.id, action: st.pending.id, approved: true });
+      }
+      if ((await p.api("/api/projects/state", { id })).status === "done") break;
+      if (Date.now() > end) throw new Error(`stuck: ${JSON.stringify(list)}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    expect(p.coordinatorSaw[0]).toContain("/multitask");
+    expect(asked).toEqual(["merge:api-a,api-b", "merge:api,page"]);
+    for (const f of ["api", "api-a", "api-b", "page"]) expect(readFileSync(join(p.root, `${f}.txt`), "utf8")).toBe(f);
+    const list = (await p.api("/api/projects")).sessions as { id: string; parent?: string; title: string }[];
+    const api = list.find((x) => x.title === "api")!;
+    expect(list.filter((x) => x.parent === api.id).map((x) => x.title).sort()).toEqual(["api-a", "api-b"]);
+  });
+
+  it("stops at three levels", async () => {
+    const p = await start(true, (r) => {
+      const turns = r.messages.filter((m) => m.role === "assistant").length;
+      const last = r.messages.at(-1)!.content;
+      if (/levels down cannot start more/.test(last)) return { content: JSON.stringify({ action: "done", message: "deepest" }) };
+      if (turns === 0) return { content: JSON.stringify({ action: "delegate", tasks: [{ title: `t${Math.random()}`, prompt: "x" }, { title: `u${Math.random()}`, prompt: "y" }] }) };
+      return { content: JSON.stringify({ action: "done", message: "ok" }) };
+    });
+    const id = (await p.api("/api/projects/open", { folder: p.root, model: "m", placement: "mine", mode: "edits" })).id;
+    await p.api("/api/projects/send", { id, text: "deep", multitask: true });
+    await p.until(id, ["done"], 30_000);
+    const list = (await p.api("/api/projects")).sessions as { id: string; parent?: string }[];
+    // 2 + 4 + 8 would be 14: the total stops at 12, and nobody at the third level delegates.
+    expect(list.length - 1).toBeLessThanOrEqual(12);
+    const depth = (x: { parent?: string }): number => (x.parent ? 1 + depth(list.find((y) => y.id === x.parent)!) : 0);
+    expect(Math.max(...list.map(depth))).toBe(3);
   });
 });

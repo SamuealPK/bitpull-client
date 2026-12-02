@@ -326,3 +326,64 @@ describe("a phone app (Expo)", () => {
     expect(r.prompt).toContain("npx expo start --web --port 8081");
   });
 });
+
+describe("new site: gallery, screenshot and Figma", () => {
+  it("a starter sets the template and the brief; a picture or a Figma link changes the first request", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { createSite, figmaUrl, STARTERS } = await import("../src/sitekit.js");
+    const parent = await mkdtemp(join(tmpdir(), "bp-gal-"));
+    const shop = await createSite({ name: "Bottega", description: "ceramiche fatte a mano", starter: "shop", parent });
+    expect(shop.prompt).toContain("Stripe Payment Links");
+    expect(shop.prompt).toContain("ceramiche fatte a mano");
+    await expect(createSite({ name: "x", starter: "nope", parent })).rejects.toThrow(/starter_not_found/);
+    expect(new Set(STARTERS.map((s) => s.id)).size).toBe(STARTERS.length);
+    const pic = await createSite({ name: "Copia", from: { kind: "screenshot" }, parent });
+    expect(pic.prompt).toMatch(/attached picture/);
+    expect(figmaUrl("https://www.figma.com/design/AbC123/My-file?node-id=1-2")).toContain("figma.com/design/AbC123");
+    expect(figmaUrl("https://evil.example.com/design/AbC123")).toBeNull();
+    expect(figmaUrl("http://www.figma.com/design/AbC123")).toBeNull();
+    const fig = await createSite({ name: "Da Figma", from: { kind: "figma", url: "https://www.figma.com/design/AbC123/x" }, parent });
+    expect(fig.prompt).toContain("Figma connector");
+  });
+});
+
+describe("visit statistics in published pages", () => {
+  it("the counter goes into a copy of the pages, never into the person's files", async () => {
+    const { mkdtemp, writeFile, readFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { injectStats, statsTag } = await import("../src/deploy.js");
+    const dir = await mkdtemp(join(tmpdir(), "bp-stats-"));
+    await writeFile(join(dir, "index.html"), "<html><head><title>x</title></head><body>hi</body></html>");
+    await writeFile(join(dir, "app.js"), "console.log(1)");
+    const files = [{ rel: "index.html", abs: join(dir, "index.html"), size: 56 }, { rel: "app.js", abs: join(dir, "app.js"), size: 14 }];
+    const tag = statsTag("https://bitpull.cloud", "abcdef0123456789");
+    const out = await injectStats(files, tag);
+    expect(out[1]).toEqual(files[1]);
+    expect(out[0]!.abs).not.toBe(files[0]!.abs);
+    expect(await readFile(out[0]!.abs, "utf8")).toContain(`${tag}</head>`);
+    expect(await readFile(files[0]!.abs, "utf8")).not.toContain("s.js");
+    // Already there: not twice.
+    expect((await injectStats(out, tag))[0]!.abs).toBe(out[0]!.abs);
+  });
+});
+
+describe("PHP site", () => {
+  it("is a PHP app with SQLite in the data folder, published on a machine", async () => {
+    const { mkdtemp, readFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { createSite } = await import("../src/sitekit.js");
+    const { backendLanguage } = await import("../src/deploy.js");
+    const parent = await mkdtemp(join(tmpdir(), "bp-php-"));
+    const s = await createSite({ name: "Guestbook", template: "php", parent });
+    const php = await readFile(join(s.folder, "index.php"), "utf8");
+    expect(php).toContain('getenv("BITPULL_DATA")');
+    expect(php).toContain("<title>Guestbook</title>");
+    expect(php).toContain("prepare(");
+    expect(await backendLanguage(s.folder)).toBe("php");
+    expect(s.prompt).toMatch(/serve/);
+  });
+});

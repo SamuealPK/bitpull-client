@@ -772,7 +772,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <p class="hint" data-i18n="remote.help"></p>
     <label data-tip="tip.remote.enabled"><span data-i18n="remote.enabled"></span> <input type="checkbox" id="remote-enabled"></label>
     <div class="row" style="margin-top:8px"><button id="remote-add" data-i18n="remote.add" data-tip="tip.remote.add"></button></div>
-    <div id="remote-code" hidden><div id="remote-qr" style="max-width:220px;background:#fff;padding:6px;border-radius:8px;margin:8px 0"></div><p class="hint" id="remote-scan"></p><code id="remote-link" style="word-break:break-all"></code></div>
+    <div id="remote-code" hidden><div id="remote-qr" style="max-width:220px;background:#fff;padding:6px;border-radius:8px;margin:8px 0"></div><p class="hint" id="remote-scan"></p><code id="remote-link" style="word-break:break-all"></code> <button class="ghost" id="remote-copy" type="button" data-i18n="remote.copy" data-tip="tip.remote.copy"></button></div>
     <ul class="list" id="remote-phones"></ul>
     <div class="msg" id="remote-msg"></div>
   </section>
@@ -1055,6 +1055,7 @@ $("remote-add").addEventListener("click", async () => {
     $("remote-code").hidden = false;
   } catch (err) { $("remote-msg").className = "msg error"; $("remote-msg").textContent = err.message; }
 });
+$("remote-copy").addEventListener("click", () => { try { navigator.clipboard.writeText($("remote-link").textContent); $("remote-copy").textContent = t("remote.copied"); } catch {} });
 $("remote-phones").addEventListener("click", async (e) => {
   const id = e.target.dataset && e.target.dataset.unphone;
   if (!id) return;

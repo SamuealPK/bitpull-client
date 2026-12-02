@@ -365,8 +365,8 @@ export class CoordinatorClient {
   hostingStart(body: { site?: string; name: string; manifest: Record<string, { hash: string; size: number }> }) {
     return this.call<{ site: string; jwt: string; buckets: string[][]; uploadUrl: string }>("POST", "/v1/hosting/start", body, 60_000);
   }
-  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean }) {
-    return this.call<{ site: string; url: string; expiresAt?: string | null }>("POST", "/v1/hosting/finish", body, 120_000);
+  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean; server?: { script: string; migrations: { name: string; sql: string }[]; language?: "js" | "python"; modules?: { name: string; text: string }[] } }) {
+    return this.call<{ site: string; url: string; expiresAt?: string | null; backend?: { migrations: string[] } }>("POST", "/v1/hosting/finish", body, 300_000);
   }
   /** A hosted site's versions (Cloudflare's own history), and putting one back online. */
   hostingVersions(site: string, limit?: number) {
@@ -377,6 +377,46 @@ export class CoordinatorClient {
   }
   hostingRemove(site: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/hosting/${encodeURIComponent(site)}`);
+  }
+  // PHP apps on a machine BitPull rents (always on, bought credits by the hour).
+  machineQuote() {
+    return this.call<{ available: boolean; creditsPerHour: number; creditsPerMonth: number; paidCredits: number }>("GET", "/v1/hosting/machine/quote");
+  }
+  machineStart(body: { site?: string; name: string; kind: "php"; bytes: number }) {
+    return this.call<{ site: string; upload: string }>("POST", "/v1/hosting/machine", body, 60_000);
+  }
+  machineFinish(site: string) {
+    return this.call<{ site: string; url: string }>("POST", "/v1/hosting/machine/finish", { site }, 300_000);
+  }
+  // Community templates (others' projects to copy, and the person's own published ones).
+  templatesList(q = "") {
+    return this.call<{ templates: { id: string; title: string; description: string; kind: string; liveUrl: string | null; bytes: number; files: number; copies: number }[] }>("GET", `/public/templates?q=${encodeURIComponent(q)}`);
+  }
+  templateCreate(body: { title: string; description: string; kind: string; liveUrl?: string; bytes: number; files: number }) {
+    return this.call<{ id: string; upload: string }>("POST", "/v1/templates", body);
+  }
+  templateReady(id: string) {
+    return this.call<{ ok: true }>("POST", `/v1/templates/${encodeURIComponent(id)}/ready`, {});
+  }
+  templateDownload(id: string) {
+    return this.call<{ id: string; title: string; description: string; kind: string; url: string }>("GET", `/v1/templates/${encodeURIComponent(id)}/download`);
+  }
+  // Working together on a project: the session that joins this computer and its guests.
+  collabCreate(label: string) {
+    return this.call<{ id: string }>("POST", "/v1/collab", { label });
+  }
+  collabEnd(id: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/collab/${encodeURIComponent(id)}`);
+  }
+  get sessionToken() {
+    return this.token;
+  }
+  // Visit statistics of the person's sites (no cookies, no IP kept).
+  statsCreate(label: string) {
+    return this.call<{ id: string }>("POST", "/v1/site-stats", { label });
+  }
+  statsReport(id: string, days = 30) {
+    return this.call<{ id: string; label: string; views: number; visitors: number; days: { day: string; views: number; visitors: number }[]; pages: { key: string; count: number }[]; referrers: { key: string; count: number }[] }>("GET", `/v1/site-stats/${encodeURIComponent(id)}?days=${days}`);
   }
   get loggedIn() {
     return !!this.token;
@@ -447,6 +487,10 @@ export class CoordinatorClient {
   }
   hooks() {
     return this.call<{ hooks: { id: string; nodeId: string; name: string; createdAt: string }[] }>("GET", "/v1/hooks");
+  }
+  // ---- cloud agents (cloud.ts on the person's computer, cloudworker.ts on the machine) ----
+  cloud<T = any>(method: string, path: string, body?: unknown, timeoutMs = 60_000) {
+    return this.call<T>(method, `/v1/cloud-agents${path}`, body, timeoutMs);
   }
   createHook(nodeId: string, name: string) {
     return this.call<{ id: string; url: string }>("POST", "/v1/hooks", { nodeId, name });

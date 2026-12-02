@@ -2,6 +2,15 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ToolError } from "./tools.js";
+import { FULLSTACK_FILES, FULLSTACK_PY_FILES } from "./fullstackkit.js";
+
+/** "App with BitPull backend": React pages, a server on Cloudflare Workers, database, files and sign-in, with no account. */
+function fullstackFiles(name: string, description: string, python = false): Record<string, string> {
+  // The name goes into HTML, JSX and Markdown: only characters that are plain text in all three.
+  const title = name.replace(/[<>&"'`\\{}$]/g, "").trim() || "My app";
+  const fill = (t: string) => t.replaceAll("__TITLE__", title).replaceAll("__SLUG__", siteSlug(name)).replaceAll("__DESCRIPTION__", description ? `What the person wants: ${description.replace(/\r/g, "")}\n` : "");
+  return Object.fromEntries(Object.entries(python ? FULLSTACK_PY_FILES : FULLSTACK_FILES).map(([rel, text]) => [rel, fill(text)]));
+}
 
 /**
  * "New site": a folder with a small, ordinary starting point and a BITPULL.md that tells the agent how to
@@ -10,7 +19,7 @@ import { ToolError } from "./tools.js";
  * installs by itself (the person approves).
  */
 
-export type SiteTemplate = "static" | "react" | "app" | "mobile";
+export type SiteTemplate = "static" | "react" | "app" | "mobile" | "fullstack" | "fullstack-python" | "php";
 
 export const SITES_DIR = () => join(homedir(), "BitPull Sites");
 
@@ -168,7 +177,93 @@ function mobileFiles(name: string, description: string): Record<string, string> 
   };
 }
 
-export async function createSite(o: { name: string; description?: string; template?: SiteTemplate; parent?: string }): Promise<{ folder: string; prompt: string }> {
+/**
+ * The gallery of starting points (like Lovable's templates): each one is an ordinary template plus a
+ * precise first request, so the agent builds a complete, good-looking site of that kind in the person's
+ * own words and data. The names on screen are translated (gallery.<id> in the app's strings).
+ */
+export const STARTERS: { id: string; template: SiteTemplate; brief: string }[] = [
+  { id: "landing", template: "react", brief: "A product landing page: hero with headline, sub-headline and call-to-action button, three feature cards with icons, a screenshot or illustration section, testimonials, pricing with three plans, FAQ (accordion), and a footer with links. Modern, bold typography, smooth scroll animations, dark and light friendly." },
+  { id: "portfolio", template: "static", brief: "A personal portfolio: name and one-line intro, a grid of projects (image, title, short text, link) that opens each project in a detail view, an about section with photo, skills as tags, and a contact form (mailto) with social links. Minimal, elegant, lots of white space." },
+  { id: "blog", template: "react", brief: "A blog: home with the latest posts as cards (cover, title, date, reading time, excerpt), a post page rendering Markdown files from src/posts, tags with filtered lists, a search box, and an about page. Readable typography (66 characters per line), RSS-friendly structure." },
+  { id: "restaurant", template: "static", brief: "A restaurant or café site: hero photo with name and opening hours, menu by sections with prices and allergens, photo gallery, booking request form (name, date, time, people) that opens an email, map link and contacts, reviews. Warm colours, mobile first." },
+  { id: "shop", template: "react", brief: "A small online shop: product catalogue with categories and search, product page with photos, sizes and quantity, a cart saved in the browser, and checkout through Stripe Payment Links (one link per product, set in src/products.js; no secret keys in the site). Clean, trustworthy design." },
+  { id: "booking", template: "app", brief: "A booking app for appointments: services with duration and price, a calendar of free slots, booking with name and email for signed-in customers, a page for the owner to see and cancel bookings. Tables with Row Level Security: customers see only their own bookings." },
+  { id: "dashboard", template: "react", brief: "An analytics dashboard: sidebar navigation, KPI cards with trend arrows, line and bar charts (with a small chart library), a sortable and filterable table, date range picker, dark mode toggle. Sample data in src/data.js, easy to replace." },
+  { id: "saas", template: "app", brief: "A SaaS starter: marketing home with pricing, sign-up and sign-in, an app area with a sidebar, a projects list where each signed-in person creates, renames and deletes their own projects, and a settings page (profile, sign out). Row Level Security on every table." },
+  { id: "linkinbio", template: "static", brief: "A link-in-bio page: round photo, name, short bio, a stack of large link buttons with icons, social icons, and a newsletter field (mailto). Looks great on a phone; a few colour themes to pick from." },
+  { id: "event", template: "static", brief: "An event or wedding page: names and date with a countdown, programme of the day, location with map link, travel and hotel tips, photo gallery, RSVP form (opens an email), gift list link. Elegant, festive, mobile first." },
+  { id: "docs", template: "react", brief: "A documentation site: sidebar with sections, pages written as Markdown in src/docs, search across pages, code blocks with copy buttons and syntax colours, previous/next links, dark mode." },
+  { id: "todo", template: "app", brief: "A to-do app with accounts: lists, tasks with due date and priority, done/undone, filter by today/upcoming/done, drag to reorder. Each person sees only their own lists and tasks (Row Level Security)." },
+  { id: "phoneapp", template: "mobile", brief: "A habit tracker phone app: list of habits with a daily check, streak counter, a week view, add and delete habits, data kept on the phone. Big touch targets, friendly colours." },
+];
+
+/** "PHP site": plain PHP with an SQLite database, on a machine BitPull rents when published (always on, in credits). */
+function phpFiles(name: string, description: string): Record<string, string> {
+  const title = name.replace(/[<>&"'`\\{}$]/g, "").trim() || "My site";
+  return {
+    "bitpull.json": '{ "backend": true, "language": "php" }\n',
+    "index.php": `<?php
+// The app's data: /data on BitPull's machine (kept between publications), ./data while you build it.
+$dir = getenv("BITPULL_DATA") ?: __DIR__ . "/data";
+if (!is_dir($dir)) mkdir($dir, 0775, true);
+$db = new PDO("sqlite:" . $dir . "/app.sqlite");
+$db->exec("CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL)");
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+  $name = trim(substr($_POST["name"] ?? "", 0, 60));
+  $text = trim(substr($_POST["text"] ?? "", 0, 1000));
+  if ($name !== "" && $text !== "") $db->prepare("INSERT INTO messages (name, text, created_at) VALUES (?, ?, ?)")->execute([$name, $text, time()]);
+  header("Location: ./");
+  exit;
+}
+$messages = $db->query("SELECT name, text, created_at FROM messages ORDER BY id DESC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
+$h = fn($s) => htmlspecialchars($s, ENT_QUOTES, "UTF-8");
+?><!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<main>
+  <h1>${title}</h1>
+  <form method="post"><input name="name" placeholder="Your name" required maxlength="60"><textarea name="text" placeholder="Write a message" required maxlength="1000"></textarea><button>Send</button></form>
+  <ul><?php foreach ($messages as $m): ?><li><strong><?= $h($m["name"]) ?></strong> <?= $h($m["text"]) ?></li><?php endforeach; ?></ul>
+</main>
+</body>
+</html>
+`,
+    "style.css": "body{font:16px/1.5 system-ui,sans-serif;background:#f3f4f6;margin:0}main{max-width:560px;margin:0 auto;padding:32px 16px}form{display:grid;gap:8px;margin:16px 0}input,textarea{padding:10px;border:1px solid #d1d5db;border-radius:8px;font:inherit}button{padding:10px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit}ul{list-style:none;padding:0}li{background:#fff;border-radius:10px;padding:10px 12px;margin:6px 0}\n",
+    ".gitignore": "data/\n",
+    "BITPULL.md": `# ${title}
+
+${description ? `What the person wants: ${description}\n` : ""}
+This is a PHP site made with BitPull. Guidance for the AI agent working on it:
+
+- Stack: plain PHP 8.3 (no framework unless asked), Apache on the server. Data in SQLite through PDO, in the folder \`getenv("BITPULL_DATA")\` (\`/data\` on BitPull's machine, kept between publications; \`./data\` here). Composer packages go in \`vendor/\` (commit them: the machine does not run composer).
+- Security: prepared statements for every query, \`htmlspecialchars\` for every value shown, CSRF tokens on forms that change data once there are accounts; never put secrets in the code.
+- Start: the serve action with no command (\`php -S\`). Check every change in the preview.
+- Publish: the person presses Publish › BitPull. The site runs on a machine BitPull rents for the person, always on, paid by the hour with bought credits (the price is shown before publishing). Pages and data stay on that machine; a new publication replaces the code and keeps \`/data\`.
+`,
+  };
+}
+
+/** Where a new site starts from: nothing, a picture (screenshot, mock-up, drawing) or a Figma design. */
+export type SiteSource = { kind: "screenshot" } | { kind: "figma"; url: string };
+
+/** A Figma link to a design, a prototype, a board or a Make file: nothing else. */
+export function figmaUrl(v: unknown): string | null {
+  if (typeof v !== "string" || v.length > 600) return null;
+  try {
+    const u = new URL(v.trim());
+    if (u.protocol !== "https:" || !/^(www\.)?figma\.com$/.test(u.hostname) || !/^\/(design|file|proto|board|make|slides)\/[A-Za-z0-9]+/.test(u.pathname)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function createSite(o: { name: string; description?: string; template?: SiteTemplate; parent?: string; from?: SiteSource; starter?: string }): Promise<{ folder: string; prompt: string }> {
+  const starter = o.starter ? STARTERS.find((x) => x.id === o.starter) : undefined;
+  if (o.starter && !starter) throw new ToolError("starter_not_found");
+  if (starter) o = { ...o, template: starter.template, description: `${starter.brief}${o.description?.trim() ? `\nThe person's own details: ${o.description.trim()}` : ""}` };
   const name = o.name.trim().slice(0, 80);
   if (!name) throw new ToolError("site_name_missing");
   const parent = o.parent ?? SITES_DIR();
@@ -186,17 +281,28 @@ export async function createSite(o: { name: string; description?: string; templa
   if (!folder) throw new ToolError("site_folder_taken");
   const description = (o.description ?? "").trim().slice(0, 4000);
   const template = o.template ?? "static";
-  for (const [rel, text] of Object.entries(template === "app" ? appFiles(name, description) : template === "mobile" ? mobileFiles(name, description) : files(name, description, template))) {
+  for (const [rel, text] of Object.entries(template === "php" ? phpFiles(name, description) : template === "fullstack" || template === "fullstack-python" ? fullstackFiles(name, description, template === "fullstack-python") : template === "app" ? appFiles(name, description) : template === "mobile" ? mobileFiles(name, description) : files(name, description, template))) {
     await mkdir(join(folder, rel, ".."), { recursive: true });
     await writeFile(join(folder, rel), text, { flag: "wx" });
   }
   // The first request for the agent: the person can change it before sending.
-  const prompt = template === "mobile"
+  const check = template === "mobile" ? "" : " Start it with serve and compare the preview with the design (take a screenshot) until they match; fix what differs.";
+  const from =
+    o.from?.kind === "screenshot"
+      ? `Rebuild the design in the attached picture as faithfully as you can: layout, spacing, colours, fonts, texts and icons (images you cannot copy become placeholders of the same size). Make it responsive.${check}${description ? `\nWhat it is for: ${description}` : ""}`
+      : o.from?.kind === "figma"
+        ? `Rebuild this Figma design: ${o.from.url}\nRead it with the tools of my Figma connector (its design context and a screenshot of the frame), then build it with the same layout, colours, fonts, texts and assets. Make it responsive.${check}${description ? `\nWhat it is for: ${description}` : ""}`
+        : null;
+  const prompt = from ?? (template === "php"
+    ? `${description ? `Build this PHP site: ${description}\n` : ""}Start it with serve (no command) and check it in the preview: send a message and see it in the list.${description ? " Then build what I asked, with prepared statements for the database." : ""}`
+    : template === "fullstack" || template === "fullstack-python"
+    ? `${description ? `Build this app: ${description}\n` : ""}Start it with serve (no command: it installs the packages, prepares the local database and starts the server and the pages). Check it in the preview: create an account with a test address, add and delete a note, sign out.${description ? ` Then build what I asked: tables in new files of db/migrations, routes in ${template === "fullstack-python" ? "server/app.py" : "server/index.js"} (always filtered by the signed-in person), pages in src/.` : ""}`
+    : template === "mobile"
     ? `${description ? `Build this phone app: ${description}\n` : ""}First run npm install, then npx expo install react react-native react-dom react-native-web @expo/metro-runtime expo-status-bar. Then serve with the command "npx expo start --web --port 8081" and check it in the preview. Then tell me how to open it on my phone ("On the phone" above the preview, with Expo Go).`
     : template === "app"
     ? `${description ? `Build this app: ${description}\n` : ""}First connect the database with create_service "supabase" (it creates the project on my Supabase account and applies supabase/migrations). Then start the app with serve and check it in the preview: create an account, sign in, add and delete a note, sign out.${description ? " Then build what I asked, keeping Row Level Security on every table." : ""}`
     : description
     ? `Build this site: ${description}\nStart it with serve (no command needed) and check it in the preview (look, fix errors, try the buttons and forms, take a screenshot) until it works and looks good.`
-    : "Start the site with serve (no command needed) and show it in the preview.";
+    : "Start the site with serve (no command needed) and show it in the preview.");
   return { folder, prompt };
 }

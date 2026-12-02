@@ -59,9 +59,24 @@ export async function runCodeHeadless(cfg: Config, ctx: AgentContext, o: Headles
   const pm = o.manager ?? new ProjectManager({ ...ctx, config: { ...cfg, terminal: { enabled: true } } });
   const v = (await pm.open({ folder, model: model ?? "m", paid, rented, placement: own ? "mine" : "auto", mode, remoteConfirmed: !own, background: true })) as { id: string };
   await pm.send({ id: v.id, text: o.prompt });
+  const end = await driveAgent(pm, v.id, { mode, yes: !!o.yes, say });
+  return end === "done" ? 0 : 1;
+}
+
+/**
+ * Follows an agent nobody can click for, until it ends: its events go to `say`, its questions are answered
+ * by the rules of `bitpull code -p` (files only outside ask mode, risky commands never, the rest with yes).
+ * Returns how it ended: done, limit, stopped or error.
+ */
+export async function driveAgent(pm: ProjectManager, id: string, o: { mode: string; yes: boolean; say: (kind: string, data: Record<string, unknown>, text: string) => void; signal?: AbortSignal }): Promise<string> {
+  const { mode, say } = o;
   let cursor = 0;
   for (;;) {
-    const st = (await pm.state({ id: v.id, after: cursor, wait: 15_000 })) as { status: string; total: number; events: ProjectEvent[]; pending: { id: string; type: string; command?: string; risk?: string; path?: string } | null; used: { steps: number; credits: number } };
+    if (o.signal?.aborted) {
+      pm.stopRun({ id });
+      return "stopped";
+    }
+    const st = (await pm.state({ id, after: cursor, wait: 15_000 })) as { status: string; total: number; events: ProjectEvent[]; pending: { id: string; type: string; command?: string; risk?: string; path?: string } | null; used: { steps: number; credits: number } };
     for (const e of st.events) {
       if (e.kind === "assistant") say("answer", { text: e.text }, e.text ?? "");
       else if (e.kind === "action") say("action", { action: e.action, path: e.path, text: e.text }, `· ${e.action} ${e.path ?? e.text ?? ""}`.trimEnd());
@@ -73,19 +88,19 @@ export async function runCodeHeadless(cfg: Config, ctx: AgentContext, o: Headles
     if (st.status === "waiting" && st.pending) {
       // Nobody can click: decided by the rules above.
       const p = st.pending;
-      const yes = p.type === "write" ? mode !== "ask" : p.type === "command" ? false : !!o.yes;
+      const yes = p.type === "write" ? mode !== "ask" : p.type === "command" ? false : o.yes;
       say("decision", { type: p.type, approved: yes, command: p.command, path: p.path }, `· ${yes ? "approved" : "refused"} ${p.type}${p.command ? `: ${p.command}` : p.path ? `: ${p.path}` : ""}`);
-      pm.approve({ id: v.id, action: p.id, approved: yes });
+      pm.approve({ id, action: p.id, approved: yes });
       continue;
     }
     if (st.status === "limit") {
       say("end", { status: "limit", steps: st.used.steps, credits: st.used.credits }, `Limit reached (${st.used.steps} steps).`);
-      pm.stopRun({ id: v.id });
-      return 1;
+      pm.stopRun({ id });
+      return "limit";
     }
     if (!["running", "paused", "waiting"].includes(st.status)) {
       say("end", { status: st.status, steps: st.used.steps, credits: st.used.credits }, st.status === "done" ? "" : `Ended: ${st.status}`);
-      return st.status === "done" ? 0 : 1;
+      return st.status;
     }
   }
 }

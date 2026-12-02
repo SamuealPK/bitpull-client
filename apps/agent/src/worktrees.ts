@@ -30,13 +30,16 @@ export async function canBranch(folder: string): Promise<boolean> {
 
 export const worktreesRoot = (folder: string, home = bitpullHome()) => join(home, "worktrees", createHash("sha256").update(folder).digest("hex").slice(0, 16));
 
-/** A new copy of the project at its latest commit, on branch bitpull/agent-<name>. */
-export async function addWorktree(folder: string, name: string, home = bitpullHome()): Promise<Worktree> {
+/**
+ * A new copy of the project at its latest commit (or at `from`, the branch of the agent that delegates to a
+ * sub-agent of its own), on branch bitpull/agent-<name>.
+ */
+export async function addWorktree(folder: string, name: string, home = bitpullHome(), from = "HEAD"): Promise<Worktree> {
   const safe = name.replace(/[^a-z0-9-]/gi, "").slice(0, 12) || "agent";
   const path = join(worktreesRoot(folder, home), safe);
   const branch = `bitpull/agent-${safe}`;
   await mkdir(worktreesRoot(folder, home), { recursive: true });
-  await git(folder, ["worktree", "add", "-b", branch, path, "HEAD"]);
+  await git(folder, ["worktree", "add", "-b", branch, path, from]);
   // Local settings that git does not keep (.env, .env.local…): the copy runs like the project.
   for (const e of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
     if (e.isFile() && /^\.env(\..+)?$/.test(e.name)) await copyFile(join(folder, e.name), join(path, e.name)).catch(() => undefined);
@@ -62,14 +65,19 @@ const who = async (cwd: string) => {
   return [...(name ? [] : ["-c", "user.name=BitPull"]), ...(email ? [] : ["-c", "user.email=agent@bitpull.local"])];
 };
 
+/** What is in the copy, committed on its branch (nothing happens when nothing changed). */
+export async function commitWorktree(w: Worktree, message: string): Promise<void> {
+  await git(w.path, ["add", "-A"]);
+  const pending = (await git(w.path, ["status", "--porcelain"])).trim();
+  if (pending) await git(w.path, [...(await who(w.path)), "commit", "-m", message.slice(0, 200) || "BitPull agent"]);
+}
+
 /**
  * The agent's work into the project: committed on its branch, then merged into the project's current
  * branch. On a conflict nothing is left half done: the merge is undone and the files are named.
  */
 export async function mergeWorktree(folder: string, w: Worktree, message: string): Promise<{ merged: boolean; conflicts?: string[] }> {
-  await git(w.path, ["add", "-A"]);
-  const pending = (await git(w.path, ["status", "--porcelain"])).trim();
-  if (pending) await git(w.path, [...(await who(w.path)), "commit", "-m", message.slice(0, 200) || "BitPull agent"]);
+  await commitWorktree(w, message);
   try {
     await git(folder, [...(await who(folder)), "merge", "--no-ff", "--no-edit", "-m", `Merge ${w.branch}: ${message.slice(0, 150)}`, w.branch]);
   } catch (err) {

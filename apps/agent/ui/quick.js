@@ -36,6 +36,8 @@
     ["debug", [], "code", "[description]"],
     ["tasks", ["bashes"], "agents", "", true],
     ["best-of", ["bestof", "compare"], "agents", "<request>", true],
+    ["multitask", ["multi-task", "split"], "agents", "<request>", true],
+    ["cloud", ["handoff", "cloud-agents"], "agents", "", true],
     ["loop", ["proactive"], "agents", "[interval] [prompt] | stop", true],
     ["skills", [], "extensions", "", true],
     ["reload-skills", [], "extensions", "", true],

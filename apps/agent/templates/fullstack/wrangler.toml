@@ -1,0 +1,26 @@
+# Only for trying the app on this computer (npm run dev): BitPull's hosting sets the real database,
+# file storage and secrets when you publish. Do not put secrets here.
+name = "bitpull-app"
+main = "server/index.js"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/auth/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "local"
+database_id = "local"
+migrations_dir = "db/migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "local"
+
+[vars]
+SITE_ID = "local"
+BITPULL_URL = "https://bitpull.cloud"
+AUTH_SECRET = "only-for-this-computer"
