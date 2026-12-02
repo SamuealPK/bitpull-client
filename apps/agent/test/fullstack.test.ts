@@ -62,8 +62,9 @@ async function app() {
 
 describe("App with BitPull backend: the template's server", () => {
   it("the bundled template is the same as its files", async () => {
-    const { generated } = await import("../scripts/gen-templates.mjs");
+    const { generated, webGenerated, webKitPath } = await import("../scripts/gen-templates.mjs");
     expect(generated).toBe(await readFile(join(import.meta.dirname, "..", "src", "fullstackkit.ts"), "utf8"));
+    expect(webGenerated).toBe(await readFile(webKitPath, "utf8"));
     expect(Object.keys(FULLSTACK_FILES)).toContain("server/bitpull.js");
   });
 

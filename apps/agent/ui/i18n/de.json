@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "Diese Vorlage ist nicht mehr verfügbar.",
   "ide.err.templates_unavailable": "Vorlagen sind auf diesem Server gerade nicht verfügbar.",
   "act.template_copy": "Eine Community-Vorlage kopieren",
+  "act.web_project_open": "Ein im Browser erstelltes Projekt auf diesen Computer holen",
   "act.template_publish": "Ein Projekt als Community-Vorlage veröffentlichen",
   "ide.site.tpl.fullstackpy": "App mit BitPull-Backend in Python (ohne Konto)",
   "ide.site.tpl.php": "PHP-Website mit Datenbank (auf einer Maschine, in Credits)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "Maschinen für PHP-Websites sind gerade nicht verfügbar.",
   "ide.err.machine_no_capacity": "Gerade ist keine Maschine frei: Versuche es in ein paar Minuten.",
   "ide.err.machine_code_too_large": "Die Website ist größer als 100 MB: Entferne zuerst große Dateien.",
-  "act.php_machine_quote": "Sehen, was die Maschine einer PHP-Website kostet"
+  "act.php_machine_quote": "Sehen, was die Maschine einer PHP-Website kostet",
+  "web.from": "Vom Handy oder Browser…",
+  "web.none": "Noch kein Projekt im Browser erstellt. Erstelle eins auf bitpull.cloud/app.",
+  "web.open": "Hier öffnen",
+  "tip.web.open": "Hol dieses Projekt auf diesen Computer, mit seinen Dateien und seinem Chat",
+  "web.opened": "„{name}“ ist jetzt in {folder}.",
+  "web.kind.app": "App mit Anmeldung",
+  "web.kind.site": "Website",
+  "web.title": "Auf dem Handy oder im Browser erstellt",
+  "web.intro": "Projekte, die du mit „Erstellen mit BitPull“ (bitpull.cloud/app) mit diesem Konto gemacht hast. Öffne eins hier, um mit ganz BitPull weiterzumachen."
 }

@@ -8,14 +8,16 @@ import { ProjectManager, type ProjectOptions } from "../src/projects.js";
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const saved = () => readdirSync(join(bitpullHome(), "projects", "sessions"), { withFileTypes: false } as never).filter((f: string) => f.endsWith(".json")).sort();
 /** Saving waits a moment after the last change: under load, a while longer. */
-async function eventually(check: () => boolean, ms = 15_000) {
+/** GitHub's runners are much slower than a laptop: the same waits, longer there. */
+const factor = process.env.CI ? 4 : 1;
+async function eventually(check: () => boolean, ms = 15_000 * factor) {
   for (const end = Date.now() + ms; Date.now() < end; await wait(100)) {
     try { if (check()) return; } catch { /* not there yet */ }
   }
   throw new Error("timed out");
 }
 async function until(pm: ProjectManager, id: string, statuses: string[]) {
-  for (let i = 0; i < 1000; i++) {
+  for (let i = 0; i < 1000 * factor; i++) {
     const v = (await pm.state({ id })) as { status: string };
     if (statuses.includes(v.status)) return v;
     await wait(15);
@@ -24,7 +26,7 @@ async function until(pm: ProjectManager, id: string, statuses: string[]) {
 }
 
 describe("agents kept across restarts of the app", () => {
-  it("come back with their history; a background agent that was working goes on by itself", { timeout: 60_000 }, async () => {
+  it("come back with their history; a background agent that was working goes on by itself", { timeout: 60_000 * factor }, async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "bp-persist-")));
     const ctx = { config: { folders: [root], lending: { sandbox: "auto" } }, client: {} } as never;
     let slow: (() => void) | null = null;

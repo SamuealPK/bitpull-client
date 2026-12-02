@@ -65,6 +65,7 @@ import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
 import { securityCheck } from "./securitycheck.js";
 import { CollabGuest, CollabHost } from "./collab.js";
 import { copyTemplate, publishTemplate } from "./templates.js";
+import { downloadWebProject } from "./webprojects.js";
 import { addByAddress, addConnector, addIntegration, connectorList, finishLogin, integrations, login as integrationLogin, publicView, searchRegistry, setLoginReturn, testIntegration, updateIntegration } from "./mcpintegrations.js";
 import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
 import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
@@ -1097,6 +1098,18 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     // ---- community templates: others' projects to copy, and publishing one's own ----
     "POST /api/templates/search": async (b) => ctx.client.templatesList(String(b.q ?? "").slice(0, 80)),
+    "POST /api/web-projects": async () => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      // Chats of the web app are not projects to bring here.
+      const r = await ctx.client.webProjects();
+      return { projects: r.projects.filter((p) => (p.kind as string) !== "chat") };
+    },
+    "POST /api/web-projects/open": async (b) => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      const r = await downloadWebProject(ctx.client, String(b.id ?? ""));
+      await addFolder(r.folder);
+      return r;
+    },
     "POST /api/templates/copy": async (b) => {
       if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
       const r = await copyTemplate(ctx.client, String(b.id ?? ""), String(b.name ?? ""));

@@ -1,7 +1,10 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { scanPublished as scanText, type PublishFinding as Finding } from "@bitpull/core";
 import { ToolError } from "./tools.js";
+
+export { scanText };
 
 /**
  * The security check before publishing (as Lovable's "security scan"): what would put the person's site,
@@ -11,14 +14,7 @@ import { ToolError } from "./tools.js";
  * "block" stops the publication until fixed or until the person chooses "publish anyway";
  * "warn" is said and the publication goes on.
  */
-export interface Finding {
-  level: "block" | "warn";
-  code: string;
-  file?: string;
-  line?: number;
-  /** A hint that never contains the secret itself: at most its first characters. */
-  detail?: string;
-}
+export type { PublishFinding as Finding } from "@bitpull/core";
 
 export class SecurityCheckError extends ToolError {
   constructor(readonly findings: Finding[]) {
@@ -28,44 +24,9 @@ export class SecurityCheckError extends ToolError {
 
 export const describe = (f: Finding) => `${f.code}${f.file ? ` in ${f.file}${f.line ? `:${f.line}` : ""}` : ""}${f.detail ? ` (${f.detail})` : ""}`;
 
-const SECRETS: { code: string; re: RegExp }[] = [
-  { code: "stripe_secret_key", re: /\b(?:sk|rk)_live_[0-9a-zA-Z]{16,}/ },
-  { code: "aws_access_key", re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
-  { code: "private_key", re: /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/ },
-  { code: "github_token", re: /\b(?:ghp|gho|ghs|ghu|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{50,}/ },
-  { code: "anthropic_key", re: /\bsk-ant-[A-Za-z0-9_-]{20,}/ },
-  { code: "openai_key", re: /\bsk-(?:proj-|svcacct-)?(?!ant-)[A-Za-z0-9_-]{32,}/ },
-  { code: "slack_token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
-  { code: "database_password", re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^\s:@"'`/]+:[^\s@"'`/]{3,}@[^\s"'`]+/ },
-];
-const JWT = /\beyJ[A-Za-z0-9_-]{8,}\.(eyJ[A-Za-z0-9_-]{8,})\.[A-Za-z0-9_-]{8,}/g;
 const TEXT_FILE = /\.(?:html?|js|mjs|cjs|jsx|ts|tsx|json|css|txt|xml|svg|map|md|vue|svelte|astro|php|py|rb|env|ya?ml|toml|ini|cfg|conf)$/i;
 const MAX_SCAN = 3 * 1024 * 1024;
 const MAX_FINDINGS = 40;
-
-/** The first characters of a secret, enough to find it, never enough to use it. */
-const hint = (s: string) => `${s.slice(0, 6)}…`;
-
-/** Secrets that must never be in what visitors download. */
-export function scanText(rel: string, text: string): Finding[] {
-  const out: Finding[] = [];
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length && out.length < 10; i++) {
-    const l = lines[i]!;
-    if (l.length > 200_000) continue;
-    for (const s of SECRETS) {
-      const m = s.re.exec(l);
-      if (m) out.push({ level: "block", code: s.code, file: rel, line: i + 1, detail: hint(m[0]) });
-    }
-    for (const m of l.matchAll(JWT)) {
-      try {
-        const payload = JSON.parse(Buffer.from(m[1]!, "base64url").toString("utf8")) as { role?: string };
-        if (payload.role === "service_role") out.push({ level: "block", code: "supabase_service_role_key", file: rel, line: i + 1, detail: hint(m[0]) });
-      } catch {}
-    }
-  }
-  return out;
-}
 
 const PUBLIC_PREFIX = /^(?:VITE_|NEXT_PUBLIC_|PUBLIC_|REACT_APP_|EXPO_PUBLIC_|NUXT_PUBLIC_|GATSBY_)/;
 const SECRET_NAME = /SECRET|SERVICE_ROLE|PRIVATE|PASSWORD|PASSWD|_SK\b|STRIPE_SK|ADMIN_KEY|DATABASE_URL/;

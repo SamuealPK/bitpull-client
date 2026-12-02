@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "এই টেমপ্লেট আর পাওয়া যায় না।",
   "ide.err.templates_unavailable": "এই সার্ভারে এখন টেমপ্লেট পাওয়া যাচ্ছে না।",
   "act.template_copy": "কমিউনিটি টেমপ্লেট কপি করুন",
+  "act.web_project_open": "ব্রাউজারে তৈরি প্রজেক্ট এই কম্পিউটারে আনা",
   "act.template_publish": "প্রজেক্টকে কমিউনিটি টেমপ্লেট হিসেবে প্রকাশ করুন",
   "ide.site.tpl.fullstackpy": "Python-এ BitPull ব্যাকএন্ডসহ অ্যাপ (অ্যাকাউন্ট ছাড়া)",
   "ide.site.tpl.php": "ডেটাবেসসহ PHP সাইট (মেশিনে, ক্রেডিটে)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "PHP সাইটের মেশিন এখন পাওয়া যাচ্ছে না।",
   "ide.err.machine_no_capacity": "এখন কোনো মেশিন খালি নেই: কয়েক মিনিট পরে চেষ্টা করুন।",
   "ide.err.machine_code_too_large": "সাইটটি ১০০ MB-এর বেশি: আগে বড় ফাইল সরান।",
-  "act.php_machine_quote": "PHP সাইটের মেশিনের দাম দেখুন"
+  "act.php_machine_quote": "PHP সাইটের মেশিনের দাম দেখুন",
+  "web.from": "ফোন বা ব্রাউজার থেকে…",
+  "web.none": "ব্রাউজারে এখনও কোনো প্রজেক্ট তৈরি হয়নি। bitpull.cloud/app-এ একটি তৈরি করো।",
+  "web.open": "এখানে খোলো",
+  "tip.web.open": "এই প্রজেক্টটি তার ফাইল ও চ্যাটসহ এই কম্পিউটারে আনো",
+  "web.opened": "\"{name}\" এখন {folder}-এ আছে।",
+  "web.kind.app": "সাইন-ইনসহ অ্যাপ",
+  "web.kind.site": "সাইট",
+  "web.title": "ফোন বা ব্রাউজারে তৈরি",
+  "web.intro": "এই অ্যাকাউন্টে BitPull দিয়ে তৈরি করো (bitpull.cloud/app)-এ বানানো প্রজেক্ট। পুরো BitPull নিয়ে এগোতে এখানে একটি খোলো।"
 }

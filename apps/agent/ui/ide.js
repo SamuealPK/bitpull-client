@@ -2600,9 +2600,10 @@
     tpl.addEventListener("change", () => { tplNote.hidden = tpl.value !== "app" && !tpl.value.startsWith("fullstack"); tplNote.textContent = t(tpl.value.startsWith("fullstack") ? "ide.site.tpl.fullstack.note" : "ide.site.tpl.app.note"); });
     // The gallery: a kind of site with a precise brief (the template follows from it).
     const STARTERS = { landing: "react", portfolio: "static", blog: "react", restaurant: "static", shop: "react", booking: "app", dashboard: "react", saas: "app", linkinbio: "static", event: "static", docs: "react", todo: "app", phoneapp: "mobile" };
-    const gallery = el("select", { "data-tip": "tip.gallery" }, el("option", { value: "", text: t("gallery.none") }), ...Object.keys(STARTERS).map((id) => el("option", { value: id, text: t(`gallery.${id}`) })), el("option", { value: "@community", text: t("tpl.community") }));
+    const gallery = el("select", { "data-tip": "tip.gallery" }, el("option", { value: "", text: t("gallery.none") }), ...Object.keys(STARTERS).map((id) => el("option", { value: id, text: t(`gallery.${id}`) })), el("option", { value: "@community", text: t("tpl.community") }), el("option", { value: "@web", text: t("web.from") }));
     gallery.addEventListener("change", () => {
       if (gallery.value === "@community") { $("modal-buttons").firstChild.click(); openCommunity(); return; }
+      if (gallery.value === "@web") { $("modal-buttons").firstChild.click(); openWebProjects(); return; }
       if (gallery.value) tpl.value = STARTERS[gallery.value];
       tpl.disabled = !!gallery.value;
       tplNote.hidden = tpl.value !== "app" && !tpl.value.startsWith("fullstack");
@@ -2687,6 +2688,35 @@
     q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(draw, 350); });
     draw();
     await modal(t("tpl.community"), [el("p", { class: "muted small", text: t("tpl.intro") }), q, list, el("p", { class: "pub-note", text: t("tpl.note") })], [{ label: t("ide.close"), value: null }]);
+  }
+  // ---- projects made with "Crea con BitPull" on a phone or in a browser (same account) -----------------
+  async function openWebProjects() {
+    const list = el("div", { class: "pub-cards" }, el("p", { class: "muted small", text: t("ver.loading") }));
+    (async () => {
+      let r;
+      try { r = await api("/api/web-projects"); } catch (err) { clear(list).append(el("p", { class: "small warn", text: explain(err) })); return; }
+      clear(list);
+      if (!r.projects.length) list.append(el("p", { class: "muted small", text: t("web.none") }));
+      for (const x of r.projects) {
+        const open = el("button", { class: "primary small", text: t("web.open"), "data-tip": "tip.web.open" });
+        open.addEventListener("click", async () => {
+          open.disabled = true;
+          try {
+            const c = await api("/api/web-projects/open", { id: x.id });
+            $("modal-buttons").lastChild.click();
+            await loadFolders();
+            $("folder").value = c.folder;
+            await setFolder(c.folder);
+            $("prompt").value = c.prompt;
+            if (!layoutState.agentOpen) toggle("agentOpen");
+            previewShow(true);
+            output(t("web.opened", { name: c.name, folder: c.folder }));
+          } catch (err) { open.disabled = false; output(explain(err)); }
+        });
+        list.append(el("div", { class: "pub-card" }, el("div", { class: "name" }, el("span", { text: x.name }), el("span", { class: "muted small", text: `${t(x.kind === "app" ? "web.kind.app" : "web.kind.site")} · ${new Date(x.updatedAt).toLocaleString()}` })), el("div", { class: "row" }, open)));
+      }
+    })();
+    await modal(t("web.title"), [el("p", { class: "muted small", text: t("web.intro") }), list], [{ label: t("ide.close"), value: null }]);
   }
   async function publishAsTemplate() {
     const title = el("input", { type: "text", placeholder: t("tpl.title.ph"), maxlength: 80 });

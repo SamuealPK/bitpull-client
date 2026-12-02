@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "Templat ini tidak tersedia lagi.",
   "ide.err.templates_unavailable": "Templat tidak tersedia di server ini saat ini.",
   "act.template_copy": "Salin templat komunitas",
+  "act.web_project_open": "Membawa proyek yang dibuat di browser ke komputer ini",
   "act.template_publish": "Terbitkan proyek sebagai templat komunitas",
   "ide.site.tpl.fullstackpy": "Aplikasi dengan backend BitPull dalam Python (tanpa akun)",
   "ide.site.tpl.php": "Situs PHP dengan basis data (di mesin, dengan kredit)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "Mesin untuk situs PHP sedang tidak tersedia.",
   "ide.err.machine_no_capacity": "Tidak ada mesin kosong sekarang: coba beberapa menit lagi.",
   "ide.err.machine_code_too_large": "Situs lebih dari 100 MB: hapus dulu file besar.",
-  "act.php_machine_quote": "Lihat biaya mesin situs PHP"
+  "act.php_machine_quote": "Lihat biaya mesin situs PHP",
+  "web.from": "Dari ponsel atau browser…",
+  "web.none": "Belum ada proyek yang dibuat di browser. Buat satu di bitpull.cloud/app.",
+  "web.open": "Buka di sini",
+  "tip.web.open": "Bawa proyek ini ke komputer ini, beserta file dan obrolannya",
+  "web.opened": "\"{name}\" sekarang ada di {folder}.",
+  "web.kind.app": "Aplikasi dengan login",
+  "web.kind.site": "Situs",
+  "web.title": "Dibuat di ponsel atau browser",
+  "web.intro": "Proyek yang kamu buat dengan Buat dengan BitPull (bitpull.cloud/app) di akun ini. Buka satu di sini untuk melanjutkan dengan BitPull lengkap."
 }

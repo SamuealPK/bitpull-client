@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<meta name="description" content="__DESCRIPTION__">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <strong>__TITLE__</strong>
+  <span id="who"></span>
+  <button id="signout" hidden>Sign out</button>
+</header>
+<main>
+  <section id="signin" class="card" hidden>
+    <h1>Welcome</h1>
+    <p class="muted">Sign in to keep your notes.</p>
+    <form id="form">
+      <input id="email" type="email" placeholder="Email" autocomplete="email" required>
+      <input id="password" type="password" placeholder="Password (8+ characters)" autocomplete="current-password" minlength="8" required>
+      <div class="row">
+        <button type="submit" data-mode="signin">Sign in</button>
+        <button type="submit" data-mode="signup" class="secondary">Create account</button>
+      </div>
+    </form>
+    <div class="row">
+      <a class="button secondary" href="/auth/google">Continue with Google</a>
+      <a class="button secondary" href="/auth/github">Continue with GitHub</a>
+    </div>
+    <p id="error" class="error"></p>
+  </section>
+  <section id="notes" class="card" hidden>
+    <h1>Your notes</h1>
+    <form id="add" class="row"><input id="text" placeholder="Write a note" required><button>Add</button></form>
+    <ul id="list"></ul>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

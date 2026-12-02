@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "यह टेम्पलेट अब उपलब्ध नहीं है।",
   "ide.err.templates_unavailable": "इस सर्वर पर अभी टेम्पलेट उपलब्ध नहीं हैं।",
   "act.template_copy": "कम्युनिटी टेम्पलेट कॉपी करें",
+  "act.web_project_open": "ब्राउज़र में बना प्रोजेक्ट इस कंप्यूटर पर लाना",
   "act.template_publish": "प्रोजेक्ट को कम्युनिटी टेम्पलेट के रूप में प्रकाशित करें",
   "ide.site.tpl.fullstackpy": "Python में BitPull बैकएंड वाला ऐप (बिना खाते)",
   "ide.site.tpl.php": "डेटाबेस वाली PHP साइट (मशीन पर, क्रेडिट में)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "PHP साइटों के लिए मशीनें अभी उपलब्ध नहीं हैं।",
   "ide.err.machine_no_capacity": "अभी कोई मशीन खाली नहीं है: कुछ मिनट बाद कोशिश करें।",
   "ide.err.machine_code_too_large": "साइट 100 MB से बड़ी है: पहले बड़ी फ़ाइलें हटाएँ।",
-  "act.php_machine_quote": "PHP साइट की मशीन की कीमत देखें"
+  "act.php_machine_quote": "PHP साइट की मशीन की कीमत देखें",
+  "web.from": "फ़ोन या ब्राउज़र से…",
+  "web.none": "ब्राउज़र में अभी कोई प्रोजेक्ट नहीं बना। bitpull.cloud/app पर एक बनाएँ।",
+  "web.open": "यहाँ खोलें",
+  "tip.web.open": "इस प्रोजेक्ट को उसकी फ़ाइलों और चैट के साथ इस कंप्यूटर पर लाएँ",
+  "web.opened": "\"{name}\" अब {folder} में है।",
+  "web.kind.app": "साइन-इन वाला ऐप",
+  "web.kind.site": "साइट",
+  "web.title": "फ़ोन या ब्राउज़र पर बने",
+  "web.intro": "इस खाते से BitPull के साथ बनाएँ (bitpull.cloud/app) में बनाए गए प्रोजेक्ट। पूरे BitPull के साथ आगे बढ़ने के लिए यहाँ एक खोलें।"
 }

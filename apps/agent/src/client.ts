@@ -398,6 +398,13 @@ export class CoordinatorClient {
   templateReady(id: string) {
     return this.call<{ ok: true }>("POST", `/v1/templates/${encodeURIComponent(id)}/ready`, {});
   }
+  /** Projects made with "Crea con BitPull" in a browser or on a phone (same account). */
+  webProjects() {
+    return this.call<{ projects: { id: string; name: string; kind: "site" | "app"; site: string | null; updatedAt: string; bytes: number }[] }>("GET", "/v1/web/projects");
+  }
+  webProject(id: string) {
+    return this.call<{ id: string; name: string; kind: "site" | "app"; site: string | null; siteUrl: string | null; chat: { role: string; text: string; steps?: string[] }[]; files: { path: string; data: string; binary: boolean }[] }>("GET", `/v1/web/projects/${encodeURIComponent(id)}`);
+  }
   templateDownload(id: string) {
     return this.call<{ id: string; title: string; description: string; kind: string; url: string }>("GET", `/v1/templates/${encodeURIComponent(id)}/download`);
   }

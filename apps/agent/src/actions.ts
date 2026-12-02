@@ -922,6 +922,15 @@ export const APP_ACTIONS: AppAction[] = [
     routes: ["POST /api/templates/search"],
     run: (a, call) => call("POST /api/templates/search", a),
   },
+  read("web_projects", "Projects the person made with \"Crea con BitPull\" in a browser or on a phone (same account): id, name, kind (site or app with sign-in and database), the hosted site if published, last change.", "POST /api/web-projects"),
+  {
+    name: "web_project_open",
+    description: "Bring a project made with Crea con BitPull (browser or phone) to this computer: a new folder in ~/BitPull Sites (authorised) with all its files and its conversation (.bitpull/web-chat.md), and a first request for the coding agent.",
+    level: "change",
+    input: z.object({ id: z.string().uuid() }).strict(),
+    routes: ["POST /api/web-projects/open"],
+    run: (a, call) => call("POST /api/web-projects/open", a),
+  },
   {
     name: "template_copy",
     description: "Copy a community template into a new folder in ~/BitPull Sites (authorised), with a first request for the coding agent.",

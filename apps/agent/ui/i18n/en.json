@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "This template is not available any more.",
   "ide.err.templates_unavailable": "Templates are not available on this server right now.",
   "act.template_copy": "Copy a community template",
+  "act.web_project_open": "Bring a project made in the browser to this computer",
   "act.template_publish": "Publish a project as a community template",
   "ide.site.tpl.fullstackpy": "App with BitPull backend in Python (no account)",
   "ide.site.tpl.php": "PHP site with a database (on a machine, in credits)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "Machines for PHP sites are not available right now.",
   "ide.err.machine_no_capacity": "No machine is free right now: try again in a few minutes.",
   "ide.err.machine_code_too_large": "The site is larger than 100 MB: remove large files first.",
-  "act.php_machine_quote": "See what a PHP site's machine costs"
+  "act.php_machine_quote": "See what a PHP site's machine costs",
+  "web.from": "From phone or browser…",
+  "web.none": "No project made in the browser yet. Make one at bitpull.cloud/app.",
+  "web.open": "Open here",
+  "tip.web.open": "Bring this project to this computer, with its files and its chat",
+  "web.opened": "\"{name}\" is now in {folder}.",
+  "web.kind.app": "App with sign-in",
+  "web.kind.site": "Site",
+  "web.title": "Made on the phone or in the browser",
+  "web.intro": "Projects you made with Create with BitPull (bitpull.cloud/app) with this account. Open one here to go on with all of BitPull."
 }

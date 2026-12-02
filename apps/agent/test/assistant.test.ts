@@ -498,7 +498,14 @@ describe("an answer goes on when the page goes away (owner's request, 2026-11-29
       await new Promise((r) => setTimeout(r, 50));
     }
     expect(saved.messages[1]).toMatchObject({ role: "assistant", content: "Here it is.", modelName: "M" });
-    expect((await s.api("/api/chats/answering")).body.chats).toEqual({});
+    // Cleared right after the save: a moment later on a slow machine.
+    let answering: Record<string, unknown> = {};
+    for (let i = 0; i < 40; i++) {
+      answering = (await s.api("/api/chats/answering")).body.chats;
+      if (!Object.keys(answering).length) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(answering).toEqual({});
   });
 });
 

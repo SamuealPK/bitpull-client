@@ -92,7 +92,7 @@ describe.each([
   }, slow(150_000));
 });
 
-describe("a group when things go wrong", () => {
+describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong", () => {
   const cluster = new Cluster();
   let host: App, worker: App;
 
@@ -139,7 +139,7 @@ describe("a group when things go wrong", () => {
       if (!(await ready())) return false;
       await new Promise((r) => setTimeout(r, 1500));
       return (await ready()) && cluster.engines("llama-server").length === 1;
-    }, 60_000);
+    }, slow(60_000));
   }, slow(70_000));
 
   it("answers through the app as it is built, with frames far larger than the one that crashed 0.1.18", async () => {

@@ -11,3 +11,4 @@ export * from "./groups.js";
 export * from "./gpu.js";
 export * from "./domains.js";
 export * from "./siteversions.js";
+export * from "./secretscan.js";

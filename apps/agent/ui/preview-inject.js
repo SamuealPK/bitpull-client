@@ -254,7 +254,8 @@
     if (capture) return capture;
     capture = new Promise(function (resolve, reject) {
       var s = document.createElement("script");
-      s.src = "/__bitpull__/html-to-image.js";
+      // In the app, from its local proxy; in the browser (Crea con BitPull), from BitPull's site.
+      s.src = cfg.capture || "/__bitpull__/html-to-image.js";
       s.onload = function () { resolve(window.htmlToImage); };
       s.onerror = function () { capture = null; reject(new Error("capture_unavailable")); };
       document.head.appendChild(s);

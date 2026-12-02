@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "هذا القالب لم يعد متاحًا.",
   "ide.err.templates_unavailable": "القوالب غير متاحة على هذا الخادم الآن.",
   "act.template_copy": "نسخ قالب من المجتمع",
+  "act.web_project_open": "نقل مشروع صُنع في المتصفح إلى هذا الحاسوب",
   "act.template_publish": "نشر مشروع كقالب للمجتمع",
   "ide.site.tpl.fullstackpy": "تطبيق مع خلفية BitPull بلغة Python (دون حساب)",
   "ide.site.tpl.php": "موقع PHP مع قاعدة بيانات (على جهاز، بالرصيد)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "أجهزة مواقع PHP غير متاحة الآن.",
   "ide.err.machine_no_capacity": "لا جهاز متاح الآن: حاول بعد بضع دقائق.",
   "ide.err.machine_code_too_large": "الموقع أكبر من 100 ميغابايت: أزل الملفات الكبيرة أولًا.",
-  "act.php_machine_quote": "اعرف تكلفة جهاز موقع PHP"
+  "act.php_machine_quote": "اعرف تكلفة جهاز موقع PHP",
+  "web.from": "من الهاتف أو المتصفح…",
+  "web.none": "لا توجد مشاريع مصنوعة في المتصفح بعد. أنشئ واحدًا على bitpull.cloud/app.",
+  "web.open": "افتح هنا",
+  "tip.web.open": "انقل هذا المشروع إلى هذا الحاسوب مع ملفاته ومحادثته",
+  "web.opened": "«{name}» موجود الآن في {folder}.",
+  "web.kind.app": "تطبيق مع تسجيل الدخول",
+  "web.kind.site": "موقع",
+  "web.title": "صُنعت على الهاتف أو في المتصفح",
+  "web.intro": "المشاريع التي أنشأتها في «أنشئ مع BitPull» (bitpull.cloud/app) بهذا الحساب. افتح واحدًا هنا لتكمل مع BitPull كاملًا."
 }

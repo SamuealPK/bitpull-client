@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "Esta plantilla ya no está disponible.",
   "ide.err.templates_unavailable": "Las plantillas no están disponibles en este servidor ahora mismo.",
   "act.template_copy": "Copiar una plantilla de la comunidad",
+  "act.web_project_open": "Traer a este ordenador un proyecto hecho en el navegador",
   "act.template_publish": "Publicar un proyecto como plantilla de la comunidad",
   "ide.site.tpl.fullstackpy": "App con backend de BitPull en Python (sin cuenta)",
   "ide.site.tpl.php": "Sitio PHP con base de datos (en una máquina, con créditos)",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "Las máquinas para sitios PHP no están disponibles ahora.",
   "ide.err.machine_no_capacity": "No hay máquinas libres ahora: inténtalo en unos minutos.",
   "ide.err.machine_code_too_large": "El sitio supera los 100 MB: quita antes los archivos grandes.",
-  "act.php_machine_quote": "Ver cuánto cuesta la máquina de un sitio PHP"
+  "act.php_machine_quote": "Ver cuánto cuesta la máquina de un sitio PHP",
+  "web.from": "Desde el móvil o el navegador…",
+  "web.none": "Aún no hay proyectos hechos en el navegador. Crea uno en bitpull.cloud/app.",
+  "web.open": "Abrir aquí",
+  "tip.web.open": "Trae este proyecto a este ordenador, con sus archivos y su chat",
+  "web.opened": "\"{name}\" ya está en {folder}.",
+  "web.kind.app": "App con inicio de sesión",
+  "web.kind.site": "Sitio",
+  "web.title": "Hechos en el móvil o en el navegador",
+  "web.intro": "Los proyectos que creaste con Crea con BitPull (bitpull.cloud/app) con esta cuenta. Abre uno aquí para seguir con todo BitPull."
 }

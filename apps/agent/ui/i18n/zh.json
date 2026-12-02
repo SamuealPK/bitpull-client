@@ -2820,6 +2820,7 @@
   "ide.err.template_not_found": "此模板已不可用。",
   "ide.err.templates_unavailable": "此服务器当前无法使用模板。",
   "act.template_copy": "复制社区模板",
+  "act.web_project_open": "把在浏览器中创建的项目带到这台电脑",
   "act.template_publish": "将项目发布为社区模板",
   "ide.site.tpl.fullstackpy": "带 BitPull 后端的 Python 应用（无需账户）",
   "ide.site.tpl.php": "带数据库的 PHP 网站（在机器上，用积分）",
@@ -2830,5 +2831,14 @@
   "ide.err.machine_unavailable": "目前无法提供 PHP 网站的机器。",
   "ide.err.machine_no_capacity": "现在没有空闲机器：请几分钟后再试。",
   "ide.err.machine_code_too_large": "网站超过 100 MB：请先删除大文件。",
-  "act.php_machine_quote": "查看 PHP 网站机器的价格"
+  "act.php_machine_quote": "查看 PHP 网站机器的价格",
+  "web.from": "来自手机或浏览器…",
+  "web.none": "还没有在浏览器中创建的项目。请在 bitpull.cloud/app 创建一个。",
+  "web.open": "在这里打开",
+  "tip.web.open": "把这个项目连同文件和聊天带到这台电脑",
+  "web.opened": "“{name}”现在位于 {folder}。",
+  "web.kind.app": "带登录的应用",
+  "web.kind.site": "网站",
+  "web.title": "在手机或浏览器中创建",
+  "web.intro": "你用此账户在“用 BitPull 创作”（bitpull.cloud/app）中创建的项目。在这里打开一个，用完整的 BitPull 继续。"
 }

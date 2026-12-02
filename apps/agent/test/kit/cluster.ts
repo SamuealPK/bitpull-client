@@ -300,7 +300,19 @@ export class Cluster {
 
   /** The command line of a running engine, as the system sees it. */
   engineCommand(name: "llama-server" | "ggml-rpc-server") {
-    return execFileSync("ps", ["-o", "command=", "-p", String(this.engines(name)[0])], { encoding: "utf8" });
+    // An engine that is restarting has a new number a moment later: read the one running now, a few times.
+    for (let i = 0; i < 50; i++) {
+      const pid = this.engines(name)[0];
+      if (pid) {
+        try {
+          return execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" });
+        } catch {
+          /* it ended between the two reads */
+        }
+      }
+      execFileSync("sleep", ["0.2"]);
+    }
+    throw new Error(`no ${name} running`);
   }
 
   /** Processes of the engine that are running now, as the system sees them. */

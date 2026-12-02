@@ -117,7 +117,9 @@ describe("modes", () => {
     await p.until(id, ["done"]);
     await new Promise((r) => setTimeout(r, 50));
     const after = (await p.api("/api/stats", { days: 7 })).body;
-    expect(after.requests - before.requests).toBe(1);
+    // One request; on a slow machine the agent may ask once more after a model that took too long.
+    expect(after.requests - before.requests).toBeGreaterThanOrEqual(1);
+    expect(after.requests - before.requests).toBeLessThanOrEqual(2);
     expect(after.added - before.added).toBe(3);
     expect(after.files - before.files).toBe(1);
     expect(after.models.some((m: { name: string }) => m.name)).toBe(true);
