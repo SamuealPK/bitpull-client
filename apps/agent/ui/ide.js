@@ -46,7 +46,7 @@
   // ---- icons: BitPull's own, drawn as lines ------------------------------------------------------------
   const NS = "http://www.w3.org/2000/svg";
   const ICONS = {
-    back: ["M10 4 6 8l4 4"], book: ["M3 3h4.5a1.5 1.5 0 0 1 1.5 1.5V13a1 1 0 0 0-1-1H3z", "M13 3H9.5A1.5 1.5 0 0 0 8 4.5V13a1 1 0 0 1 1-1h4z"], folder: ["M2 4.5h4.5l1.5 1.5h6v7H2z"], "chevron-down": ["M4 6l4 4 4-4"], "chevron-right": ["M6 4l4 4-4 4"],
+    back: ["M10 4 6 8l4 4"], menu: ["M2.5 4h11M2.5 8h11M2.5 12h11"], book: ["M3 3h4.5a1.5 1.5 0 0 1 1.5 1.5V13a1 1 0 0 0-1-1H3z", "M13 3H9.5A1.5 1.5 0 0 0 8 4.5V13a1 1 0 0 1 1-1h4z"], folder: ["M2 4.5h4.5l1.5 1.5h6v7H2z"], "chevron-down": ["M4 6l4 4 4-4"], "chevron-right": ["M6 4l4 4-4 4"],
     search: ["M7 3a4 4 0 1 1 0 8a4 4 0 1 1 0-8z", "M10 10l3.5 3.5"], "layout-left": ["M2 3h12v10H2z", "M6 3v10", "M2.5 3.5h3v9h-3z"],
     "layout-bottom": ["M2 3h12v10H2z", "M2 9.5h12", "M2.5 10h11v2.5h-11z"], "layout-right": ["M2 3h12v10H2z", "M10 3v10", "M10.5 3.5h3v9h-3z"],
     gear: ["M8 5.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z", "M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"],
@@ -2510,7 +2510,10 @@
   previewPoll();
 
   // ---- settings, folder ---------------------------------------------------------------------------------
-  $("settings-btn").addEventListener("click", (e) => menu(e.currentTarget, [
+  // On a small screen the gear is hidden and its menu opens from ☰.
+  const openSettings = () => menu($("settings-btn").offsetParent ? $("settings-btn") : $("top-menu"), settingsItems());
+  $("settings-btn").addEventListener("click", openSettings);
+  const settingsItems = () => ([
     { label: t("ide.palette"), keys: `${MOD}⇧P`, run: palette },
     { label: t("pj.limits"), run: () => editLimits() },
     { label: t("ide.preview"), run: openPreview },
@@ -2527,7 +2530,7 @@
     { sep: true },
     { label: t("ide.panel.position"), sub: ["bottom", "top", "left", "right"].map((p) => ({ label: t(`ide.panel.pos.${p}`), check: layoutState.panelPos === p, run: () => { layoutState.panelPos = p; layout(); } })) },
     { label: t("ide.layout.reset"), run: () => { Object.assign(layoutState, { side: 260, agent: 380, panel: 240, panelWide: 420, sideOpen: true, agentOpen: true, panelOpen: true, panelPos: "bottom", panelAlign: "center", panelMax: false }); layout(); } },
-  ]));
+  ]);
   async function terminalSettings() {
     const box = el("div");
     try { const mod = await import(`${BASE}terminal.js`); mod.mountTerminalSetting(box, { token, t }); } catch { box.append(el("p", { class: "muted", text: t("ide.terminal.missing") })); }
@@ -3194,6 +3197,13 @@
     if (go === "stop") { await api("/api/collab/stop", {}).catch(() => {}); collabState = { role: null }; for (const tb of [...tabs]) if (tb.collab) closeTab(tb, true); output(t("collab.ended")); }
   }
   $("collab-btn").addEventListener("click", openCollab);
+  // A small screen (a phone, a narrow window): the less used buttons of the top bar go into one menu (☰),
+  // so "Work together" and "Publish" no longer overlap.
+  $("top-menu").addEventListener("click", (e) => menu(e.currentTarget, [
+    { label: t("collab.open"), run: openCollab },
+    { label: t("ide.menu.preview"), check: pv.open, run: () => $("toggle-preview").click() },
+    { label: t("ide.menu.settings"), run: () => setTimeout(openSettings, 0) },
+  ]));
 
 
   // ---- models, folder, mode, limits ---------------------------------------------------------------------
@@ -4674,8 +4684,8 @@
       await showText(t("qc.skills.title"), `${lines.join("\n")}\n\n${t("qc.skills.how")}`);
     },
     "reload-skills": async () => { await quick.refreshSkills(); say(t("qc.skills.reloaded"), "info"); },
-    config: () => $("settings-btn").click(),
-    theme: () => $("settings-btn").click(),
+    config: () => openSettings(),
+    theme: () => openSettings(),
     keybindings: () => showText(t("qc.keys.title"), `${t("qc.keys.file", { file: quick.keymapFile() || "~/.bitpull/keybindings.json" })}\n\n${JSON.stringify(quick.keys(), null, 2)}`),
     "shell-reply": (v) => { const on = v ? /^(on|1|yes|si|sì|true)$/i.test(v) : !shellReply(); store.set("qcShellReply", on); say(t(on ? "qc.shellreply.on" : "qc.shellreply.off"), "info"); },
     "privacy-settings": () => toPanel("rules.title"),

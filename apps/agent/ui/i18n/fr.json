@@ -2840,5 +2840,22 @@
   "web.kind.app": "App avec connexion",
   "web.kind.site": "Site",
   "web.title": "Faits sur le téléphone ou dans le navigateur",
-  "web.intro": "Les projets créés avec Crée avec BitPull (bitpull.cloud/app) sur ce compte. Ouvre-en un ici pour continuer avec tout BitPull."
+  "web.intro": "Les projets créés avec Crée avec BitPull (bitpull.cloud/app) sur ce compte. Ouvre-en un ici pour continuer avec tout BitPull.",
+  "tip.ide.topmenu": "Menu : travailler ensemble, aperçu et réglages",
+  "ide.menu.preview": "Aperçu",
+  "ide.menu.settings": "Réglages…",
+  "cc.title": "Même quand cet ordinateur est éteint",
+  "cc.help": "Active-le pour un projet et cet ordinateur en garde une copie chiffrée dans le cloud de BitPull. Depuis ton téléphone (bitpull.cloud/app), tu y travailles même si cet ordinateur est éteint ou hors ligne ; de retour en ligne, il récupère tes changements. La clé reste sur tes appareils : BitPull ne peut pas lire les fichiers. Les dépendances, les builds et les fichiers .env ne sont pas copiés. Gratuit jusqu'à 200 Mo, au-delà en crédits.",
+  "cc.nophone": "Ajoute d'abord ton téléphone ci-dessus : la clé de la copie est scellée pour tes téléphones, eux seuls peuvent l'ouvrir.",
+  "cc.none": "Ouvre d'abord un projet dans Projects, ou ajoute un dossier que BitPull peut utiliser.",
+  "cc.waiting": "En attente du premier envoi…",
+  "cc.synced": "À jour à {time} · {n} fichiers · {mb} Mo",
+  "cc.error": "Pas à jour : {message}",
+  "cc.conflicts": "modifié ici et sur le téléphone : la version du téléphone est à côté (.from-phone) : {files}",
+  "cc.uploading": "Chiffrement et envoi du projet…",
+  "cc.removing": "Suppression de la copie sur BitPull…",
+  "cc.on": "C'est fait : tu peux l'ouvrir depuis ton téléphone sur bitpull.cloud/app, même ordinateur éteint.",
+  "cc.off": "La copie a été supprimée de BitPull. Les fichiers de cet ordinateur ne changent pas.",
+  "cc.login": "Connecte-toi d'abord à BitPull.",
+  "tip.cc.toggle": "Garder une copie chiffrée de ce projet dans le cloud de BitPull, pour y travailler depuis le téléphone ordinateur éteint"
 }

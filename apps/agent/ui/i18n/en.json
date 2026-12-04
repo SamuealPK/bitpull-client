@@ -2840,5 +2840,22 @@
   "web.kind.app": "App with sign-in",
   "web.kind.site": "Site",
   "web.title": "Made on the phone or in the browser",
-  "web.intro": "Projects you made with Create with BitPull (bitpull.cloud/app) with this account. Open one here to go on with all of BitPull."
+  "web.intro": "Projects you made with Create with BitPull (bitpull.cloud/app) with this account. Open one here to go on with all of BitPull.",
+  "tip.ide.topmenu": "Menu: work together, preview and settings",
+  "ide.menu.preview": "Preview",
+  "ide.menu.settings": "Settings…",
+  "cc.title": "Also when this computer is off",
+  "cc.help": "Turn it on for a project and this computer keeps an encrypted copy of it in BitPull's cloud. From your phone (bitpull.cloud/app) you work on it even when this computer is off or offline; when it is back online it takes your changes. The key stays on your devices: BitPull cannot read the files. Dependencies, build output and .env files are not copied. Free up to 200 MB, more is paid in credits.",
+  "cc.nophone": "Add your phone above first: the copy's key is sealed for your phones, so only they can open it.",
+  "cc.none": "Open a project in Projects first, or add a folder BitPull may use.",
+  "cc.waiting": "Waiting for the first upload…",
+  "cc.synced": "In step at {time} · {n} files · {mb} MB",
+  "cc.error": "Not in step: {message}",
+  "cc.conflicts": "changed both here and on the phone: the phone's version is saved next to it (.from-phone): {files}",
+  "cc.uploading": "Encrypting and uploading the project…",
+  "cc.removing": "Deleting the copy from BitPull…",
+  "cc.on": "Done: you can open it from your phone at bitpull.cloud/app, also with this computer off.",
+  "cc.off": "The copy was deleted from BitPull. The files on this computer are untouched.",
+  "cc.login": "Sign in to BitPull first.",
+  "tip.cc.toggle": "Keep an encrypted copy of this project in BitPull's cloud, to work on it from the phone with this computer off"
 }

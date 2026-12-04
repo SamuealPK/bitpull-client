@@ -333,6 +333,11 @@ export class CoordinatorClient {
     return data as T;
   }
 
+  /** Cloud copies of this computer's projects (cloudcopy.ts): the same calls, typed there. */
+  copyCall<T>(method: string, path: string, body?: unknown) {
+    return this.call<T>(method, path, body, 120_000);
+  }
+
   register(email: string, password: string) {
     return this.call<{ token: string }>("POST", "/v1/auth/register", { email, password });
   }

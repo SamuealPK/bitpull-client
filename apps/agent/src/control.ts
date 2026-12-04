@@ -25,6 +25,9 @@ import { createProject } from "./projectkit.js";
 import { countUse, setUsageStats, startUsageReports, usageOn } from "./usage.js";
 import { machineInfo } from "./hardware.js";
 import { qrSvg, RemoteControl } from "./remote.js";
+import { homedir } from "node:os";
+import { CloudCopySync } from "./cloudcopy.js";
+import { workspaceState, workspaceUnlock } from "./cloudworkspace.js";
 import { localAddresses } from "./tunnel.js";
 import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
@@ -199,6 +202,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   const preview = previewHub();
   preview.language = () => ctx.config.language;
   const debug = new DebugManager(() => ctx.config);
+  const cloud = new CloudCopySync(() => ctx.config, async () => ctx.save(), () => (ctx.client.loggedIn ? ctx.client : null));
   const projects = new ProjectManager(ctx, { remember: (root, rel, text, why) => workspace.remember(root, rel, text, why), persist: process.env.BITPULL_NO_PERSIST !== "1", ...hooks.projects });
   // The agents of before a restart come back (background ones that were working go on).
   void projects.restoreSaved().catch(() => 0);
@@ -610,6 +614,48 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     // The person's side of the AI's control of the app: these are reached by the page, never by a model.
     "GET /api/remote": async () => ({ ...remote.status(), shells: terminal.phoneShells() }),
+    // Projects kept, encrypted, in BitPull's cloud: worked on from the phone with this computer off (cloudcopy.ts).
+    "GET /api/cloud-copies": async () => {
+      const home = homedir();
+      const seen = new Set<string>();
+      const folders: string[] = [];
+      for (const f of [...cloud.list().map((c) => c.folder), ...((await projects.overview()).sessions.map((x) => x.folder)), ...ctx.config.folders]) {
+        if (!f || f === home || seen.has(f)) continue;
+        seen.add(f);
+        folders.push(f);
+      }
+      return {
+        loggedIn: ctx.client.loggedIn,
+        phones: (ctx.config.remote?.phones ?? []).length,
+        folders: folders.slice(0, 40).map((f) => ({ folder: f, name: f.split(/[\\/]/).filter(Boolean).pop() ?? f, on: !!cloud.of(f), status: cloud.status.get(f) ?? null })),
+      };
+    },
+    "POST /api/cloud-copies": async (b) => {
+      const o = z.object({ folder: z.string().min(1).max(4000), on: z.boolean() }).parse(b);
+      const folder = await authorisedFolder(ctx.config, o.folder);
+      if (!folder) throw new Error("folder_not_authorised");
+      if (!ctx.client.loggedIn) throw new Error("login_required");
+      if (o.on) await cloud.enable(folder, folder.split(/[\\/]/).filter(Boolean).pop() ?? "Project");
+      else await cloud.disable(folder);
+      return { ok: true, on: !!cloud.of(folder), status: cloud.status.get(folder) ?? null };
+    },
+    // A cloud machine opening another computer's copy ("Open with the terminal" on the phone): its files come here.
+    "POST /api/cloud-copies/adopt": async (b) => {
+      if (!process.env.BITPULL_CLOUD_AGENT) throw new Error("only_on_cloud_machines");
+      const o = z.object({ folder: z.string().min(1).max(4000), id: z.string().uuid(), key: z.string().min(40).max(60) }).parse(b);
+      return cloud.adopt(o.folder, o.id, o.key);
+    },
+    "POST /api/cloud-copies/sync-all": async () => {
+      await cloud.syncAll();
+      return { ok: true };
+    },
+    // BitPull in the browser: the person's browser gives this machine the key of their saved work (cloudworkspace.ts).
+    "GET /api/workspace": async () => workspaceState(),
+    "POST /api/workspace/unlock": async (b) => workspaceUnlock(b),
+    "POST /api/cloud-copies/sync": async (b) => {
+      const o = z.object({ folder: z.string().min(1).max(4000) }).parse(b);
+      return cloud.sync(o.folder);
+    },
     "POST /api/remote/settings": async (b) => {
       const { enabled } = z.object({ enabled: z.boolean() }).parse(b);
       // Phones turned off: the shells they left running end now, not an hour later.
@@ -1307,6 +1353,10 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   // The Projects agent may use the person's browser too, with the same rules as the chat.
   projects.useBrowser(browser as never);
   const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort() });
+  // While this computer is online its cloud copies stay in step: now and then, and soon after it starts.
+  const cloudTimer = setInterval(() => { if (ctx.client.loggedIn) void cloud.syncAll(); }, 120_000);
+  cloudTimer.unref?.();
+  setTimeout(() => { if (ctx.client.loggedIn) void cloud.syncAll(); }, 15_000).unref?.();
   // What the app's chat changes in the schedule is marked as the chat's.
   const assistant = new Assistant(ctx, (route, body) => routes[route]!(route.startsWith("POST /api/schedule/save") ? { ...(body as object), by: "chat" } : (body ?? {})), hooks.assistant);
 
@@ -1575,6 +1625,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     browser.close();
     preview.close();
     remote.stop();
+    clearInterval(cloudTimer);
   });
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () => {

@@ -129,6 +129,8 @@ export interface Config {
   browserLink?: import("./browser.js").BrowserLink | null;
   /** Sites where the AI may read and act in that browser, allowed by the person one by one. */
   browserSites?: string[];
+  /** Projects kept, encrypted, in BitPull's cloud to work on them from the phone with this computer off (cloudcopy.ts). */
+  cloudCopies?: import("./cloudcopy.js").CloudCopySaved[];
   /** Times the app tried to set the voice up by itself and failed (it stops at three). */
   voiceSetupTries?: number;
 }

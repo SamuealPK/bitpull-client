@@ -775,6 +775,14 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div id="remote-code" hidden><div id="remote-qr" style="max-width:220px;background:#fff;padding:6px;border-radius:8px;margin:8px 0"></div><p class="hint" id="remote-scan"></p><code id="remote-link" style="word-break:break-all"></code> <button class="ghost" id="remote-copy" type="button" data-i18n="remote.copy" data-tip="tip.remote.copy"></button></div>
     <ul class="list" id="remote-phones"></ul>
     <div class="msg" id="remote-msg"></div>
+    <!-- Projects kept, encrypted, in BitPull's cloud: worked on from the phone with this computer off or offline. -->
+    <div id="cc-box" style="margin-top:14px">
+      <h3 data-i18n="cc.title"></h3>
+      <p class="hint" data-i18n="cc.help"></p>
+      <p class="hint" id="cc-nophone" hidden data-i18n="cc.nophone"></p>
+      <ul class="list" id="cc-list"></ul>
+      <div class="msg" id="cc-msg"></div>
+    </div>
   </section>
 
   <section class="full acc">
@@ -1035,7 +1043,44 @@ $("phone-live-watch").addEventListener("click", () => { try { localStorage.setIt
 async function refreshRemote() {
   if (onPhone) return;
   try { renderRemote(await api("/api/remote")); } catch {}
+  refreshCloud();
 }
+// Cloud copies: one switch per project, with when it was last in step.
+function cloudLine(f) {
+  const st = f.status;
+  if (!f.on) return "";
+  if (!st) return t("cc.waiting");
+  if (!st.ok) return t("cc.error", { message: st.message || "" });
+  const when = new Date(st.at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  const mb = st.bytes ? (st.bytes / 1e6).toFixed(st.bytes > 1e7 ? 0 : 1) : "0";
+  return t("cc.synced", { time: when, n: st.files ?? 0, mb }) + (st.conflicts?.length ? ` · ${t("cc.conflicts", { files: st.conflicts.join(", ") })}` : "");
+}
+async function refreshCloud() {
+  if (onPhone) return;
+  try {
+    const r = await api("/api/cloud-copies");
+    $("cc-nophone").hidden = r.phones > 0;
+    $("cc-list").innerHTML = r.folders.length
+      ? r.folders.map((f) => `<li><label data-tip="tip.cc.toggle" title="${esc(t("tip.cc.toggle"))}" style="display:flex;gap:10px;align-items:flex-start"><input type="checkbox" data-ccfolder="${esc(f.folder)}" ${f.on ? "checked" : ""}> <span><b>${esc(f.name)}</b><br><span class="hint">${esc(f.folder)}</span>${f.on ? `<br><span class="hint">${esc(cloudLine(f))}</span>` : ""}</span></label></li>`).join("")
+      : `<li class="hint">${esc(t("cc.none"))}</li>`;
+  } catch {}
+}
+$("cc-list").addEventListener("change", async (e) => {
+  const folder = e.target.dataset && e.target.dataset.ccfolder;
+  if (!folder) return;
+  $("cc-msg").className = "msg";
+  $("cc-msg").textContent = t(e.target.checked ? "cc.uploading" : "cc.removing");
+  try {
+    await api("/api/cloud-copies", { folder, on: e.target.checked });
+    $("cc-msg").className = "msg ok";
+    $("cc-msg").textContent = t(e.target.checked ? "cc.on" : "cc.off");
+  } catch (err) {
+    e.target.checked = !e.target.checked;
+    $("cc-msg").className = "msg error";
+    $("cc-msg").textContent = err.message === "login_required" ? t("cc.login") : err.message;
+  }
+  refreshCloud();
+});
 // Anonymous usage statistics: off until the person turns them on.
 api("/api/usage-stats").then((r) => { $("usage-enabled").checked = !!r.enabled; }).catch(() => {});
 $("usage-enabled").addEventListener("change", async (e) => {

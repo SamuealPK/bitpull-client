@@ -2840,5 +2840,22 @@
   "web.kind.app": "App com login",
   "web.kind.site": "Site",
   "web.title": "Feitos no celular ou no navegador",
-  "web.intro": "Os projetos que você criou com Crie com BitPull (bitpull.cloud/app) nesta conta. Abra um aqui para continuar com o BitPull completo."
+  "web.intro": "Os projetos que você criou com Crie com BitPull (bitpull.cloud/app) nesta conta. Abra um aqui para continuar com o BitPull completo.",
+  "tip.ide.topmenu": "Menu: trabalhar juntos, prévia e configurações",
+  "ide.menu.preview": "Prévia",
+  "ide.menu.settings": "Configurações…",
+  "cc.title": "Também com este computador desligado",
+  "cc.help": "Ative num projeto e este computador guarda uma cópia cifrada na nuvem do BitPull. Pelo celular (bitpull.cloud/app) você trabalha nele mesmo com este computador desligado ou sem internet; quando ele volta a ficar online, pega suas alterações. A chave fica só nos seus aparelhos: o BitPull não consegue ler os arquivos. Dependências, builds e arquivos .env não são copiados. Grátis até 200 MB; acima disso, pago em créditos.",
+  "cc.nophone": "Primeiro adicione seu celular acima: a chave da cópia é selada para seus celulares, só eles podem abri-la.",
+  "cc.none": "Abra primeiro um projeto em Projects, ou adicione uma pasta que o BitPull possa usar.",
+  "cc.waiting": "Aguardando o primeiro envio…",
+  "cc.synced": "Em dia às {time} · {n} arquivos · {mb} MB",
+  "cc.error": "Não atualizada: {message}",
+  "cc.conflicts": "alterado aqui e no celular: a versão do celular foi salva ao lado (.from-phone): {files}",
+  "cc.uploading": "Cifrando e enviando o projeto…",
+  "cc.removing": "Apagando a cópia do BitPull…",
+  "cc.on": "Pronto: você pode abri-lo pelo celular em bitpull.cloud/app, mesmo com este computador desligado.",
+  "cc.off": "A cópia foi apagada do BitPull. Os arquivos deste computador continuam iguais.",
+  "cc.login": "Entre no BitPull primeiro.",
+  "tip.cc.toggle": "Guardar uma cópia cifrada deste projeto na nuvem do BitPull, para trabalhar pelo celular com o computador desligado"
 }

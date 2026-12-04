@@ -2840,5 +2840,22 @@
   "web.kind.app": "App con inicio de sesión",
   "web.kind.site": "Sitio",
   "web.title": "Hechos en el móvil o en el navegador",
-  "web.intro": "Los proyectos que creaste con Crea con BitPull (bitpull.cloud/app) con esta cuenta. Abre uno aquí para seguir con todo BitPull."
+  "web.intro": "Los proyectos que creaste con Crea con BitPull (bitpull.cloud/app) con esta cuenta. Abre uno aquí para seguir con todo BitPull.",
+  "tip.ide.topmenu": "Menú: trabajar juntos, vista previa y ajustes",
+  "ide.menu.preview": "Vista previa",
+  "ide.menu.settings": "Ajustes…",
+  "cc.title": "También con este ordenador apagado",
+  "cc.help": "Actívalo en un proyecto y este ordenador guarda una copia cifrada en la nube de BitPull. Desde el móvil (bitpull.cloud/app) trabajas en él aunque este ordenador esté apagado o sin conexión; al volver a conectarse recoge tus cambios. La clave está solo en tus dispositivos: BitPull no puede leer los archivos. No se copian dependencias, compilaciones ni archivos .env. Gratis hasta 200 MB; más se paga en créditos.",
+  "cc.nophone": "Primero añade tu móvil arriba: la clave de la copia se sella para tus móviles, solo ellos pueden abrirla.",
+  "cc.none": "Abre primero un proyecto en Projects, o añade una carpeta que BitPull pueda usar.",
+  "cc.waiting": "Esperando la primera subida…",
+  "cc.synced": "Al día a las {time} · {n} archivos · {mb} MB",
+  "cc.error": "Sin actualizar: {message}",
+  "cc.conflicts": "cambiado aquí y en el móvil: la versión del móvil está al lado (.from-phone): {files}",
+  "cc.uploading": "Cifrando y subiendo el proyecto…",
+  "cc.removing": "Borrando la copia de BitPull…",
+  "cc.on": "Listo: puedes abrirlo desde el móvil en bitpull.cloud/app, también con este ordenador apagado.",
+  "cc.off": "La copia se borró de BitPull. Los archivos de este ordenador siguen igual.",
+  "cc.login": "Inicia sesión en BitPull primero.",
+  "tip.cc.toggle": "Guardar una copia cifrada de este proyecto en la nube de BitPull, para trabajar desde el móvil con el ordenador apagado"
 }

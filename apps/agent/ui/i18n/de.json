@@ -2840,5 +2840,22 @@
   "web.kind.app": "App mit Anmeldung",
   "web.kind.site": "Website",
   "web.title": "Auf dem Handy oder im Browser erstellt",
-  "web.intro": "Projekte, die du mit „Erstellen mit BitPull“ (bitpull.cloud/app) mit diesem Konto gemacht hast. Öffne eins hier, um mit ganz BitPull weiterzumachen."
+  "web.intro": "Projekte, die du mit „Erstellen mit BitPull“ (bitpull.cloud/app) mit diesem Konto gemacht hast. Öffne eins hier, um mit ganz BitPull weiterzumachen.",
+  "tip.ide.topmenu": "Menü: Zusammenarbeiten, Vorschau und Einstellungen",
+  "ide.menu.preview": "Vorschau",
+  "ide.menu.settings": "Einstellungen…",
+  "cc.title": "Auch wenn dieser Computer aus ist",
+  "cc.help": "Für ein Projekt eingeschaltet, hält dieser Computer eine verschlüsselte Kopie in BitPulls Cloud. Vom Handy (bitpull.cloud/app) arbeitest du daran, auch wenn dieser Computer aus oder offline ist; wieder online, übernimmt er deine Änderungen. Der Schlüssel bleibt auf deinen Geräten: BitPull kann die Dateien nicht lesen. Abhängigkeiten, Build-Ausgaben und .env-Dateien werden nicht kopiert. Bis 200 MB kostenlos, mehr in Credits.",
+  "cc.nophone": "Füge zuerst oben dein Handy hinzu: Der Schlüssel der Kopie wird für deine Handys versiegelt, nur sie können sie öffnen.",
+  "cc.none": "Öffne zuerst ein Projekt in Projects oder füge einen Ordner hinzu, den BitPull nutzen darf.",
+  "cc.waiting": "Warte auf das erste Hochladen…",
+  "cc.synced": "Abgeglichen um {time} · {n} Dateien · {mb} MB",
+  "cc.error": "Nicht abgeglichen: {message}",
+  "cc.conflicts": "hier und am Handy geändert: Die Handy-Version liegt daneben (.from-phone): {files}",
+  "cc.uploading": "Projekt wird verschlüsselt und hochgeladen…",
+  "cc.removing": "Kopie wird bei BitPull gelöscht…",
+  "cc.on": "Fertig: Du öffnest es am Handy unter bitpull.cloud/app, auch wenn dieser Computer aus ist.",
+  "cc.off": "Die Kopie wurde bei BitPull gelöscht. Die Dateien auf diesem Computer bleiben unverändert.",
+  "cc.login": "Melde dich zuerst bei BitPull an.",
+  "tip.cc.toggle": "Eine verschlüsselte Kopie dieses Projekts in BitPulls Cloud halten, um am Handy daran zu arbeiten, wenn der Computer aus ist"
 }

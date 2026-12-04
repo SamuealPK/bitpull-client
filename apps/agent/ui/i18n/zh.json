@@ -2840,5 +2840,22 @@
   "web.kind.app": "带登录的应用",
   "web.kind.site": "网站",
   "web.title": "在手机或浏览器中创建",
-  "web.intro": "你用此账户在“用 BitPull 创作”（bitpull.cloud/app）中创建的项目。在这里打开一个，用完整的 BitPull 继续。"
+  "web.intro": "你用此账户在“用 BitPull 创作”（bitpull.cloud/app）中创建的项目。在这里打开一个，用完整的 BitPull 继续。",
+  "tip.ide.topmenu": "菜单：协作、预览和设置",
+  "ide.menu.preview": "预览",
+  "ide.menu.settings": "设置…",
+  "cc.title": "电脑关机时也能用",
+  "cc.help": "为某个项目打开后，这台电脑会在 BitPull 云端保存一份加密副本。即使电脑关机或断网，你也能在手机上（bitpull.cloud/app）继续处理；电脑重新联网后会取回你的修改。密钥只在你的设备上：BitPull 无法读取这些文件。依赖、构建产物和 .env 文件不会复制。200 MB 以内免费，超出部分用点数支付。",
+  "cc.nophone": "请先在上方添加你的手机：副本的密钥会为你的手机加密，只有它们能打开。",
+  "cc.none": "请先在“项目”中打开一个项目，或添加一个 BitPull 可以使用的文件夹。",
+  "cc.waiting": "正在等待首次上传…",
+  "cc.synced": "已于 {time} 同步 · {n} 个文件 · {mb} MB",
+  "cc.error": "未同步：{message}",
+  "cc.conflicts": "手机和电脑都改了同一文件：手机版本另存为 .from-phone：{files}",
+  "cc.uploading": "正在加密并上传项目…",
+  "cc.removing": "正在从 BitPull 删除副本…",
+  "cc.on": "完成：即使电脑关机，也能在手机上通过 bitpull.cloud/app 打开。",
+  "cc.off": "副本已从 BitPull 删除。这台电脑上的文件不受影响。",
+  "cc.login": "请先登录 BitPull。",
+  "tip.cc.toggle": "在 BitPull 云端保存此项目的加密副本，电脑关机时也能在手机上处理"
 }

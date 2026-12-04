@@ -85,9 +85,21 @@ const Placement = z
   .optional()
   .describe("auto (default): the person's own network computers first, for free, then the community. mine: never leaves the person's own computers; use it for private data.");
 
+/**
+ * What BitPull is, given to the AI assistant when it connects (MCP "instructions"), so it can answer
+ * "what can BitPull do?" with all of it and not only describe its tools. Only released features.
+ */
+export const MCP_INSTRUCTIONS = [
+  "BitPull (https://bitpull.cloud) is a desktop app (macOS, Windows, Linux), a command line and this MCP server, for anyone who works with AI.",
+  "What it does: Projects, an AI code editor like Cursor, with agents, Tab completion, sub-agents and cloud agents; websites and apps made by describing them, with a live preview the AI can see and click (preview_* tools), published on the person's own Cloudflare or Vercel account or on BitPull's hosting; AI chat with open models (free on the person's own computers) and paid models (Claude, GPT, Gemini) in credits; shared groups that pool computers to run large open models; lending an idle computer to earn credits; sandboxed jobs on other computers; signed, AI-readable code repositories to reuse.",
+  "From a phone, with no computer: Crea con BitPull at https://bitpull.cloud/app makes and publishes sites by chatting, with a Chat that also talks by voice (the person chooses the voice). Overview: https://bitpull.cloud/for/phone. Projects made there open on a computer with bitpull_web_projects and bitpull_web_project_open.",
+  "Before suggesting a tool that needs an account, check bitpull_status; to log in use bitpull_login (the person approves on the website; never ask for a password). Paid work costs credits: say so before using it.",
+  "Full, current guide for AI assistants: https://bitpull.cloud/llms.txt. Problems and fixes: https://bitpull.cloud/help.",
+].join("\n");
+
 export function createMcpServer(ctx: AgentContext): McpServer {
   // The real version, so MCP clients (and people helping) see which BitPull they talk to.
-  const server = new McpServer({ name: "bitpull", version: typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev" });
+  const server = new McpServer({ name: "bitpull", version: typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev" }, { instructions: MCP_INSTRUCTIONS });
   // Anonymous usage statistics, if the person turned them on: only the tool's name is counted.
   const register = server.registerTool.bind(server) as (...a: any[]) => any;
   (server as any).registerTool = (name: string, def: unknown, handler: (...a: any[]) => any) => register(name, def, (...a: any[]) => {

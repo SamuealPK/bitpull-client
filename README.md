@@ -9,6 +9,7 @@ The server (website, API, network, billing) is not part of this repository.
 - Website: https://bitpull.cloud
 - Guide for AI assistants: https://bitpull.cloud/llms.txt
 - Downloads and releases: https://github.com/SamuealPK/bitpull-releases
+- From a phone, with nothing to install: Crea con BitPull at https://bitpull.cloud/app makes and publishes sites and apps by chatting (it runs on the server and is not in this repository). Projects made there open in the desktop app from version 0.1.55.
 
 ## What is here
 

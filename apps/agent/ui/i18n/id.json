@@ -2840,5 +2840,22 @@
   "web.kind.app": "Aplikasi dengan login",
   "web.kind.site": "Situs",
   "web.title": "Dibuat di ponsel atau browser",
-  "web.intro": "Proyek yang kamu buat dengan Buat dengan BitPull (bitpull.cloud/app) di akun ini. Buka satu di sini untuk melanjutkan dengan BitPull lengkap."
+  "web.intro": "Proyek yang kamu buat dengan Buat dengan BitPull (bitpull.cloud/app) di akun ini. Buka satu di sini untuk melanjutkan dengan BitPull lengkap.",
+  "tip.ide.topmenu": "Menu: kerja bersama, pratinjau, dan pengaturan",
+  "ide.menu.preview": "Pratinjau",
+  "ide.menu.settings": "Pengaturan…",
+  "cc.title": "Juga saat komputer ini mati",
+  "cc.help": "Aktifkan untuk sebuah proyek dan komputer ini menyimpan salinan terenkripsinya di cloud BitPull. Dari ponsel (bitpull.cloud/app) kamu tetap bisa mengerjakannya walau komputer ini mati atau offline; saat online lagi ia mengambil perubahanmu. Kuncinya hanya ada di perangkatmu: BitPull tidak bisa membaca file. Dependensi, hasil build, dan file .env tidak disalin. Gratis hingga 200 MB, lebih dari itu dibayar dengan kredit.",
+  "cc.nophone": "Tambahkan ponselmu di atas dulu: kunci salinan disegel untuk ponselmu, hanya ponsel itu yang bisa membukanya.",
+  "cc.none": "Buka proyek di Projects dulu, atau tambahkan folder yang boleh dipakai BitPull.",
+  "cc.waiting": "Menunggu unggahan pertama…",
+  "cc.synced": "Sinkron pukul {time} · {n} file · {mb} MB",
+  "cc.error": "Belum sinkron: {message}",
+  "cc.conflicts": "diubah di sini dan di ponsel: versi ponsel disimpan di sebelahnya (.from-phone): {files}",
+  "cc.uploading": "Mengenkripsi dan mengunggah proyek…",
+  "cc.removing": "Menghapus salinan dari BitPull…",
+  "cc.on": "Selesai: kamu bisa membukanya dari ponsel di bitpull.cloud/app, walau komputer ini mati.",
+  "cc.off": "Salinan dihapus dari BitPull. File di komputer ini tetap utuh.",
+  "cc.login": "Masuk ke BitPull dulu.",
+  "tip.cc.toggle": "Simpan salinan terenkripsi proyek ini di cloud BitPull, untuk mengerjakannya dari ponsel saat komputer mati"
 }

@@ -1230,6 +1230,13 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/remote/settings": "Phones are added and removed only by the person, on the computer itself: never by an AI.",
   "POST /api/remote/pair": "Phones are added and removed only by the person, on the computer itself: never by an AI.",
   "POST /api/remote/remove": "Phones are added and removed only by the person, on the computer itself: never by an AI.",
+  "GET /api/cloud-copies": "What leaves this computer for BitPull's cloud is chosen only by the person, project by project: never by an AI.",
+  "POST /api/cloud-copies": "What leaves this computer for BitPull's cloud is chosen only by the person, project by project: never by an AI.",
+  "POST /api/cloud-copies/sync": "What leaves this computer for BitPull's cloud is chosen only by the person, project by project: never by an AI.",
+  "POST /api/cloud-copies/adopt": "Only a cloud machine started by the person, with the key their phone gives it: never an AI.",
+  "POST /api/cloud-copies/sync-all": "What leaves this computer for BitPull's cloud is chosen only by the person, project by project: never by an AI.",
+  "GET /api/workspace": "The key of the person's saved work comes only from their own browser: never from an AI.",
+  "POST /api/workspace/unlock": "The key of the person's saved work comes only from their own browser: never from an AI.",
   "GET /api/terminal": "The person's own terminal: an AI never opens it, turns it on or types in it.",
   "POST /api/terminal/settings": "The person's own terminal: an AI never opens it, turns it on or types in it.",
 };

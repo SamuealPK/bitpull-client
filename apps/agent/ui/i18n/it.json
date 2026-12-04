@@ -2840,5 +2840,22 @@
   "web.kind.app": "App con accesso",
   "web.kind.site": "Sito",
   "web.title": "Fatti sul telefono o nel browser",
-  "web.intro": "I progetti che hai creato con Crea con BitPull (bitpull.cloud/app) con questo account. Aprine uno qui per continuare con BitPull completo."
+  "web.intro": "I progetti che hai creato con Crea con BitPull (bitpull.cloud/app) con questo account. Aprine uno qui per continuare con BitPull completo.",
+  "tip.ide.topmenu": "Menu: lavora insieme, anteprima e impostazioni",
+  "ide.menu.preview": "Anteprima",
+  "ide.menu.settings": "Impostazioni…",
+  "cc.title": "Anche quando questo computer è spento",
+  "cc.help": "Accendilo per un progetto e questo computer ne tiene una copia cifrata nel cloud di BitPull. Dal telefono (bitpull.cloud/app) ci lavori anche quando questo computer è spento o senza connessione; quando torna online prende le tue modifiche. La chiave resta sui tuoi dispositivi: BitPull non può leggere i file. Non si copiano dipendenze, file generati e file .env. Gratis fino a 200 MB, oltre si paga in crediti.",
+  "cc.nophone": "Prima aggiungi il telefono qui sopra: la chiave della copia è sigillata per i tuoi telefoni, solo loro possono aprirla.",
+  "cc.none": "Prima apri un progetto in Projects, o aggiungi una cartella che BitPull può usare.",
+  "cc.waiting": "In attesa del primo caricamento…",
+  "cc.synced": "Allineata alle {time} · {n} file · {mb} MB",
+  "cc.error": "Non allineata: {message}",
+  "cc.conflicts": "modificati sia qui sia dal telefono: la versione del telefono è salvata accanto (.from-phone): {files}",
+  "cc.uploading": "Cifro e carico il progetto…",
+  "cc.removing": "Elimino la copia da BitPull…",
+  "cc.on": "Fatto: lo apri dal telefono su bitpull.cloud/app, anche con questo computer spento.",
+  "cc.off": "La copia è stata eliminata da BitPull. I file di questo computer restano come sono.",
+  "cc.login": "Prima accedi a BitPull.",
+  "tip.cc.toggle": "Tieni una copia cifrata di questo progetto nel cloud di BitPull, per lavorarci dal telefono con il computer spento"
 }
