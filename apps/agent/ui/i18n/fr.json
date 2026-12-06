@@ -124,7 +124,7 @@
   "folders.need_path": "Saisissez d'abord le chemin complet d'un dossier, par ex. /Users/you/projects/my-library.",
   "folders.added": "Dossier autorisé.",
   "folders.removed": "Dossier retiré. BitPull ne le lit plus.",
-  "folders.drafted": "Brouillon prêt : {n} fichiers trouvés. Laissez votre IA remplir le résumé et les descriptions (outil prepare_publish), puis cliquez sur Publier.",
+  "folders.drafted": "Brouillon prêt : {n} fichiers trouvés. Laissez votre IA remplir le résumé et les descriptions (outil bitpull_repos › prepare_publish), puis cliquez sur Publier.",
   "folders.published": "« {name} » publié avec {n} fichiers.",
   "folders.secrets_in": "Trouvé dans : {where}",
   "folders.line": "{file} ligne {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "gratuit",
   "mp.badge.credits": "crédits",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} crédits/min + {n} par million de tokens",
+  "mp.rented.rate": "{e} crédits pour entrer, puis {m} crédits/min",
   "mp.rented.ready": "machine allumée",
   "mp.rented.start": "démarre en environ {n} min",
   "mp.rented.typed": "tapé par vous",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Joint des fichiers pour l'agent : ils sont copiés dans le projet et cités dans votre message.",
   "ide.add_files.done": "Ajoutés au projet : {list}",
   "ide.err.upload_out_of_order": "Le fichier est arrivé incomplet. Réessayez.",
-  "mp.rented.intro": "Un GPU puissant que BitPull loue pour vous. Choisir un modèle le démarre (quelques minutes la première fois). Il est payé depuis le solde de votre compte, avec des crédits achetés : le prix par minute et par million de tokens est indiqué à côté de chaque modèle, et vous ne payez que pendant qu'il répond. Il s'éteint tout seul après quelques minutes sans questions.",
+  "mp.rented.intro": "Un GPU puissant que BitPull loue pour vous, partagé avec ceux qui utilisent le même modèle. Entrer coûte une entrée (les minutes pour démarrer et arrêter la machine), puis vous payez chaque minute de présence, du moment où le modèle est prêt à votre dernière réponse ; le tout depuis le solde de votre compte en crédits achetés. Quitter arrête les minutes ; après 10 minutes sans question vous sortez tout seul, et revenir fait repayer l'entrée.",
   "mp.rented.state.asking": "Démarrage…",
-  "mp.rented.state.starting": "Démarrage : {step} · {p} % · encore environ {n} min",
+  "mp.rented.state.starting": "Démarrage de {gpu} : {step} · {p} % · environ {n} min",
   "mp.rented.state.ready": "Prêt : il répond tout de suite",
   "mp.rented.state.failed": "N'a pas démarré : {why}",
   "mp.rented.state.stopped": "Démarrage annulé",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Les deux côtés ont modifié {files} : les fichiers du navigateur restent ; la copie de cet ordinateur est dans {backup} et dans les Versions du navigateur (« Depuis l'ordinateur »).",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Ferme cet avis ici et dans le navigateur",
-  "act.web_project_sync": "Synchroniser un projet avec le navigateur"
+  "act.web_project_sync": "Synchroniser un projet avec le navigateur",
+  "mp.rented.leave": "Quitter",
+  "tip.mp.rented.leave": "Quitter cette machine : vos minutes s'arrêtent tout de suite ; redemander fait repayer l'entrée"
 }

@@ -123,7 +123,7 @@ export async function termModels(ctx: AgentContext): Promise<TermModel[]> {
     // GPUs BitPull rents: usable now, and the 18+ ones not turned on yet (choosing one asks for the confirmation).
     ...r.rented
       .filter((m) => m.available || (m.unrestricted && !m.allowedForYou))
-      .map((m) => ({ model: m.id, name: m.name, paid: false, own: false, rented: true, unrestricted: m.unrestricted, adultOff: m.unrestricted && !m.allowedForYou, rate: `${round2(m.creditsPerMinute)} credits/min + ${round2(m.creditsPerMillionTokens)}/M tokens · ${m.gpu}` })),
+      .map((m) => ({ model: m.id, name: m.name, paid: false, own: false, rented: true, unrestricted: m.unrestricted, adultOff: m.unrestricted && !m.allowedForYou, rate: `entry ${round2(m.entryCredits ?? 0)} + ${round2(m.creditsPerMinute)} credits/min · ${m.gpu}` })),
   ];
 }
 

@@ -124,7 +124,7 @@
   "folders.need_path": "请先填写文件夹的完整路径，例如 /Users/you/projects/my-library。",
   "folders.added": "文件夹已授权。",
   "folders.removed": "文件夹已移除，BitPull 不再读取它。",
-  "folders.drafted": "草稿已就绪：找到 {n} 个文件。让你的 AI 填写摘要和描述（prepare_publish 工具），然后点击“发布”。",
+  "folders.drafted": "草稿已就绪：找到 {n} 个文件。让你的 AI 填写摘要和描述（bitpull_repos › prepare_publish 工具），然后点击“发布”。",
   "folders.published": "已发布“{name}”，共 {n} 个文件。",
   "folders.secrets_in": "发现于：{where}",
   "folders.line": "{file} 第 {line} 行",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "免费",
   "mp.badge.credits": "积分",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "每分钟 {m} 积分 + 每百万 token {n}",
+  "mp.rented.rate": "进入 {e} 积分，之后每分钟 {m} 积分",
   "mp.rented.ready": "机器已开启",
   "mp.rented.start": "约 {n} 分钟后启动",
   "mp.rented.typed": "你输入的",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "为智能体附加文件：文件会被复制到项目中，并在你的消息中引用。",
   "ide.add_files.done": "已添加到项目：{list}",
   "ide.err.upload_out_of_order": "文件未完整到达，请重试。",
-  "mp.rented.intro": "BitPull 为你租用的强大 GPU。选择模型即会启动它（首次需要几分钟）。费用从你的账户余额中以购买的积分支付：每个模型旁都显示每分钟和每百万 token 的价格，只在它回答时付费。没有提问几分钟后它会自动关闭。",
+  "mp.rented.intro": "BitPull 为你租用的强大 GPU，与使用同一模型的人共享。进入需支付一次进入费（启动和关闭机器的分钟数），之后按你停留的每分钟付费，从模型就绪到你的最后一个回答；全部用账户余额中购买的积分支付。“离开”会停止计时；10 分钟没有提问会自动离开，再次进入需重新支付进入费。",
   "mp.rented.state.asking": "正在启动…",
-  "mp.rented.state.starting": "正在启动：{step} · {p}% · 约剩 {n} 分钟",
+  "mp.rented.state.starting": "正在启动 {gpu}：{step} · {p}% · 约剩 {n} 分钟",
   "mp.rented.state.ready": "已就绪：立即回答",
   "mp.rented.state.failed": "未能启动：{why}",
   "mp.rented.state.stopped": "已取消启动",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "两边都修改了 {files}：保留浏览器的文件；这台电脑的副本在 {backup}，也在浏览器的“版本”中（“来自电脑”）。",
   "web.sync.conflict.ok": "好",
   "tip.web.sync.ok": "在这里和浏览器中关闭此提示",
-  "act.web_project_sync": "将项目与浏览器同步"
+  "act.web_project_sync": "将项目与浏览器同步",
+  "mp.rented.leave": "离开",
+  "tip.mp.rented.leave": "离开这台机器：你的计时立即停止；再次提问需重新支付进入费"
 }

@@ -1,0 +1,162 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { APP_ACTIONS, mcpNeedsApproval } from "../src/actions.js";
+import { appActionOf, createMcpServer, MCP_GROUPS, MCP_INSTRUCTIONS, MCP_OLD_NAMES, MCP_STANDALONE, mcpToolNeedsApproval, type McpApprover } from "../src/mcp.js";
+
+/** Every tool the MCP server listed up to 0.1.58: each must still be reachable. */
+const OLD_TOOLS = [
+      "ask_ai_model", "ask_group_model", "ask_open_model", "bitpull_add_model_folder", "bitpull_authorize_folder", "bitpull_chat_models", "bitpull_check_updates", "bitpull_claim_database", "bitpull_cloud_agent_message", "bitpull_cloud_agent_start", "bitpull_cloud_agent_status", "bitpull_cloud_agent_stop", "bitpull_cloud_agents", "bitpull_cloud_bring_back", "bitpull_cloud_github", "bitpull_cloud_quote", "bitpull_community_templates", "bitpull_connect_account_page", "bitpull_connect_tool", "bitpull_connector_add", "bitpull_connector_reconnect", "bitpull_connectors", "bitpull_create_site_service", "bitpull_disconnect_account", "bitpull_download_model", "bitpull_file_limits", "bitpull_group_preview", "bitpull_groups", "bitpull_hosted_sites", "bitpull_hub_files", "bitpull_install", "bitpull_integrations", "bitpull_language", "bitpull_lend_for_a_while", "bitpull_login", "bitpull_logout", "bitpull_my_sites", "bitpull_network", "bitpull_new_project", "bitpull_new_site", "bitpull_open_account_page", "bitpull_open_payment_page", "bitpull_pause_lending", "bitpull_php_machine_quote", "bitpull_plans", "bitpull_preview_job", "bitpull_publish_site", "bitpull_recheck_setup", "bitpull_remove_folder", "bitpull_remove_model_folder", "bitpull_remove_repo", "bitpull_schedule", "bitpull_schedule_delete", "bitpull_schedule_run", "bitpull_schedule_save", "bitpull_search_hub", "bitpull_set_ai_limits", "bitpull_set_language", "bitpull_set_lending_rules", "bitpull_set_network", "bitpull_setup_status", "bitpull_share_group", "bitpull_site_accounts", "bitpull_site_domain_add", "bitpull_site_domain_check", "bitpull_site_domain_remove", "bitpull_site_info", "bitpull_site_job", "bitpull_site_rollback", "bitpull_site_security_check", "bitpull_site_stats", "bitpull_site_stats_switch", "bitpull_site_versions", "bitpull_start_app", "bitpull_start_group", "bitpull_start_preview", "bitpull_status", "bitpull_stop_group", "bitpull_stop_lending_window", "bitpull_template_copy", "bitpull_template_publish", "bitpull_unpublish_site", "bitpull_updates", "bitpull_use_connector", "bitpull_web_project_open", "bitpull_web_project_sync", "bitpull_web_projects", "fetch_files", "generate_image_ai", "job_status", "list_ai_models", "list_group_models", "list_open_models", "my_balance", "prepare_publish", "preview_click", "preview_look", "preview_open", "preview_screenshot", "preview_scroll", "preview_type", "publish_repo", "read_manifest", "rented_gpu_quote", "run_job", "save_job_files", "search_repos", "use_open_model",
+];
+
+const servers: Server[] = [];
+afterEach(() => {
+  for (const s of servers.splice(0)) s.close();
+});
+
+/** A stand-in for the BitPull app: it records which routes the MCP server reached. */
+async function fakeApp() {
+  const seen: string[] = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ id: "job-1", status: "running" }));
+  });
+  servers.push(server);
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
+  return { seen, port: (server.address() as AddressInfo).port };
+}
+
+async function mcpWith(port: number, approve?: McpApprover, extra: Record<string, unknown> = {}) {
+  const home = mkdtempSync(join(tmpdir(), "bp-mcptools-home-"));
+  const ctx: any = { config: { controlPort: port, controlToken: "local-control-token-1234567890", ...extra }, client: {}, save: async () => undefined, home };
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await createMcpServer(ctx, { approve }).connect(serverSide);
+  const ai = new Client({ name: "Some AI", version: "0.0.0" });
+  await ai.connect(clientSide);
+  return { ai, ctx, home };
+}
+const textOf = (r: any) => (r.content as { text: string }[])[0]!.text;
+
+describe("MCP tools grouped by domain (from 0.1.59)", () => {
+  it("lists at most 25 tools, none of the old grouped names, each action listed in its description", async () => {
+    const { ai } = await mcpWith(1);
+    const { tools } = await ai.listTools();
+    expect(tools.length).toBeLessThanOrEqual(25);
+    expect(tools.map((t) => t.name).sort()).toEqual([...MCP_STANDALONE, ...MCP_GROUPS.map((g) => g.tool)].sort());
+    for (const g of MCP_GROUPS) {
+      const tool = tools.find((t) => t.name === g.tool)!;
+      const actions = (tool.inputSchema.properties as any).action.enum as string[];
+      expect(actions.length, g.tool).toBe(g.old.length);
+      for (const a of actions) expect(tool.description, `${g.tool} ${a}`).toContain(`\n- ${a}: `);
+      // A grouped tool is read-only only when all its actions are.
+      if (tool.annotations?.readOnlyHint) expect(g.old.every((o) => appActionOf(o)?.level !== "sensitive")).toBe(true);
+    }
+    // The instructions name only tools that exist.
+    const names = new Set(tools.map((t) => t.name));
+    for (const named of MCP_INSTRUCTIONS.match(/\bbitpull_[a-z_]+/g) ?? []) expect(names.has(named), named).toBe(true);
+    await ai.close();
+  });
+
+  it("reaches every old tool through a tool and an action", async () => {
+    const { ai } = await mcpWith(1);
+    const tools = new Map((await ai.listTools()).tools.map((t) => [t.name, t]));
+    expect(new Set(OLD_TOOLS).size).toBe(OLD_TOOLS.length);
+    expect([...MCP_OLD_NAMES.keys()].sort()).toEqual([...OLD_TOOLS].sort());
+    for (const old of OLD_TOOLS) {
+      const to = MCP_OLD_NAMES.get(old)!;
+      const tool = tools.get(to.tool);
+      expect(tool, old).toBeTruthy();
+      if (to.action) expect((tool!.inputSchema.properties as any).action.enum, old).toContain(to.action);
+      else expect(to.tool).toBe(old);
+    }
+    // Every panel action open to AI apps is placed, under its old name.
+    for (const a of APP_ACTIONS.filter((x) => x.mcp !== false)) expect(MCP_OLD_NAMES.has(a.mcp || `bitpull_${a.name}`), a.name).toBe(true);
+    await ai.close();
+  });
+
+  it("asks the person for every (tool, action) whose old tool asked", () => {
+    const cases: unknown[] = [{}, { enabled: true }, { containers: true }, { serveModels: true }, { paused: false }, { paused: true }, { shared: true }, { shared: false }, { inNetwork: true }, { maxCpus: 2 }];
+    let gated = 0;
+    for (const a of APP_ACTIONS.filter((x) => x.mcp !== false)) {
+      const to = MCP_OLD_NAMES.get(a.mcp || `bitpull_${a.name}`)!;
+      for (const args of cases) {
+        expect(mcpToolNeedsApproval(to.tool, to.action, args), `${to.tool} ${to.action} ${JSON.stringify(args)}`).toBe(mcpNeedsApproval(a, args));
+        if (mcpNeedsApproval(a, args)) gated++;
+      }
+    }
+    expect(gated).toBeGreaterThan(20);
+    // A tool that keeps an old name, called without action, is that old tool.
+    expect(mcpToolNeedsApproval("bitpull_groups", undefined, { shared: true })).toBe(false);
+    expect(mcpToolNeedsApproval("bitpull_sites", "publish_site", {})).toBe(true);
+    expect(mcpToolNeedsApproval("bitpull_lending", "lend_for_a_while", {})).toBe(true);
+    expect(mcpToolNeedsApproval("bitpull_lending", "set_ai_limits", {})).toBe(false);
+  });
+
+  it("runs sensitive actions only after approval, and checks each action's own parameters", async () => {
+    const app = await fakeApp();
+    const asked: string[] = [];
+    let answer: "approved" | "denied" = "denied";
+    const { ai } = await mcpWith(app.port, async ({ action }) => (asked.push(action.name), answer));
+
+    // A missing parameter is named, and nothing is asked or run.
+    const missing = await ai.callTool({ name: "bitpull_sites", arguments: { action: "publish_site", folder: "/tmp/site" } });
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toMatch(/publish_site.*missing parameter "provider"/);
+    const noAction = await ai.callTool({ name: "bitpull_sites", arguments: { folder: "/tmp/site" } });
+    expect(noAction.isError).toBe(true);
+    expect(asked).toEqual([]);
+
+    for (const [tool, args] of [
+      ["bitpull_sites", { action: "publish_site", folder: "/tmp/site", provider: "bitpull" }],
+      ["bitpull_sites", { action: "unpublish_site", folder: "/tmp/site" }],
+      ["bitpull_projects", { action: "template_publish", folder: "/tmp/site", title: "Site", description: "A site of mine" }],
+      ["bitpull_account", { action: "open_payment_page", product: "pro" }],
+      ["bitpull_account", { action: "open_account_page" }],
+      ["bitpull_lending", { action: "lend_for_a_while", hours: 2 }],
+      ["bitpull_setup", { action: "install", tool: "docker" }],
+      ["bitpull_groups", { action: "share_group", shared: true }],
+      ["bitpull_repos", { action: "remove_repo", id: "x" }],
+      ["bitpull_connectors", { action: "use_connector", folder: "/tmp/site", service: "stripe" }],
+    ] as const) {
+      const r = await ai.callTool({ name: tool, arguments: args });
+      expect(r.isError, `${tool} ${args.action}`).toBe(true);
+      expect(textOf(r)).toMatch(/denied/);
+      expect(asked.at(-1)).toBe(args.action);
+    }
+    expect(app.seen).toEqual([]);
+
+    // Reading asks nobody; a default action stands for the old tool of the same name.
+    const before = asked.length;
+    expect((await ai.callTool({ name: "bitpull_groups", arguments: {} })).isError).toBeFalsy();
+    expect((await ai.callTool({ name: "bitpull_schedule", arguments: {} })).isError).toBeFalsy();
+    expect((await ai.callTool({ name: "bitpull_sites", arguments: { action: "site_info", folder: "/tmp/site" } })).isError).toBeFalsy();
+    expect(asked.length).toBe(before);
+    expect(app.seen).toEqual(["GET /api/groups", "GET /api/schedule", "POST /api/sites/info"]);
+
+    answer = "approved";
+    expect((await ai.callTool({ name: "bitpull_sites", arguments: { action: "publish_site", folder: "/tmp/site", provider: "bitpull" } })).isError).toBeFalsy();
+    expect(app.seen.at(-1)).toBe("POST /api/sites/publish");
+    await ai.close();
+  });
+
+  it("answers old names from a cached list, and counts uses under the old name", async () => {
+    const app = await fakeApp();
+    const { ai, home } = await mcpWith(app.port, async () => "approved", { usageStats: { enabled: true, install: "test-install" } });
+    expect((await ai.callTool({ name: "bitpull_site_info", arguments: { folder: "/tmp/site" } })).isError).toBeFalsy();
+    expect((await ai.callTool({ name: "bitpull_preview_job", arguments: { id: "job-1" } })).isError).toBeFalsy();
+    expect((await ai.callTool({ name: "bitpull_projects", arguments: { action: "preview_job", id: "job-1" } })).isError).toBeFalsy();
+    expect(app.seen).toEqual(["POST /api/sites/info", "POST /api/preview/auto/job", "POST /api/preview/auto/job"]);
+    // A name that never existed is still unknown.
+    expect((await ai.callTool({ name: "bitpull_nothing", arguments: {} })).isError).toBe(true);
+    const counts = JSON.parse(readFileSync(join(home, "usage.json"), "utf8")).counts;
+    expect(counts).toMatchObject({ "mcp:bitpull_site_info": 1, "mcp:bitpull_preview_job": 2 });
+    expect(Object.keys(counts).some((k) => k === "mcp:bitpull_projects" || k === "mcp:bitpull_sites")).toBe(false);
+    await ai.close();
+  });
+});

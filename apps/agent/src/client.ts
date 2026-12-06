@@ -19,7 +19,7 @@ export interface AiModel {
 export interface RentedCatalog {
   available: boolean;
   freeSecondsLeft?: number;
-  models: { id: string; name: string; sizeGb: number; unrestricted: boolean; allowedForYou: boolean; gpu: string; creditsPerMinute: number; creditsPerMillionTokens: number; machine: "ready" | "starting" | "off"; startMinutes: number }[];
+  models: { id: string; name: string; sizeGb: number; unrestricted: boolean; allowedForYou: boolean; gpu: string; creditsPerMinute: number; creditsPerMillionTokens: number; entryCredits?: number; entryMinutes?: number; machine: "ready" | "starting" | "off"; startMinutes: number }[];
 }
 
 /** What a model costs on a rented GPU, and whether the person can use it. */
@@ -37,6 +37,10 @@ export interface RentedQuote {
   startMinutes?: number;
   freeSecondsLeft: number;
   communityComputers: number;
+  /** From 2026-12-06: the entry (credits and the minutes of start and stop it counts), and whether the person is inside. */
+  entryCredits?: number;
+  entryMinutes?: number;
+  inside?: boolean;
 }
 
 export class ApiError extends Error {
@@ -605,6 +609,10 @@ export class CoordinatorClient {
   rentedQuote(model: string) {
     return this.call<RentedQuote>("GET", `/v1/rented/quote?model=${encodeURIComponent(model)}`);
   }
+  /** "Leave" a rented machine: the stay ends; the next question pays the entry again (2026-12-06). */
+  rentedLeave(model: string) {
+    return this.call<{ left: boolean }>("POST", "/v1/rented/leave", { model });
+  }
   aiModels() {
     return this.call<{ models: AiModel[] }>("GET", "/v1/ai/models");
   }
@@ -677,8 +685,8 @@ export class CoordinatorClient {
   deleteFile(id: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/files/${encodeURIComponent(id)}`);
   }
-  claimJob(nodeId: string, boxKey: string) {
-    return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey });
+  claimJob(nodeId: string, boxKey: string, only?: "inference") {
+    return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey, ...(only ? { only } : {}) });
   }
   reportJob(jobId: string, body: { nodeId: string; ok: boolean; result?: string; commitment?: string; usage?: Record<string, number>; error?: string }) {
     return this.call<{ ok: true }>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/result`, body);

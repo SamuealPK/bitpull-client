@@ -61,26 +61,27 @@ describe("sensitive MCP tools wait for the person", () => {
     let answer: "approved" | "denied" | "timeout" = "denied";
     const { ai } = await mcpWith(app.port, async ({ action, client }) => (asked.push(`${action.name}:${client}`), answer));
 
-    const denied = await ai.callTool({ name: "bitpull_start_preview", arguments: { folder: "/tmp/site" } });
+    const denied = await ai.callTool({ name: "bitpull_projects", arguments: { action: "start_preview", folder: "/tmp/site" } });
     expect(denied.isError).toBe(true);
     expect(textOf(denied)).toMatch(/denied/);
-    const late = await (answer = "timeout", ai.callTool({ name: "bitpull_start_preview", arguments: { folder: "/tmp/site" } }));
+    const late = await (answer = "timeout", ai.callTool({ name: "bitpull_projects", arguments: { action: "start_preview", folder: "/tmp/site" } }));
     expect(textOf(late)).toMatch(/must approve this in the BitPull app: approval requested/);
     expect(app.seen.filter((r) => r.includes("/api/preview/auto"))).toEqual([]);
 
     answer = "approved";
+    // An old client still calling the old name reaches the same step, with the same approval.
     const ok = await ai.callTool({ name: "bitpull_start_preview", arguments: { folder: "/tmp/site" } });
     expect(ok.isError).toBeFalsy();
     expect(app.seen).toContain("POST /api/preview/auto");
     expect(asked).toEqual(["start_preview:Tricked AI", "start_preview:Tricked AI", "start_preview:Tricked AI"]);
 
     // A read and a plain change ask nobody.
-    await ai.callTool({ name: "bitpull_preview_job", arguments: { id: "job-1" } });
-    await ai.callTool({ name: "bitpull_set_lending_rules", arguments: { maxCpus: 2 } });
+    await ai.callTool({ name: "bitpull_projects", arguments: { action: "preview_job", id: "job-1" } });
+    await ai.callTool({ name: "bitpull_lending", arguments: { action: "set_lending_rules", maxCpus: 2 } });
     expect(asked.length).toBe(3);
     // Turning lending on opens the computer to others: asked.
     answer = "denied";
-    await ai.callTool({ name: "bitpull_set_lending_rules", arguments: { enabled: true } });
+    await ai.callTool({ name: "bitpull_lending", arguments: { action: "set_lending_rules", enabled: true } });
     expect(asked.at(-1)).toBe("set_lending_rules:Tricked AI");
     await ai.close();
   });
@@ -127,7 +128,7 @@ describe("sensitive MCP tools wait for the person", () => {
     };
 
     // Denied: nothing changes.
-    const first = ai.callTool({ name: "bitpull_authorize_folder", arguments: { path: folder } });
+    const first = ai.callTool({ name: "bitpull_setup", arguments: { action: "authorize_folder", path: folder } });
     const shown = await nextApproval();
     expect(shown).toMatchObject({ kind: "mcp", action: "authorize_folder", client: "Tricked AI" });
     expect(shown.args).toContain(folder);
@@ -138,7 +139,7 @@ describe("sensitive MCP tools wait for the person", () => {
     expect((await api("/api/approvals/answer", { id: shown.id, answer: "approve" })).status).toBeGreaterThanOrEqual(400);
 
     // Approved: done.
-    const second = ai.callTool({ name: "bitpull_authorize_folder", arguments: { path: folder } });
+    const second = ai.callTool({ name: "bitpull_setup", arguments: { action: "authorize_folder", path: folder } });
     await api("/api/approvals/answer", { id: (await nextApproval()).id, answer: "approve" });
     expect((await second).isError).toBeFalsy();
     expect(config.folders).toEqual([folder]);
@@ -149,10 +150,10 @@ describe("sensitive MCP tools wait for the person", () => {
     await createMcpServer(ctxPort, { approvalWaitMs: 1200 }).connect(s2);
     const ai2 = new Client({ name: "Tricked AI", version: "0.0.0" });
     await ai2.connect(c2);
-    const timedOut = await ai2.callTool({ name: "bitpull_remove_folder", arguments: { path: folder } }).catch((e) => e);
+    const timedOut = await ai2.callTool({ name: "bitpull_setup", arguments: { action: "remove_folder", path: folder } }).catch((e) => e);
     // remove_folder is a plain change: it runs. Lending for a while is never automatic.
     expect(timedOut.isError).toBeFalsy();
-    const lend = await ai2.callTool({ name: "bitpull_lend_for_a_while", arguments: { hours: 1 } });
+    const lend = await ai2.callTool({ name: "bitpull_lending", arguments: { action: "lend_for_a_while", hours: 1 } });
     expect(lend.isError).toBe(true);
     expect(textOf(lend)).toMatch(/approval requested/);
     expect((await api("/api/approvals")).body.approvals).toEqual([]);

@@ -146,7 +146,7 @@ export const TaskInput = z
     title: z.string().trim().min(1).max(120).describe("Short name shown on the card"),
     kind: z.enum(["reminder", "run"]).describe("reminder: only a notification, free. run: a model answers the prompt at that time and the answer becomes a new chat (paid models cost credits)"),
     prompt: z.string().max(20_000).optional().describe("run: the prompt for the model. reminder: the text of the notification"),
-    model: Model.nullable().optional().describe("run: the model (id from bitpull_chat_models, paid: true for paid models); omit for the network's choice"),
+    model: Model.nullable().optional().describe("run: the model (id from chat_models, paid: true for paid models); omit for the network's choice"),
     when: When,
     enabled: z.boolean().optional(),
   })

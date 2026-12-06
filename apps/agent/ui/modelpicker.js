@@ -40,7 +40,7 @@
     const list = [
       ...(r.own || []).map((x) => base("own", x)),
       ...(r.network || []).filter((x) => (x.tasks || []).some((k) => !["embed", "rerank"].includes(k))).map((x) => base(x.team ? "team" : "net", x)),
-      ...(r.rented || []).map((x) => ({ ...base("rented", x), perMinute: x.creditsPerMinute, rate: x.creditsPerMillionTokens, gpu: x.gpu, machine: x.machine, startMinutes: x.startMinutes, adultOff: x.unrestricted && x.allowedForYou === false })),
+      ...(r.rented || []).map((x) => ({ ...base("rented", x), perMinute: x.creditsPerMinute, entry: x.entryCredits, rate: x.creditsPerMillionTokens, gpu: x.gpu, machine: x.machine, startMinutes: x.startMinutes, adultOff: x.unrestricted && x.allowedForYou === false })),
       ...(r.paid || []).map((x) => ({ ...base("paid", x), tasks: [x.modality === "image" ? "image" : "chat"], inRate: x.creditsPerMillionInputTokens, outRate: x.creditsPerMillionOutputTokens })),
     ];
     // Models the person typed before, for rented GPUs: kept on this computer, checked again by the server.
@@ -70,7 +70,7 @@
       const st = session.startup;
       if (!st) return t("mp.rented.state.asking");
       const active = (st.phases || []).find((p) => p.state === "active") || (st.phases || [])[0];
-      return t("mp.rented.state.starting", { step: t(`mp.rented.step.${active ? active.phase : "machine"}`), p: fmt(st.percent || 0), n: Math.max(1, Math.ceil((st.secondsLeft || 0) / 60)) });
+      return t("mp.rented.state.starting", { gpu: st.gpu || m.gpu || "GPU", step: t(`mp.rented.step.${active ? active.phase : "machine"}`), p: fmt(st.percent || 0), n: Math.max(1, Math.ceil((st.secondsLeft || 0) / 60)) });
     }
     if (session && session.state === "failed") return t("mp.rented.state.failed", { why: session.error || "" });
     if ((session && session.state === "ready") || m.machine === "ready") return t("mp.rented.state.ready");
@@ -123,7 +123,7 @@
   /**
    * Draws the picker in a box. o: { list, current (key), t (translate), fmt (numbers), onPick(entry),
    * facts(entry) → text (optional: the page's own details), offReason(entry) → text (optional),
-   * rented: { state(id) → session or null, stop(id) } (optional: rented GPUs started from the page) }.
+   * rented: { state(id) → session or null, stop(id), leave(id) } (optional: rented GPUs started from the page) }.
    */
   /**
    * 18+ models, turned on in the app (owner's request, 2026-11-29): the rules, a box the person ticks
@@ -178,6 +178,7 @@
         (q) => {
           m.quoted = "yes";
           m.perMinute = q.creditsPerMinute;
+          m.entry = q.entryCredits;
           m.rate = q.creditsPerMillionTokens;
           if (q.gpu) m.gpu = `${q.gpu.count > 1 ? `${q.gpu.count}× ` : ""}${String(q.gpu.id).replace(/^NVIDIA (GeForce )?/, "")}`;
           m.machine = q.machine;
@@ -200,7 +201,8 @@
       if (m.rented) {
         if (m.why) return m.why;
         const parts = [];
-        if (m.perMinute) parts.push(t("mp.rented.rate", { m: fmt(m.perMinute), n: fmt(m.rate || 0) }));
+        // Since 2026-12-06: an entry, then the minutes of stay.
+        if (m.perMinute) parts.push(t("mp.rented.rate", { e: fmt(m.entry || 0), m: fmt(m.perMinute) }));
         if (m.gpu) parts.push(m.gpu);
         // Started from this computer: its state replaces the expected start time.
         const state = o.rented ? rentedState(m, o.rented.state(m.id), t, fmt) : "";
@@ -222,7 +224,13 @@
       const session = m.rented && o.rented ? o.rented.state(m.id) : null;
       const starting = session && session.state === "starting";
       const bar = starting ? `<span class="bpm-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${(session.startup && session.startup.percent) || 0}"><i style="width:${Math.max(3, (session.startup && session.startup.percent) || 0)}%"></i></span>` : "";
-      const under = starting ? `<div class="bpm-under"><button type="button" class="bpm-chip" data-bpm-stop="${esc(m.id)}" data-tip="tip.mp.rented.stop">${esc(t("mp.rented.stop"))}</button></div>` : "";
+      // On a machine that answers: "Leave" ends the stay (the minutes stop; coming back pays the entry again).
+      const inside = session && session.state === "ready" && o.rented && o.rented.leave;
+      const under = starting
+        ? `<div class="bpm-under"><button type="button" class="bpm-chip" data-bpm-stop="${esc(m.id)}" data-tip="tip.mp.rented.stop">${esc(t("mp.rented.stop"))}</button></div>`
+        : inside
+          ? `<div class="bpm-under"><button type="button" class="bpm-chip" data-bpm-leave="${esc(m.id)}" data-tip="tip.mp.rented.leave">${esc(t("mp.rented.leave"))}</button></div>`
+          : "";
       return `<button type="button" class="bpm-item${m.key === o.current ? " on" : ""}" data-bpm-pick="${esc(m.key)}" data-tip="${m.rented ? "tip.mp.rented.pick" : "tip.mp.pick"}"${off ? " disabled" : ""}><span class="bpm-name"><span class="grow">${esc(m.name)}</span>${badges(m)}<span aria-hidden="true">${m.key === o.current ? "✓" : ""}</span></span>${line ? `<span class="bpm-facts">${esc(line)}</span>` : ""}${bar}</button>${under}`;
     };
     let html = "";
@@ -265,6 +273,9 @@
         } else if (b.dataset.bpmStop && opts.rented) {
           b.disabled = true;
           Promise.resolve(opts.rented.stop(b.dataset.bpmStop)).finally(() => { if (box.bpm === opts) render(box, opts); });
+        } else if (b.dataset.bpmLeave && opts.rented && opts.rented.leave) {
+          b.disabled = true;
+          Promise.resolve(opts.rented.leave(b.dataset.bpmLeave)).finally(() => { if (box.bpm === opts) render(box, opts); });
         } else if (b.dataset.bpmReset) {
           store.set(FILTERS_KEY, {});
           box.querySelector(".bpm-search").value = "";

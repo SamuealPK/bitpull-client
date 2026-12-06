@@ -2325,7 +2325,7 @@ function renderPicker() {
     facts: pickerFacts,
     offReason: (m) => t(m.paid || m.rented ? "chat.off.paid" : "chat.off.credits"),
     adult: { enable: () => api("/api/rented/unrestricted", { allowed: true, adult: true, acceptRules: true }) },
-    rented: { state: rentedSession, stop: (id) => api("/api/rented/stop", { model: id }).then(() => refreshRented()).catch(() => refreshRented()) },
+    rented: { state: rentedSession, stop: (id) => api("/api/rented/stop", { model: id }).then(() => refreshRented()).catch(() => refreshRented()), leave: (id) => api("/api/rented/leave", { model: id }).then(() => refreshRented()).catch(() => refreshRented()) },
     onPick: (m) => {
       ensureModelOption(m);
       // A rented GPU starts when chosen, unless it is on already: its progress shows here and in the picker.

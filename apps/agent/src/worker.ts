@@ -539,20 +539,22 @@ export interface WorkerStatus {
  */
 export function startWorker(
   ctx: AgentContext,
-  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string }>; sandbox?: () => Promise<Sandbox | null> } = {},
+  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string }>; sandbox?: () => Promise<Sandbox | null>; inferenceSlots?: number } = {},
 ) {
   const status: WorkerStatus = { state: "off", completed: 0 };
   let stopped = false;
   const running = new Set<AbortController>();
-  // A machine BitPull rents runs several questions at once (OLLAMA_NUM_PARALLEL); a person's computer one.
-  const slots = Math.max(1, Math.min(16, Number.parseInt(process.env.BITPULL_WORKER_SLOTS ?? "1", 10) || 1));
+  // Several questions at once (2026-12-06): as many as the computer can (hardware.ts inferenceSlots, Ollama's
+  // OLLAMA_NUM_PARALLEL); a machine BitPull rents says it with BITPULL_WORKER_SLOTS. The first slot takes any job;
+  // the others only questions to models, never a second container next to the first.
+  const slots = Math.max(1, Math.min(16, Number.parseInt(process.env.BITPULL_WORKER_SLOTS ?? "", 10) || opts.inferenceSlots || 1));
   const pollMs = opts.pollMs ?? 5000;
   const checkRules = opts.rules ?? (() => lendingAllowed(ctx.config.lending));
   const getSandbox = opts.sandbox ?? (async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null));
 
   // Leftovers of jobs from before a restart are cleared once, before any slot takes a job.
   let cleared: Promise<void> | null = null;
-  const loop = async () => {
+  const loop = async (slot: number) => {
     while (!stopped) {
       try {
         const allowed = await checkRules();
@@ -562,8 +564,10 @@ export function startWorker(
           const sandbox = await getSandbox();
           cleared ??= clearJobLeftovers(sandbox?.cli === "docker").then(() => undefined);
           await cleared;
-          Object.assign(status, { state: "waiting", reason: "no_jobs", currentJob: undefined, sandbox: sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none" });
-          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey);
+          // Another slot may be working: the computer is "waiting" only when none is.
+          if (!running.size) Object.assign(status, { state: "waiting", reason: "no_jobs", currentJob: undefined });
+          status.sandbox = sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none";
+          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey, slot > 0 ? "inference" : undefined);
           if (job) {
             const current = new AbortController();
             running.add(current);
@@ -583,10 +587,18 @@ export function startWorker(
       await new Promise((r) => setTimeout(r, pollMs));
     }
   };
-  for (let i = 0; i < slots; i++) void loop();
+  let started = 0;
+  const grow = (n: number) => {
+    for (; started < Math.max(1, Math.min(16, n)); started++) void loop(started);
+  };
+  grow(slots);
 
   return {
     status,
+    /** More questions at once, once the computer's hardware is known (never fewer: a slot ends with the worker). */
+    setInferenceSlots: (n: number) => {
+      if (!process.env.BITPULL_WORKER_SLOTS) grow(n);
+    },
     /** Stops the running jobs at once (used by the pause button). */
     abortCurrent: () => running.forEach((c) => c.abort()),
     stop: () => {

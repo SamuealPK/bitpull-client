@@ -124,7 +124,7 @@
   "folders.need_path": "Prima scrivi il percorso completo di una cartella, ad es. /Users/you/projects/my-library.",
   "folders.added": "Cartella autorizzata.",
   "folders.removed": "Cartella rimossa. BitPull non la legge più.",
-  "folders.drafted": "Bozza pronta: {n} file trovati. Fai compilare alla tua AI il riepilogo e le descrizioni (strumento prepare_publish), poi premi Pubblica.",
+  "folders.drafted": "Bozza pronta: {n} file trovati. Fai compilare alla tua AI il riepilogo e le descrizioni (strumento bitpull_repos › prepare_publish), poi premi Pubblica.",
   "folders.published": "Pubblicato \"{name}\" con {n} file.",
   "folders.secrets_in": "Trovato in: {where}",
   "folders.line": "{file} riga {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "gratis",
   "mp.badge.credits": "crediti",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} crediti/min + {n} per milione di token",
+  "mp.rented.rate": "{e} crediti per entrare, poi {m} crediti/min",
   "mp.rented.ready": "macchina accesa",
   "mp.rented.start": "si avvia in circa {n} min",
   "mp.rented.typed": "scritto da te",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Allega file per l'agente: vengono copiati nel progetto e citati nel tuo messaggio.",
   "ide.add_files.done": "Aggiunti al progetto: {list}",
   "ide.err.upload_out_of_order": "Il file è arrivato incompleto. Riprova.",
-  "mp.rented.intro": "Una GPU potente che BitPull noleggia per te. Scegliere un modello la avvia (qualche minuto la prima volta). Si paga dal saldo del tuo account con crediti acquistati: il prezzo al minuto e per milione di token è accanto a ogni modello, e paghi solo mentre risponde. Si spegne da sola dopo alcuni minuti senza domande.",
+  "mp.rented.intro": "Una GPU potente che BitPull noleggia per te, condivisa con chi usa lo stesso modello. Entrare costa un ingresso (i minuti per avviare e spegnere la macchina), poi paghi ogni minuto in cui resti, da quando il modello è pronto alla tua ultima risposta; tutto dal saldo del tuo account con crediti comprati. Esci ferma i minuti; dopo 10 minuti senza domande esci da solo, e rientrare fa pagare di nuovo l'ingresso.",
   "mp.rented.state.asking": "Avvio…",
-  "mp.rented.state.starting": "Avvio: {step} · {p}% · ancora circa {n} min",
+  "mp.rented.state.starting": "Avvio di {gpu}: {step} · {p}% · circa {n} min",
   "mp.rented.state.ready": "Pronta: risponde subito",
   "mp.rented.state.failed": "Non si è avviata: {why}",
   "mp.rented.state.stopped": "Avvio annullato",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Entrambi i lati hanno cambiato {files}: restano i file del browser; la copia di questo computer è in {backup} e nelle Versioni del browser («Dal computer»).",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Chiudi questo avviso qui e nel browser",
-  "act.web_project_sync": "Sincronizza un progetto con il browser"
+  "act.web_project_sync": "Sincronizza un progetto con il browser",
+  "mp.rented.leave": "Esci",
+  "tip.mp.rented.leave": "Esci da questa macchina: i tuoi minuti si fermano subito; se chiedi di nuovo paghi di nuovo l'ingresso"
 }

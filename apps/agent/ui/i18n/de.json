@@ -124,7 +124,7 @@
   "folders.need_path": "Gib zuerst den vollständigen Pfad eines Ordners ein, z. B. /Users/you/projects/my-library.",
   "folders.added": "Ordner freigegeben.",
   "folders.removed": "Ordner entfernt. BitPull liest ihn nicht mehr.",
-  "folders.drafted": "Entwurf bereit: {n} Dateien gefunden. Lass deine KI die Zusammenfassung und Beschreibungen ausfüllen (Tool prepare_publish) und klicke dann auf Veröffentlichen.",
+  "folders.drafted": "Entwurf bereit: {n} Dateien gefunden. Lass deine KI die Zusammenfassung und Beschreibungen ausfüllen (Tool bitpull_repos › prepare_publish) und klicke dann auf Veröffentlichen.",
   "folders.published": "„{name}“ mit {n} Dateien veröffentlicht.",
   "folders.secrets_in": "Gefunden in: {where}",
   "folders.line": "{file} Zeile {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "kostenlos",
   "mp.badge.credits": "Credits",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} Credits/Min + {n} pro Million Tokens",
+  "mp.rented.rate": "{e} Credits zum Eintreten, dann {m} Credits/Min.",
   "mp.rented.ready": "Maschine läuft",
   "mp.rented.start": "startet in etwa {n} Min",
   "mp.rented.typed": "von dir eingegeben",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Hängt Dateien für den Agenten an: Sie werden ins Projekt kopiert und in deiner Nachricht genannt.",
   "ide.add_files.done": "Zum Projekt hinzugefügt: {list}",
   "ide.err.upload_out_of_order": "Die Datei kam unvollständig an. Versuche es erneut.",
-  "mp.rented.intro": "Eine leistungsstarke GPU, die BitPull für dich mietet. Wenn du ein Modell wählst, startet sie (beim ersten Mal ein paar Minuten). Bezahlt wird mit gekauften Credits aus deinem Kontoguthaben: Der Preis pro Minute und pro Million Tokens steht neben jedem Modell, und du zahlst nur, während sie antwortet. Nach einigen Minuten ohne Fragen schaltet sie sich selbst ab.",
+  "mp.rented.intro": "Eine starke GPU, die BitPull für dich mietet, geteilt mit allen, die dasselbe Modell nutzen. Der Eintritt kostet die Minuten zum Starten und Stoppen der Maschine, danach zahlst du jede Minute, die du bleibst, ab dem Moment, in dem das Modell bereit ist, bis zu deiner letzten Antwort; alles aus deinem Kontoguthaben mit gekauften Credits. Verlassen stoppt die Minuten; nach 10 Minuten ohne Fragen gehst du von selbst, und wer zurückkommt, zahlt den Eintritt erneut.",
   "mp.rented.state.asking": "Startet…",
-  "mp.rented.state.starting": "Startet: {step} · {p} % · noch etwa {n} Min.",
+  "mp.rented.state.starting": "{gpu} startet: {step} · {p} % · noch etwa {n} Min.",
   "mp.rented.state.ready": "Bereit: antwortet sofort",
   "mp.rented.state.failed": "Nicht gestartet: {why}",
   "mp.rented.state.stopped": "Start abgebrochen",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Beide Seiten haben {files} geändert: Die Dateien des Browsers bleiben; die Kopie dieses Computers liegt in {backup} und in den Versionen des Browsers („Vom Computer“).",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Diesen Hinweis hier und im Browser schließen",
-  "act.web_project_sync": "Ein Projekt mit dem Browser synchronisieren"
+  "act.web_project_sync": "Ein Projekt mit dem Browser synchronisieren",
+  "mp.rented.leave": "Verlassen",
+  "tip.mp.rented.leave": "Diese Maschine verlassen: deine Minuten stoppen sofort; eine neue Frage kostet wieder den Eintritt"
 }

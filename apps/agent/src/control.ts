@@ -584,6 +584,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "GET /api/rented/status": async () => rentedStarts.status(),
     "POST /api/rented/start": async (b) => rentedStarts.start(String(b.model ?? "")),
     "POST /api/rented/stop": async (b) => rentedStarts.stop(String(b.model ?? "")),
+    // Leave a rented machine (2026-12-06): the stay ends at BitPull, and this page forgets the started machine.
+    "POST /api/rented/leave": async (b) => {
+      const model = String(b.model ?? "");
+      const r = await ctx.client.rentedLeave(model);
+      await Promise.resolve(rentedStarts.stop(model)).catch(() => undefined);
+      return r;
+    },
     "POST /api/rented/unrestricted": async (b) => ctx.client.setUnrestricted(z.union([z.object({ allowed: z.literal(true), adult: z.literal(true), acceptRules: z.literal(true) }).strict(), z.object({ allowed: z.literal(false) }).strict()]).parse(b)),
     // The chat's microphone: which way speech becomes text here, and the text of a recording.
     // Scheduled tasks: the page, the app's chat (as actions), MCP clients and "bitpull schedule" all use these.

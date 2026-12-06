@@ -124,7 +124,7 @@
   "folders.need_path": "Escreva primeiro o caminho completo de uma pasta, ex.: /Users/you/projects/my-library.",
   "folders.added": "Pasta autorizada.",
   "folders.removed": "Pasta removida. O BitPull não a lê mais.",
-  "folders.drafted": "Rascunho pronto: {n} arquivos encontrados. Deixe sua IA preencher o resumo e as descrições (ferramenta prepare_publish) e depois clique em Publicar.",
+  "folders.drafted": "Rascunho pronto: {n} arquivos encontrados. Deixe sua IA preencher o resumo e as descrições (ferramenta bitpull_repos › prepare_publish) e depois clique em Publicar.",
   "folders.published": "\"{name}\" publicado com {n} arquivos.",
   "folders.secrets_in": "Encontrado em: {where}",
   "folders.line": "{file} linha {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "grátis",
   "mp.badge.credits": "créditos",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} créditos/min + {n} por milhão de tokens",
+  "mp.rented.rate": "{e} créditos para entrar, depois {m} créditos/min",
   "mp.rented.ready": "máquina ligada",
   "mp.rented.start": "inicia em cerca de {n} min",
   "mp.rented.typed": "escrito por você",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Anexa arquivos para o agente: eles são copiados para o projeto e citados na sua mensagem.",
   "ide.add_files.done": "Adicionados ao projeto: {list}",
   "ide.err.upload_out_of_order": "O arquivo chegou incompleto. Tente de novo.",
-  "mp.rented.intro": "Uma GPU potente que a BitPull aluga para você. Escolher um modelo a inicia (alguns minutos na primeira vez). É paga com o saldo da sua conta, com créditos comprados: o preço por minuto e por milhão de tokens aparece ao lado de cada modelo, e você só paga enquanto ela responde. Ela se desliga sozinha após alguns minutos sem perguntas.",
+  "mp.rented.intro": "Uma GPU potente que o BitPull aluga para você, compartilhada com quem usa o mesmo modelo. Entrar custa uma entrada (os minutos para ligar e desligar a máquina), depois você paga cada minuto em que fica, de quando o modelo está pronto até sua última resposta; tudo do saldo da sua conta com créditos comprados. Sair para os minutos; após 10 minutos sem perguntas você sai sozinho, e voltar cobra a entrada de novo.",
   "mp.rented.state.asking": "Iniciando…",
-  "mp.rented.state.starting": "Iniciando: {step} · {p}% · faltam cerca de {n} min",
+  "mp.rented.state.starting": "Ligando {gpu}: {step} · {p}% · cerca de {n} min",
   "mp.rented.state.ready": "Pronta: responde na hora",
   "mp.rented.state.failed": "Não iniciou: {why}",
   "mp.rented.state.stopped": "Início cancelado",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Os dois lados alteraram {files}: os arquivos do navegador ficam; a cópia deste computador está em {backup} e nas Versões do navegador (\"Do computador\").",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Fecha este aviso aqui e no navegador",
-  "act.web_project_sync": "Sincronizar um projeto com o navegador"
+  "act.web_project_sync": "Sincronizar um projeto com o navegador",
+  "mp.rented.leave": "Sair",
+  "tip.mp.rented.leave": "Sair desta máquina: seus minutos param agora; perguntar de novo cobra a entrada de novo"
 }

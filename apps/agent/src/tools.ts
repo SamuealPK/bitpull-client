@@ -67,7 +67,7 @@ export const DRAFT_INSTRUCTIONS = [
   "- modules[].does: one sentence per file on what it does, written for another AI.",
   "- license: an SPDX id (e.g. MIT) if empty.",
   "- allow/deny: globs of what others may read; credentials are always hidden.",
-  "Then call publish_repo with the folder and the completed manifest.",
+  "Then call publish_repo (the bitpull_repos tool, action publish_repo) with the folder and the completed manifest.",
 ].join("\n");
 
 export class ToolError extends Error {}
@@ -599,7 +599,7 @@ export async function rentedQuote(ctx: AgentContext, model: string) {
   return {
     ...q,
     ...(q.reason ? { explanation: why[q.reason] ?? q.reason } : {}),
-    howToPay: "Bought credits only: per minute while your request runs (split with others using the same machine) plus per million tokens. Community computers lending the model answer first, at their usual lower price.",
+    howToPay: "Bought credits only: an entry each time you come in (the minutes to start and stop the machine), then each minute you stay, from when the model is ready to your last answer; Leave, or 10 minutes without questions, ends the stay and coming back pays the entry again. Community computers lending the model answer first, at their usual lower price.",
   };
 }
 
@@ -653,7 +653,7 @@ export async function chatModels(ctx: AgentContext) {
   const paidUsable = Math.max(0, Math.min(me?.paidCredits ?? 0, balance - (me?.heldCredits ?? 0)));
   const mine = groups.find((g) => !g.teamId);
   const host = mine?.states[mine.hostNodeId];
-  // Rented GPUs take bought credits (the first free minutes only on a machine already on).
+  // Rented GPUs take bought credits: an entry, then the minutes of stay (2026-12-06).
   const rented = rentedCatalog.models.map((m) => ({
     ...m,
     model: m.id,
@@ -721,7 +721,7 @@ export async function useOpenModel(ctx: AgentContext, input: UseInput, waitMs = 
   let fileData: Buffer | null = input.fileBytes?.[0] ?? null;
   if (input.file) {
     const real = (await authorisedFolder(ctx.config, input.file)) ?? (isInside(join(bitpullHome(), "ai-results"), input.file) ? input.file : null);
-    if (!real) throw new ToolError("That file is outside the folders authorised in BitPull. Authorise its folder first (bitpull_authorize_folder).");
+    if (!real) throw new ToolError("That file is outside the folders authorised in BitPull. Authorise its folder first (bitpull_setup with action authorize_folder).");
     fileData = await readFile(real);
   }
   const texts = Array.isArray(input.text) ? input.text : input.text !== undefined ? [input.text] : [];
@@ -852,7 +852,7 @@ export async function askOpenModel(ctx: AgentContext, input: AskInput, waitMs = 
     submitEncrypted(
       ctx,
       "inference",
-      { model, maxTokens: input.maxTokens ?? 1024, promptChars, ...(input.rented ? { rented: true } : {}) },
+      { model, maxTokens: input.maxTokens ?? 1024, promptChars, ...(input.rented ? { rented: true, rentedTerms: 2 } : {}) },
       { messages: input.messages, ...(input.temperature !== undefined ? { temperature: input.temperature } : {}), ...(input.tools?.length ? { tools: input.tools } : {}) },
       input.placement,
     );

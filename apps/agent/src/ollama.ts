@@ -105,7 +105,8 @@ class ManagedOllama {
     return !!this.proc && this.proc.exitCode === null;
   }
 
-  async start(ollamaUrl: string): Promise<boolean> {
+  /** `parallel`: questions answered at once (hardware.ts inferenceSlots); Ollama's own default when not given. */
+  async start(ollamaUrl: string, parallel?: number): Promise<boolean> {
     if (this.running) return true;
     const exe = managedOllamaExe();
     if (!exe) return false;
@@ -122,7 +123,9 @@ class ManagedOllama {
       }
     }
     const host = new URL(ollamaUrl).host;
-    const proc = spawn(exe, ["serve"], { env: { ...process.env, OLLAMA_HOST: host }, stdio: "ignore" });
+    const env: NodeJS.ProcessEnv = { ...process.env, OLLAMA_HOST: host };
+    if (parallel && parallel > 1 && !process.env.OLLAMA_NUM_PARALLEL) env.OLLAMA_NUM_PARALLEL = String(parallel);
+    const proc = spawn(exe, ["serve"], { env, stdio: "ignore" });
     proc.on("error", (err) => (this.lastError = err.message));
     proc.on("exit", (code) => {
       if (code) this.lastError = `Ollama exited with code ${code}`;

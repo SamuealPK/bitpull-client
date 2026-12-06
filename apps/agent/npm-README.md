@@ -56,21 +56,28 @@ You can also connect it from the app, or with `bitpull connect claude-code|codex
 
 Then ask your assistant to log in. The `bitpull_login` tool shows a link and a code, and **you** approve it on the website: the assistant never sees your password.
 
-The tools include:
-- `search_repos`, `read_manifest`, `fetch_files`: code shared by BitPull users, and public GitHub repositories BitPull offers (permissive or GPL licence), read straight from GitHub at a fixed commit
-- `ask_open_model`, `use_open_model`, `list_open_models`
-- `ask_group_model`, `list_group_models`: the model run by the person's own group of computers
-- `bitpull_groups`, `bitpull_start_group`, `bitpull_stop_group`, `bitpull_share_group` and the others named `bitpull_*`: every item of the app's control panel
-- `run_job`, `job_status`, `my_balance` (from 0.1.46 `run_job` takes `gpu`: the graphics card class the job needs, from consumer to b200)
-- `bitpull_file_limits`, `save_job_files`: large files of any kind, encrypted here and sent directly; results are saved in a folder you authorised and then deleted from BitPull's store
-- `bitpull_login`, `bitpull_logout`, `bitpull_setup_status`, `bitpull_set_lending_rules`, `bitpull_set_ai_limits`, `bitpull_install`, `bitpull_download_model`
-- `bitpull_lend_for_a_while`, `bitpull_stop_lending_window` (from 0.1.47: lend the computer until a time, kept awake while plugged in, then the rules from before), `bitpull_new_project` (a new folder with a git repository), `rented_gpu_quote` (what an open model costs on a rented GPU)
-- `preview_open`, `preview_look`, `preview_click`, `preview_type`, `preview_scroll`, `preview_screenshot` (from 0.1.41): see, test and photograph the site you are building on this computer, in the BitPull app's preview
-- `bitpull_new_site`, `bitpull_publish_site`, `bitpull_create_site_service`, `bitpull_site_job`, `bitpull_site_info`, `bitpull_site_accounts`, `bitpull_claim_database` (from 0.1.41): publish on the person's own Cloudflare or Vercel account and create Supabase, Neon or Upstash; the person pastes their keys in the app, never the AI
-- `bitpull_start_preview`, `bitpull_preview_job` (from 0.1.44): the one-click preview
-- `bitpull_hosted_sites`, `bitpull_unpublish_site`, `bitpull_my_sites` (from 0.1.45): sites hosted by BitPull itself (`bitpull_publish_site` with provider `bitpull`), taking one offline, and every published site with its folder
-- `bitpull_site_versions`, `bitpull_site_rollback` (from 0.1.48): a published site's versions and putting an earlier one back online; `bitpull_site_domain_add`, `bitpull_site_domain_check`, `bitpull_site_domain_remove`: your own domain on a site published on your own Cloudflare or Vercel account (the DNS records to create, and its status)
-- `bitpull_cloud_quote`, `bitpull_cloud_agent_start`, `bitpull_cloud_agents`, `bitpull_cloud_agent_status`, `bitpull_cloud_agent_message`, `bitpull_cloud_agent_stop`, `bitpull_cloud_bring_back`, `bitpull_cloud_github` (from 0.1.54): cloud agents on machines BitPull rents. Start from GitHub or from a copy of this computer (handoff of an agent with its conversation), with an automatic pull request and autopilot, then follow, write to, stop or bring back the work.
+From version 0.1.59 the tools are grouped by topic: 24 tools instead of more than 100, so your assistant reads less and chooses better. A grouped tool takes an `action`, named as the old tool without `bitpull_` and with the same parameters and approvals: for example `bitpull_sites` with `"action": "publish_site"` (before: `bitpull_publish_site`). Old names still work for assistants that kept the old list.
+
+The tools:
+- `search_repos`, `fetch_files`: code shared by BitPull users, and public GitHub repositories BitPull offers (permissive or GPL licence), read straight from GitHub at a fixed commit (`bitpull_repos` › `read_manifest` reads a repo's description first)
+- `ask_open_model`, `ask_ai_model`, `ask_group_model`: ask an open model of the network, a paid model (Claude, GPT, Gemini), or the model run by your own group of computers
+- `run_job`, `job_status`, `my_balance` (`run_job` takes `gpu`: the graphics card class the job needs, from consumer to b200)
+- `bitpull_status`, `bitpull_login`, `bitpull_logout`
+- `bitpull_sites`: my_sites, hosted_sites, site_info, site_accounts, publish_site, site_job, unpublish_site, site_versions, site_rollback, site_domain_add, site_domain_check, site_domain_remove, site_stats, site_stats_switch, site_security_check, create_site_service, claim_database, php_machine_quote, connect_account_page, disconnect_account: publish on BitPull's hosting or your own Cloudflare or Vercel account, versions, your own domain, visits, databases
+- `bitpull_projects`: new_project, new_site, start_preview, preview_job, web_projects, web_project_open, web_project_sync, community_templates, template_copy, template_publish
+- `bitpull_preview`: preview_open, preview_look, preview_click, preview_type, preview_scroll, preview_screenshot: see, test and photograph the site you are building on this computer, in the BitPull app's preview
+- `bitpull_models`: list_open_models, use_open_model (images, speech, music, vision, OCR, translation, embeddings), chat_models, list_ai_models, generate_image_ai, rented_gpu_quote
+- `bitpull_groups`: groups, list_group_models, group_preview, start_group, stop_group, share_group, search_hub, hub_files, add_model_folder, remove_model_folder
+- `bitpull_lending`: set_lending_rules, lend_for_a_while, stop_lending_window, pause_lending, set_ai_limits
+- `bitpull_schedule`: schedule, schedule_save, schedule_delete, schedule_run
+- `bitpull_cloud_agents`: cloud_agents, cloud_quote, cloud_github, cloud_agent_start, cloud_agent_status, cloud_agent_message, cloud_agent_stop, cloud_bring_back: agents on machines BitPull rents, working with your computer off
+- `bitpull_connectors`: connectors, use_connector, connector_add, connector_reconnect
+- `bitpull_jobs`: file_limits, save_job_files: large files of any kind, encrypted here and sent directly; results are saved in a folder you authorised and then deleted from BitPull's store
+- `bitpull_repos`: read_manifest, prepare_publish, publish_repo, remove_repo
+- `bitpull_setup`: setup_status, install, start_app, recheck_setup, download_model, updates, check_updates, language, set_language, integrations, connect_tool, authorize_folder, remove_folder, network, set_network
+- `bitpull_account`: plans, open_account_page, open_payment_page
+
+Steps that publish, spend credits, start code, lend the computer or authorise folders wait for your click in the BitPull app.
 
 ## Command line
 

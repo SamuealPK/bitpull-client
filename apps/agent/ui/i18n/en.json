@@ -124,7 +124,7 @@
   "folders.need_path": "Write the full path of a folder first, e.g. /Users/you/projects/my-library.",
   "folders.added": "Folder authorised.",
   "folders.removed": "Folder removed. BitPull no longer reads it.",
-  "folders.drafted": "Draft ready: {n} files found. Let your AI fill the summary and descriptions (prepare_publish tool), then press Publish.",
+  "folders.drafted": "Draft ready: {n} files found. Let your AI fill the summary and descriptions (bitpull_repos › prepare_publish tool), then press Publish.",
   "folders.published": "Published \"{name}\" with {n} files.",
   "folders.secrets_in": "Found in: {where}",
   "folders.line": "{file} line {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "free",
   "mp.badge.credits": "credits",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} credits/min + {n} per million tokens",
+  "mp.rented.rate": "{e} credits to come in, then {m} credits/min",
   "mp.rented.ready": "machine on",
   "mp.rented.start": "starts in about {n} min",
   "mp.rented.typed": "typed by you",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Attaches files for the agent: they are copied into the project and named in your message.",
   "ide.add_files.done": "Added to the project: {list}",
   "ide.err.upload_out_of_order": "The file arrived incomplete. Try again.",
-  "mp.rented.intro": "A powerful GPU that BitPull rents for you. Choosing a model starts it (a few minutes the first time). It is paid from your account balance with bought credits: the price per minute and per million tokens is shown next to each model, and you pay only while it answers. It switches itself off after some minutes without questions.",
+  "mp.rented.intro": "A powerful GPU that BitPull rents for you, shared with others who use the same model. Coming in costs an entry (the minutes to start and stop the machine), then you pay each minute you stay, from when the model is ready to your last answer; all from your account balance with bought credits. Leave stops the minutes; after 10 minutes without questions you leave by yourself, and coming back pays the entry again.",
   "mp.rented.state.asking": "Starting…",
-  "mp.rented.state.starting": "Starting: {step} · {p}% · about {n} min left",
+  "mp.rented.state.starting": "Starting {gpu}: {step} · {p}% · about {n} min left",
   "mp.rented.state.ready": "Ready: it answers at once",
   "mp.rented.state.failed": "Did not start: {why}",
   "mp.rented.state.stopped": "Start cancelled",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Both sides changed {files}: the browser's files stay; this computer's copy is in {backup} and in the browser's Versions (\"From the computer\").",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Close this notice here and in the browser",
-  "act.web_project_sync": "Sync a project with the browser"
+  "act.web_project_sync": "Sync a project with the browser",
+  "mp.rented.leave": "Leave",
+  "tip.mp.rented.leave": "Leave this machine: your minutes stop now; asking again pays the entry again"
 }

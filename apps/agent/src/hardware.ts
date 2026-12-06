@@ -121,3 +121,19 @@ export async function machineInfo(): Promise<MachineInfo> {
   const [info, disk] = await Promise.all([cached.value, freeDiskBytes()]);
   return { ...info, freeDiskBytes: disk };
 }
+
+/**
+ * How many questions to a model this computer answers at once when it lends (2026-12-06, owner: "each according to
+ * what it can"). A graphics card answers several questions together for little more than one (Ollama's parallel
+ * slots), but each slot needs room for its conversation: by the card's memory (on Apple silicon, the computer's
+ * memory, shared with the card). A computer without a usable card answers one at a time. Kept low on purpose:
+ * the person's own work always comes first.
+ */
+export function inferenceSlots(info: { gpus: GpuInfo[]; memoryMb: number }, platform = process.platform, arch = process.arch): number {
+  if (platform === "darwin" && arch === "arm64") {
+    const gb = info.memoryMb / 1024;
+    return gb >= 64 ? 4 : gb >= 32 ? 2 : 1;
+  }
+  const vramGb = Math.max(0, ...info.gpus.map((g) => (g.memoryMb ?? 0) / 1024));
+  return vramGb >= 24 ? 4 : vramGb >= 12 ? 2 : 1;
+}

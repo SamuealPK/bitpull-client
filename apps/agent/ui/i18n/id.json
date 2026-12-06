@@ -124,7 +124,7 @@
   "folders.need_path": "Tulis dulu path lengkap folder, mis. /Users/you/projects/my-library.",
   "folders.added": "Folder diizinkan.",
   "folders.removed": "Folder dihapus. BitPull tidak lagi membacanya.",
-  "folders.drafted": "Draf siap: {n} file ditemukan. Biarkan AI Anda mengisi ringkasan dan deskripsi (alat prepare_publish), lalu tekan Publikasikan.",
+  "folders.drafted": "Draf siap: {n} file ditemukan. Biarkan AI Anda mengisi ringkasan dan deskripsi (alat bitpull_repos › prepare_publish), lalu tekan Publikasikan.",
   "folders.published": "\"{name}\" dipublikasikan dengan {n} file.",
   "folders.secrets_in": "Ditemukan di: {where}",
   "folders.line": "{file} baris {line}",
@@ -1757,7 +1757,7 @@
   "mp.badge.free": "gratis",
   "mp.badge.credits": "kredit",
   "mp.badge.adult": "18+",
-  "mp.rented.rate": "{m} kredit/menit + {n} per sejuta token",
+  "mp.rented.rate": "{e} kredit untuk masuk, lalu {m} kredit/menit",
   "mp.rented.ready": "mesin menyala",
   "mp.rented.start": "menyala dalam sekitar {n} menit",
   "mp.rented.typed": "diketik oleh Anda",
@@ -2089,9 +2089,9 @@
   "tip.ide.attach": "Melampirkan file untuk agen: file disalin ke proyek dan disebut dalam pesan Anda.",
   "ide.add_files.done": "Ditambahkan ke proyek: {list}",
   "ide.err.upload_out_of_order": "File tiba tidak lengkap. Coba lagi.",
-  "mp.rented.intro": "GPU bertenaga yang disewa BitPull untuk Anda. Memilih model akan menyalakannya (beberapa menit pada kali pertama). Dibayar dari saldo akun Anda dengan kredit yang dibeli: harga per menit dan per sejuta token tertera di samping setiap model, dan Anda hanya membayar saat ia menjawab. Ia mati sendiri setelah beberapa menit tanpa pertanyaan.",
+  "mp.rented.intro": "GPU kuat yang disewa BitPull untuk Anda, dipakai bersama orang lain yang memakai model yang sama. Masuk dikenai biaya masuk (menit untuk menyalakan dan mematikan mesin), lalu Anda membayar setiap menit Anda di dalam, sejak model siap sampai jawaban terakhir Anda; semua dari saldo akun dengan kredit yang dibeli. Keluar menghentikan menit; setelah 10 menit tanpa pertanyaan Anda keluar sendiri, dan masuk lagi dikenai biaya masuk lagi.",
   "mp.rented.state.asking": "Menyalakan…",
-  "mp.rented.state.starting": "Menyalakan: {step} · {p}% · sekitar {n} menit lagi",
+  "mp.rented.state.starting": "Menyalakan {gpu}: {step} · {p}% · sekitar {n} menit lagi",
   "mp.rented.state.ready": "Siap: langsung menjawab",
   "mp.rented.state.failed": "Gagal menyala: {why}",
   "mp.rented.state.stopped": "Penyalaan dibatalkan",
@@ -2984,5 +2984,7 @@
   "web.sync.conflict": "Kedua sisi mengubah {files}: file browser tetap; salinan komputer ini ada di {backup} dan di Versi browser (“Dari komputer”).",
   "web.sync.conflict.ok": "OK",
   "tip.web.sync.ok": "Tutup pemberitahuan ini di sini dan di browser",
-  "act.web_project_sync": "Sinkronkan proyek dengan browser"
+  "act.web_project_sync": "Sinkronkan proyek dengan browser",
+  "mp.rented.leave": "Keluar",
+  "tip.mp.rented.leave": "Keluar dari mesin ini: menit Anda berhenti sekarang; bertanya lagi dikenai biaya masuk lagi"
 }

@@ -14,6 +14,7 @@ import { groupEngine } from "./aitasks.js";
 import { GroupManager, type GroupOptions } from "./group.js";
 import { lemonade } from "./lemonade.js";
 import { selectSandbox } from "./sandbox.js";
+import { inferenceSlots, machineInfo } from "./hardware.js";
 import { buildRelease, deliverPendingKeys, heartbeat, startTeamCopy, type AgentContext } from "./tools.js";
 import { detectCapacity, lendingAllowed, startWorker, type WorkerStatus } from "./worker.js";
 
@@ -72,7 +73,9 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   // The image/speech/music engine, if the user installed it from the dashboard.
   void lemonade.start().catch(() => false);
   // The Ollama BitPull put in ~/.bitpull (Tab completion), when no other Ollama answers.
-  if (managedOllamaExe() && !officialOllama()) void managedOllama.start(ctx.config.ollamaUrl).catch(() => false);
+  // How many questions this computer answers at once when it lends (hardware.ts), for Ollama and for the worker.
+  const slots = process.env.VITEST ? Promise.resolve(1) : machineInfo().then(inferenceSlots, () => 1);
+  if (managedOllamaExe() && !officialOllama()) void slots.then((n) => managedOllama.start(ctx.config.ollamaUrl, n)).catch(() => false);
   const sandbox = async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null);
   // Progress reaches the other computers within seconds, not at the next regular heartbeat.
   let reportSoon: NodeJS.Timeout | null = null;
@@ -162,6 +165,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   }
   const timer = setInterval(tick, opts.heartbeatMs ?? 30_000);
   const worker = startWorker(ctx, { pollMs: opts.workerPollMs, sandbox });
+  void slots.then((n) => worker.setInferenceSlots(n));
   status.worker = worker.status;
 
   return {

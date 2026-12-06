@@ -772,7 +772,7 @@ async function main(argv: string[]): Promise<void> {
       if (rented) {
         const q = await rentedQuote(ctx, model!);
         if (!q.available) throw new Error(q.explanation ?? q.reason ?? "Not available on a rented GPU.");
-        console.error(`Rented GPU: ${q.gpu?.count && q.gpu.count > 1 ? `${q.gpu.count}× ` : ""}${q.gpu?.id} · ${q.creditsPerMinute} credits/min + ${q.creditsPerMillionTokens} per million tokens${q.machine === "ready" ? "" : ` · starting takes about ${q.startMinutes} min`}`);
+        console.error(`Rented GPU: ${q.gpu?.count && q.gpu.count > 1 ? `${q.gpu.count}× ` : ""}${q.gpu?.id} · ${q.inside ? "you are inside: " : `entry ${q.entryCredits ?? 0} credits (${q.entryMinutes ?? 0} min to start and stop the machine), then `}${q.creditsPerMinute} credits/min while you use it${q.machine === "ready" ? "" : ` · starting takes about ${q.startMinutes} min`}`);
       }
       const bars = rented ? startupPrinter() : null;
       const r = await askOpenModel(ctx, { messages: [{ role: "user", content: arg }], placement: flag(rest, "--mine") ? "mine" : "auto", model, rented, onStartup: (st) => bars?.update(st) });
