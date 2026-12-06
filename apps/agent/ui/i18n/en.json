@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "Close this notice here and in the browser",
   "act.web_project_sync": "Sync a project with the browser",
   "mp.rented.leave": "Leave",
-  "tip.mp.rented.leave": "Leave this machine: your minutes stop now; asking again pays the entry again"
+  "tip.mp.rented.leave": "Leave this machine: your minutes stop now; asking again pays the entry again",
+  "act.render_plan": "Plan a Blender render on BitPull",
+  "act.render": "Render a Blender scene on BitPull (spends credits)",
+  "act.render_status": "Status of a Blender render",
+  "act.render_stop": "Stop a Blender render"
 }

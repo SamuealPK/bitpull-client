@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "Ferme cet avis ici et dans le navigateur",
   "act.web_project_sync": "Synchroniser un projet avec le navigateur",
   "mp.rented.leave": "Quitter",
-  "tip.mp.rented.leave": "Quitter cette machine : vos minutes s'arrêtent tout de suite ; redemander fait repayer l'entrée"
+  "tip.mp.rented.leave": "Quitter cette machine : vos minutes s'arrêtent tout de suite ; redemander fait repayer l'entrée",
+  "act.render_plan": "Préparer un rendu Blender sur BitPull",
+  "act.render": "Rendre une scène Blender sur BitPull (dépense des crédits)",
+  "act.render_status": "État d'un rendu Blender",
+  "act.render_stop": "Arrêter un rendu Blender"
 }

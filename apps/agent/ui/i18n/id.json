@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "Tutup pemberitahuan ini di sini dan di browser",
   "act.web_project_sync": "Sinkronkan proyek dengan browser",
   "mp.rented.leave": "Keluar",
-  "tip.mp.rented.leave": "Keluar dari mesin ini: menit Anda berhenti sekarang; bertanya lagi dikenai biaya masuk lagi"
+  "tip.mp.rented.leave": "Keluar dari mesin ini: menit Anda berhenti sekarang; bertanya lagi dikenai biaya masuk lagi",
+  "act.render_plan": "Rencanakan render Blender di BitPull",
+  "act.render": "Render adegan Blender di BitPull (memakai kredit)",
+  "act.render_status": "Status render Blender",
+  "act.render_stop": "Hentikan render Blender"
 }

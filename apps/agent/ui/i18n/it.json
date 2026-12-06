@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "Chiudi questo avviso qui e nel browser",
   "act.web_project_sync": "Sincronizza un progetto con il browser",
   "mp.rented.leave": "Esci",
-  "tip.mp.rented.leave": "Esci da questa macchina: i tuoi minuti si fermano subito; se chiedi di nuovo paghi di nuovo l'ingresso"
+  "tip.mp.rented.leave": "Esci da questa macchina: i tuoi minuti si fermano subito; se chiedi di nuovo paghi di nuovo l'ingresso",
+  "act.render_plan": "Prepara una resa Blender su BitPull",
+  "act.render": "Renderizza una scena Blender su BitPull (spende crediti)",
+  "act.render_status": "Stato di una resa Blender",
+  "act.render_stop": "Ferma una resa Blender"
 }

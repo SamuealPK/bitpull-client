@@ -228,8 +228,9 @@ export const MCP_GROUPS: McpGroup[] = [
   },
   {
     tool: "bitpull_jobs",
-    about: "Large files of jobs (run them with run_job, follow them with job_status).",
-    old: ["bitpull_file_limits", "save_job_files"],
+    about: "Large files of jobs (run them with run_job, follow them with job_status), and Blender renders on other computers' graphics cards (render_plan, then render).",
+    notes: "To render a Blender scene: render_plan first and show the person its text (frames, where it runs, the most it may cost), then render with the same arguments: the person approves it with a click in the BitPull app.",
+    old: ["bitpull_file_limits", "save_job_files", "bitpull_render_plan", "bitpull_render", "bitpull_render_status", "bitpull_render_stop"],
   },
   {
     tool: "bitpull_repos",

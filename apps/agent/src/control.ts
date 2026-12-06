@@ -86,6 +86,9 @@ import { aiUsageTotals } from "./aitasks.js";
 import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
+import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
+import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
+const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional() }).strict();
 import { detectCapacity, lendingAllowed } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
@@ -577,6 +580,18 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "GET /api/chat/models": async () => chatModels(ctx),
     /** Price, GPU and start time of a model typed in the picker, for a rented GPU. */
     "POST /api/rented/quote": async (b) => rentedQuote(ctx, String(b.model ?? "")),
+    // ---- Blender renders on BitPull (render.ts, 2026-12-06) ----
+    "POST /api/render/plan": async (b) => {
+      const plan = await planRender(ctx, RenderInput.parse(b));
+      return { text: planText(plan), plan: { file: plan.file, frames: plan.frames, parts: plan.parts.length, gpu: plan.gpu, where: plan.where, computers: plan.computers, price: plan.price, maxCredits: plan.maxCredits, outputDir: plan.outputDir, warnings: plan.warnings } };
+    },
+    "POST /api/render/start": async (b) => {
+      const plan = await planRender(ctx, RenderInput.parse(b));
+      const st = await startRender(ctx, plan);
+      return { id: st.id, text: `${planText(plan)}\nStarted: follow it with render_status (id ${st.id}).` };
+    },
+    "POST /api/render/status": async (b) => renderStatus(typeof b.id === "string" ? b.id : undefined),
+    "POST /api/render/stop": async (b) => ({ stopped: stopRender(String(b.id ?? "")) }),
     // 18+ models, turned on by the person in the app as on their account page (owner's request, 2026-11-29):
     // they confirm they are an adult and accept the rules; never by an AI (NOT_FOR_AI).
     "GET /api/rented/unrestricted": async () => ctx.client.unrestricted(),

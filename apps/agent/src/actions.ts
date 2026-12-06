@@ -302,6 +302,46 @@ export const APP_ACTIONS: AppAction[] = [
     undo: () => ({ action: "stop_lending_window", args: {} }),
     run: (a, call) => call("POST /api/lending/window", a),
   },
+  // ---- Blender renders on BitPull (2026-12-06): "render it on BitPull" is one approved step ----
+  {
+    name: "render_plan",
+    mcp: "bitpull_render_plan",
+    description:
+      "Plan a render of a Blender scene (.blend, in an authorised folder) on BitPull, spending nothing: reads the scene with this computer's Blender (frames, size, engine, simulations not baked, missing files), chooses the parts and the graphics card, and says where it runs (lending computers only; when none with such a card is online the parts wait) and the most it may cost. Needs a plan with GPUs (Base: consumer cards; Pro, Max: all). Show the text to the person before `render`. frames: e.g. 1-250 (default: the scene's own range); gpu: a class (default high, or the best the plan allows).",
+    level: "read",
+    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional() }).strict(),
+    routes: ["POST /api/render/plan"],
+    run: (a, call) => call("POST /api/render/plan", a),
+  },
+  {
+    name: "render",
+    mcp: "bitpull_render",
+    description:
+      "Render a Blender scene on BitPull (after render_plan, with the same arguments): the scene is packed into one file, uploaded once encrypted, split into parts that render at the same time on other computers' graphics cards, and the frames come back into <scene>-render/frames next to it, with an MP4 video when this computer has Blender or ffmpeg. Spends credits, so the person always approves it with a click; it stops by itself if the first parts show it would cost more than planned. Returns an id: follow it with render_status.",
+    level: "sensitive",
+    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional() }).strict(),
+    routes: ["POST /api/render/start"],
+    feedback: true,
+    run: (a, call) => call("POST /api/render/start", a),
+  },
+  {
+    name: "render_status",
+    mcp: "bitpull_render_status",
+    description: "How far a render is (frames done, parts, credits spent, the folder and the video when done); without an id, the last renders.",
+    level: "read",
+    input: z.object({ id: z.string().max(60).optional() }).strict(),
+    routes: ["POST /api/render/status"],
+    run: (a, call) => call("POST /api/render/status", a),
+  },
+  {
+    name: "render_stop",
+    mcp: "bitpull_render_stop",
+    description: "Stop a render: parts not started are cancelled; frames already done stay in the folder.",
+    level: "change",
+    input: z.object({ id: z.string().min(1).max(60) }).strict(),
+    routes: ["POST /api/render/stop"],
+    run: (a, call) => call("POST /api/render/stop", a),
+  },
   {
     name: "stop_lending_window",
     mcp: "bitpull_stop_lending_window",

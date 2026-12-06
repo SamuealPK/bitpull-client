@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "أغلق هذا التنبيه هنا وفي المتصفح",
   "act.web_project_sync": "مزامنة مشروع مع المتصفح",
   "mp.rented.leave": "خروج",
-  "tip.mp.rented.leave": "اخرج من هذا الجهاز: تتوقف دقائقك الآن؛ والسؤال من جديد يعني دفع رسم الدخول مرة أخرى"
+  "tip.mp.rented.leave": "اخرج من هذا الجهاز: تتوقف دقائقك الآن؛ والسؤال من جديد يعني دفع رسم الدخول مرة أخرى",
+  "act.render_plan": "تخطيط تصيير Blender على BitPull",
+  "act.render": "تصيير مشهد Blender على BitPull (يستهلك أرصدة)",
+  "act.render_status": "حالة تصيير Blender",
+  "act.render_stop": "إيقاف تصيير Blender"
 }

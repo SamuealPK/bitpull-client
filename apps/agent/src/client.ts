@@ -111,6 +111,8 @@ export interface Capacity {
   privateModels?: string[];
   containers: boolean;
   isolation?: "vm" | "container";
+  /** The graphics card works inside a job's container (checked here, from 0.1.60). */
+  containerGpu?: boolean;
 }
 
 export type Placement = "auto" | "mine";
@@ -673,8 +675,9 @@ export class CoordinatorClient {
   fileLimits(placement: Placement = "auto") {
     return this.call<FileLimits>("GET", `/v1/files/limits?placement=${placement}`);
   }
-  createFile(bytes: number) {
-    return this.call<NewFile>("POST", "/v1/files", { bytes });
+  /** shared: one upload that several jobs read (the parts of a render, from 0.1.60). */
+  createFile(bytes: number, shared = false) {
+    return this.call<NewFile>("POST", "/v1/files", { bytes, ...(shared ? { shared: true } : {}) });
   }
   createOutputFile(jobId: string, nodeId: string, bytes: number) {
     return this.call<NewFile>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/files`, { nodeId, bytes });

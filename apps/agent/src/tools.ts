@@ -407,7 +407,7 @@ async function loadJobKey(ctx: AgentContext, jobId: string): Promise<Buffer | nu
 }
 
 /** Seals the job key to every node waiting for it. */
-async function answerKeyRequests(ctx: AgentContext, job: JobView, key: Buffer) {
+export async function answerKeyRequests(ctx: AgentContext, job: JobView, key: Buffer) {
   for (const r of job.keyRequests ?? []) {
     await ctx.client.deliverJobKey(job.id, r.nodeId, sealJobKey(key, r.boxKey)).catch(() => {});
   }
@@ -461,7 +461,7 @@ export async function waitForJob(ctx: AgentContext, id: string, timeoutMs: numbe
   }
 }
 
-async function submitEncrypted(ctx: AgentContext, kind: "container" | "inference", publicSpec: unknown, secret: unknown, placement?: Placement, key = newJobKey()): Promise<JobView> {
+export async function submitEncrypted(ctx: AgentContext, kind: "container" | "inference", publicSpec: unknown, secret: unknown, placement?: Placement, key = newJobKey()): Promise<JobView> {
   // Registers this computer first: shared computing needs a linked device.
   await heartbeat(ctx);
   const job = await ctx.client.submitJob(kind, publicSpec, encryptJson(key, secret), ctx.config.boxKeys.publicKey, placement);

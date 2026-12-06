@@ -14,7 +14,7 @@ const exec = promisify(execFile);
  * - gvisor: gVisor on Docker (Linux) — user-space kernel between the job and the host.
  * - docker: plain Docker — on macOS and Windows it already runs inside a VM shared by all jobs.
  */
-export type Runtime = "apple" | "kata" | "gvisor" | "docker";
+export type Runtime = "apple" | "kata" | "gvisor" | "docker" | "direct";
 export type Isolation = "vm" | "container";
 
 export interface Sandbox {
@@ -34,6 +34,41 @@ export interface SandboxSpec {
 }
 
 export const PROBE_IMAGE = "busybox:1.36";
+
+/** BitPull's Blender image (Dockerfile.blender): the only one a render job uses, on lending computers. */
+export const BLENDER_IMAGE_REPO = "ghcr.io/samuealpk/bitpull-blender";
+/**
+ * Render parts run "directly" (no container) only in the tests, with a stand-in Blender. Renders never go to rented
+ * GPUs (owner, 2026-12-06), and on a lending computer a job without its container could run any code the requester
+ * puts in Blender's arguments: nothing outside the tests can turn this on (no setting, no environment variable).
+ */
+let directForTests = false;
+export const runDirectJobsInTests = (on: boolean) => {
+  directForTests = on;
+};
+export const directJobs = () => directForTests;
+export const DIRECT_SANDBOX: Sandbox = { runtime: "direct", isolation: "vm", cli: "direct" };
+
+let gpuCheck: { at: number; key: string; ok: boolean } | null = null;
+/**
+ * Whether the graphics card really reaches a job's container (2026-12-06): Docker needs NVIDIA's container toolkit
+ * (Linux) or Docker Desktop with WSL2 (Windows); Apple's containers and Kata never see the card. A computer that only
+ * declares a card would otherwise take GPU jobs and fail them. Checked with a tiny container that looks for the
+ * card's device (/dev/nvidiactl on Linux, /dev/dxg under WSL2 on Windows), at most once an hour.
+ */
+export async function containerGpuWorks(sb: Sandbox | null, gpu: string, run: (args: string[]) => Promise<unknown> = (args) => promisify(execFile)("docker", args, { timeout: 120_000, windowsHide: true })): Promise<boolean> {
+  if (!sb || gpu === "none") return false;
+  if (sb.runtime === "direct") return true;
+  if (sb.cli !== "docker" || sb.runtime === "kata") return false;
+  const key = `${sb.runtime}:${gpu}`;
+  if (gpuCheck && gpuCheck.key === key && Date.now() - gpuCheck.at < (gpuCheck.ok ? 3600_000 : 600_000)) return gpuCheck.ok;
+  const ok = await run(["run", "--rm", ...(sb.runtime === "gvisor" ? ["--runtime", "runsc"] : []), "--network", "none", "--gpus", "all", PROBE_IMAGE, "sh", "-c", "test -e /dev/nvidiactl || test -e /dev/dxg"]).then(
+    () => true,
+    () => false,
+  );
+  gpuCheck = { at: Date.now(), key, ok };
+  return ok;
+}
 
 const IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$/;
 const PUBLIC_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;

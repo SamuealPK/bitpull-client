@@ -11,7 +11,7 @@ import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
-import { dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { BLENDER_IMAGE_REPO, containerGpuWorks, directJobs, dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
 import type { AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -130,6 +130,8 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
     containers: rules.containers && !!sandbox,
     isolation: sandbox?.isolation ?? "container",
+    // GPU jobs go only where the card works inside the container (checked, at most once an hour).
+    ...(rules.containers && sandbox && rules.gpu !== "none" ? { containerGpu: await containerGpuWorks(sandbox, rules.gpu) } : {}),
   };
 }
 
@@ -253,7 +255,56 @@ export interface ContainerJob {
 
 /** Runs a container job in a throwaway sandbox; everything is deleted afterwards. */
 export async function runContainer(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
+  if (sandbox.runtime === "direct") return runDirectJob(spec, signal);
   return usesVolumes(sandbox) ? runDockerJob(spec, sandbox, signal) : runFolderJob(spec, sandbox, signal);
+}
+
+/**
+ * A render on a machine BitPull rents (2026-12-06): the machine is a throwaway container of the Blender image, so the
+ * job runs right here, in its own folder emptied before and after. Only Blender, and only BitPull's Blender image.
+ */
+async function runDirectJob(spec: ContainerJob, signal: AbortSignal, root = process.env.BITPULL_DIRECT_WORKDIR ?? "/work"): Promise<JobOutcome> {
+  if (!directJobs()) return { ok: false, usage: {}, error: "sandbox_error: direct jobs are off" };
+  if (!spec.image.startsWith(`${BLENDER_IMAGE_REPO}:`) && !spec.image.startsWith(`${BLENDER_IMAGE_REPO}@`)) return { ok: false, usage: {}, error: "bad_job: this machine renders only Blender scenes" };
+  if (spec.command[0] !== "blender") return { ok: false, usage: {}, error: "bad_job: this machine renders only Blender scenes" };
+  const files = inputFiles(spec);
+  if (!files) return { ok: false, usage: {}, error: "bad input path" };
+  const clean = async () => {
+    await mkdir(root, { recursive: true });
+    for (const e of await readdir(root)) await rm(join(root, e), { recursive: true, force: true });
+  };
+  try {
+    await clean();
+    for (const f of files) {
+      await mkdir(dirname(join(root, f.path)), { recursive: true });
+      await writeFile(join(root, f.path), f.data);
+    }
+    if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(root);
+    await mkdir(join(root, "out"), { recursive: true });
+    const started = Date.now();
+    const stdout = capped();
+    const stderr = capped();
+    const exitCode = await new Promise<number>((resolve, reject) => {
+      const child = spawn(spec.command[0]!, spec.command.slice(1), { cwd: root, env: { ...process.env, HOME: join(root, ".home"), XDG_CACHE_HOME: join(root, ".cache") }, stdio: ["ignore", "pipe", "pipe"] });
+      child.stdout.on("data", (c: Buffer) => stdout.push(c));
+      child.stderr.on("data", (c: Buffer) => stderr.push(c));
+      const kill = () => child.kill("SIGKILL");
+      const timer = setTimeout(kill, spec.timeoutSec * 1000);
+      signal.addEventListener("abort", kill, { once: true });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code ?? -1);
+      });
+    });
+    const seconds = (Date.now() - started) / 1000;
+    if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
+    return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(join(root, "out"), spec.largeOutput)) }, usage: { seconds } };
+  } catch (err) {
+    return { ok: false, usage: {}, error: `sandbox_error: ${String((err as Error).message).slice(0, 300)}` };
+  } finally {
+    await clean().catch(() => undefined);
+  }
 }
 
 /** Checks the job's input paths; null when one is not allowed. */

@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "এই নোটিশ এখানে ও ব্রাউজারে বন্ধ করুন",
   "act.web_project_sync": "প্রজেক্ট ব্রাউজারের সঙ্গে সিঙ্ক করুন",
   "mp.rented.leave": "বেরোন",
-  "tip.mp.rented.leave": "এই মেশিন থেকে বেরোন: আপনার মিনিট এখনই থামে; আবার প্রশ্ন করলে আবার প্রবেশ মূল্য লাগবে"
+  "tip.mp.rented.leave": "এই মেশিন থেকে বেরোন: আপনার মিনিট এখনই থামে; আবার প্রশ্ন করলে আবার প্রবেশ মূল্য লাগবে",
+  "act.render_plan": "BitPull-এ Blender রেন্ডারের পরিকল্পনা",
+  "act.render": "BitPull-এ Blender দৃশ্য রেন্ডার করুন (ক্রেডিট খরচ হয়)",
+  "act.render_status": "Blender রেন্ডারের অবস্থা",
+  "act.render_stop": "Blender রেন্ডার থামান"
 }

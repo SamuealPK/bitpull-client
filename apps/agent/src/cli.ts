@@ -108,6 +108,7 @@ Made in the browser (Crea con BitPull, app.bitpull.cloud)
 
 Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
+  bitpull render <scene.blend>    render a Blender scene on other computers' graphics cards [--frames 1-250] [--yes]
                                   (--mine: only on the computers of your network)
   bitpull network                 your computers; add/remove <computer> changes your network
   bitpull ask "<prompt>"          ask an open model on the network
@@ -748,6 +749,33 @@ async function main(argv: string[]): Promise<void> {
       if (result?.stderr) process.stderr.write(result.stderr);
       console.error(`\nJob ${job.status} · ${job.cost ?? 0} credits${job.error ? ` · ${job.error}` : ""}`);
       process.exitCode = job.status === "done" ? (result?.exitCode ?? 0) : 1;
+      return;
+    }
+    case "render": {
+      // A Blender scene rendered on other computers' graphics cards (render.ts, 2026-12-06).
+      requireLogin(cfg);
+      if (!arg) throw new Error("Usage: bitpull render <scene.blend> [--frames 1-250] [--gpu high] [--yes]");
+      const opt = (n: string) => ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf(n));
+      const { planRender, planText, startRender } = await import("./render.js");
+      console.error("Reading the scene…");
+      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}) }, { typedByPerson: true });
+      console.error(planText(plan));
+      if (!flag(rest, "--yes")) {
+        const rl = createInterface({ input: process.stdin, output: process.stderr });
+        const yes = await new Promise<boolean>((resolve) => rl.question("Render it? [y/N] ", (a) => (rl.close(), resolve(/^(y|yes|s|si|sì)$/i.test(a.trim())))));
+        if (!yes) return;
+      }
+      let last = "";
+      const done = new Promise<import("./render.js").RenderState>((resolve) => {
+        void startRender(ctx, plan, (s) => {
+          const line = `${s.state} · ${s.framesDone}/${s.frames} frames · ${s.parts.filter((p) => p.status === "done").length}/${s.parts.length} parts · ${s.spent} credits`;
+          if (line !== last) console.error((last = line));
+          if (["done", "failed", "stopped"].includes(s.state)) resolve(s);
+        });
+      });
+      const s = await done;
+      console.error(s.state === "done" ? `Done: ${s.outputDir}${s.video ? `\nVideo: ${s.video}` : ""}` : `Render ${s.state}: ${s.error ?? ""}`);
+      process.exitCode = s.state === "done" ? 0 : 1;
       return;
     }
     case "network": {

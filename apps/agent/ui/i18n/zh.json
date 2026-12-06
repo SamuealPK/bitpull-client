@@ -2986,5 +2986,9 @@
   "tip.web.sync.ok": "在这里和浏览器中关闭此提示",
   "act.web_project_sync": "将项目与浏览器同步",
   "mp.rented.leave": "离开",
-  "tip.mp.rented.leave": "离开这台机器：你的计时立即停止；再次提问需重新支付进入费"
+  "tip.mp.rented.leave": "离开这台机器：你的计时立即停止；再次提问需重新支付进入费",
+  "act.render_plan": "在 BitPull 上规划 Blender 渲染",
+  "act.render": "在 BitPull 上渲染 Blender 场景（消耗积分）",
+  "act.render_status": "Blender 渲染的状态",
+  "act.render_stop": "停止 Blender 渲染"
 }
