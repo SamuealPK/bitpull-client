@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isShareable, modelsFor, OPEN_MODELS, supportsTask } from "@bitpull/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { aiLimitReached, aiUsageTotals, recordAiUsage, runAiTask, wavSeconds } from "../src/aitasks.js";
+import { aiLimitReached, aiUsageTotals, imageSize, imageSteps, recordAiUsage, runAiTask, wavSeconds } from "../src/aitasks.js";
 import { NO_AI_LIMITS } from "../src/config.js";
 
 function wav(seconds: number, rate = 16_000): Buffer {
@@ -76,8 +76,33 @@ describe("open model catalogue", () => {
 });
 
 describe("AI tasks on the lender's computer", () => {
+  it("keeps image size and steps within what the engine supports", () => {
+    expect(imageSize("1024x1024")).toBe("1024x1024");
+    expect(imageSize("512x768")).toBe("512x768");
+    expect(imageSize("9999x9999")).toBe("1536x1536");
+    expect(imageSize("10x10")).toBe("64x64");
+    expect(imageSize("big")).toBeUndefined();
+    expect(imageSize(undefined)).toBeUndefined();
+    expect(imageSteps(8)).toBe(8);
+    expect(imageSteps(1e9)).toBe(50);
+    expect(imageSteps(-3)).toBeUndefined();
+    expect(imageSteps("x")).toBeUndefined();
+    expect(imageSteps(undefined)).toBeUndefined();
+  });
+
   it("reads WAV durations", () => {
     expect(wavSeconds(wav(3))).toBe(3);
+    // A header that lies cannot make a long recording cost one second.
+    const bigRate = wav(3);
+    bigRate.writeUInt32LE(1_000_000_000, 28);
+    expect(wavSeconds(bigRate)).toBeNull();
+    const absurd = wav(3);
+    absurd.writeUInt32LE(4_000_000, 24);
+    absurd.writeUInt32LE(8_000_000, 28);
+    expect(wavSeconds(absurd)).toBeNull();
+    const shortData = wav(3);
+    shortData.writeUInt32LE(2, 40);
+    expect(wavSeconds(shortData)).toBe(3);
     expect(wavSeconds(Buffer.from("not audio at all, definitely not a wav file header"))).toBeNull();
   });
 

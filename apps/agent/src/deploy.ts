@@ -22,6 +22,8 @@ import {
   type SiteVersion,
   type WorkerDeployment,
   type WorkerVersionItem,
+  connectorEntries,
+  isCustomConnectorId,
 } from "@bitpull/core";
 import { bitpullHome } from "./config.js";
 import { cleanEnv, isSecretPath } from "./projects.js";
@@ -97,6 +99,11 @@ export interface HostingClient {
   machineQuote?(): Promise<{ available: boolean; creditsPerHour: number; creditsPerMonth: number; paidCredits: number }>;
   machineStart?(body: { site?: string; name: string; kind: "php"; bytes: number }): Promise<{ site: string; upload: string }>;
   machineFinish?(site: string): Promise<{ site: string; url: string }>;
+  /** The account's connectors (names only), and the values of some, for one local project (device login only). */
+  connectorsAccount?(): Promise<{ connectors: { id: string; name: string; secrets: string[]; public: string[] }[] }>;
+  connectorDeviceSecrets?(connectorIds: string[], projectRef: string): Promise<{ connectors: { id: string; name: string; values: Record<string, string>; public: string[] }[]; missing: string[] }>;
+  /** A site on BitPull's hosting: the server sets these connectors' keys on its Worker (nothing comes back). */
+  connectorsHosted?(site: string, connectorIds: string[]): Promise<{ connectors: { id: string; secrets: string[] }[]; missing: string[] }>;
   readonly baseUrl?: string;
 }
 let hostingClient: () => HostingClient | null = () => null;
@@ -259,6 +266,12 @@ export interface SiteRecord {
   services: { service: Provider; mode: "account" | "instant"; name: string; vars: string[]; claimUrl?: string; expiresAt?: string; at: string; ref?: string; migrations?: string[] }[];
   /** Visit statistics: the counter's id (not a secret) and whether its script goes in the pages. */
   stats?: { id?: string; on: boolean };
+  /**
+   * The account's connectors used by this folder (use_connector): the NAMES of the variables written to .env.local
+   * (`vars`: the service's own names; `browser`: copies of its public keys with the framework's prefix). Values: only
+   * in .env.local, and on the hosting when published.
+   */
+  connectors?: { id: string; name: string; vars: string[]; browser: string[]; at: string }[];
 }
 interface SitesFile {
   sites: Record<string, SiteRecord>;
@@ -446,9 +459,9 @@ export function parseEnv(text: string): Record<string, string> {
   return out;
 }
 
-/** Adds or replaces variables in the project's .env.local, and keeps it out of Git. */
-export async function writeEnv(folder: string, vars: Record<string, string>) {
-  const file = join(folder, ".env.local");
+/** Adds or replaces variables in the project's .env.local (or another env file, such as .dev.vars), and keeps it out of Git. */
+export async function writeEnv(folder: string, vars: Record<string, string>, name = ".env.local") {
+  const file = join(folder, name);
   const before = await readFile(file, "utf8").catch(() => "");
   const lines = before ? before.split(/\r?\n/) : [];
   for (const [k, v] of Object.entries(vars)) {
@@ -464,6 +477,10 @@ export async function writeEnv(folder: string, vars: Record<string, string>) {
   const ignore = await readFile(gi, "utf8").catch(() => null);
   if (ignore === null) await writeFile(gi, ".env\n.env.*\n!.env.example\n");
   else if (!/^\.env(\.\*|\.local)?\s*$/m.test(ignore)) await appendFile(gi, `${ignore.endsWith("\n") ? "" : "\n"}.env\n.env.*\n!.env.example\n`);
+  if (name === ".dev.vars") {
+    const now = await readFile(gi, "utf8").catch(() => "");
+    if (!/^\.dev\.vars\s*$/m.test(now)) await appendFile(gi, `${now.endsWith("\n") || !now ? "" : "\n"}.dev.vars\n`);
+  }
 }
 
 async function projectEnv(folder: string): Promise<Record<string, string>> {
@@ -631,6 +648,8 @@ async function publishCloudflare(folder: string, say: (line: string) => void, pr
     compatibility_date: "2026-10-01",
     assets: { jwt: completion, config: { not_found_handling: spa ? "single-page-application" : "404-page", html_handling: "auto-trailing-slash" } },
     bindings: [{ name: "ASSETS", type: "assets" }],
+    // The Worker's secrets (connectors' keys, set after the upload) stay from one publication to the next.
+    keep_bindings: ["secret_text"],
     // Each upload is a Cloudflare version: marked as BitPull's, with its size, for "Versions".
     annotations: workerAnnotations(files.length, files.reduce((n, f) => n + f.size, 0)),
   };
@@ -1249,9 +1268,13 @@ export function startPublish(folder: string, provider: Provider, o: { force?: bo
   return track("publish", folder, provider, async (say) => {
     // The backend included runs only on BitPull's hosting.
     if (provider !== "bitpull" && (await hasBackend(folder))) throw new ToolError("backend_needs_bitpull_hosting");
-    const previous = (await siteInfo(folder)).hosting;
+    const info = await siteInfo(folder);
+    const previous = info.hosting;
     const force = o.force === true;
+    // The account's connectors this folder uses: their newest values first (a key changed in the account).
+    if (info.connectors?.length) await refreshConnectors(folder, say);
     const r = provider === "bitpull" ? await publishBitpull(folder, say, previous, force) : provider === "cloudflare" ? await publishCloudflare(folder, say, previous, force) : await publishVercel(folder, say, previous, force);
+    if (info.connectors?.length) await pushConnectors(folder, provider, r.name, say);
     await saveSite(folder, (s) => {
       const domains = s.hosting?.provider === host && s.hosting.name === r.name ? s.hosting.domains : undefined;
       s.hosting = { provider: host, name: r.name, url: r.url, projectId: (r as { projectId?: string }).projectId, at: new Date().toISOString(), ...(domains?.length ? { domains } : {}) };
@@ -1259,6 +1282,125 @@ export function startPublish(folder: string, provider: Provider, o: { force?: bo
     say(`Published: ${r.url}`);
     return { url: r.url, name: r.name, expiresAt: (r as { expiresAt?: string }).expiresAt };
   });
+}
+
+// ---- the account's connectors on this computer (owner's decision, 2026-12-05) ----------------------------
+// One list per BitPull account (the website's Connectors): the person saves a service's keys once, encrypted on
+// BitPull's server. The AI of Projects (use_connector) or an outside AI (bitpull_use_connector) asks for one by
+// name; the values come through the device-login session only (POST /v1/connectors/device-secrets, audited) and go
+// straight into the folder's .env.local, which no AI reads. The AI only ever gets variable NAMES.
+
+/** The prefix a framework gives the variables its pages may read; null when the folder has no build step. */
+const BROWSER_PREFIX: Record<NonNullable<ProjectShape["framework"]>, string> = { vite: "VITE_", nextjs: "NEXT_PUBLIC_", astro: "PUBLIC_", sveltekit: "PUBLIC_", "create-react-app": "REACT_APP_" };
+export async function browserPrefix(folder: string): Promise<string | null> {
+  const f = (await shape(folder)).framework;
+  return f ? BROWSER_PREFIX[f] : null;
+}
+
+/** A service of the catalogue (or a custom one, "custom-…") by its id, its name or its MCP id. */
+export function findConnector(service: string): { id: string; name: string; keys: boolean; mcp: boolean } | null {
+  const q = String(service ?? "").trim().toLowerCase();
+  if (!q) return null;
+  if (isCustomConnectorId(q)) return { id: q, name: q.slice(7), keys: true, mcp: false };
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const all = connectorEntries();
+  const c = all.find((x) => x.id === q) ?? all.find((x) => x.mcp?.id === q) ?? all.find((x) => norm(x.name) === norm(q) || norm(x.id) === norm(q));
+  return c ? { id: c.id, name: c.name, keys: c.secrets.length > 0, mcp: !!c.mcp } : null;
+}
+
+export type UseConnectorResult =
+  | { status: "ready"; service: string; name: string; file: ".env.local"; server: string[]; public: string[]; browser: string[]; devVars?: boolean }
+  | { status: "not_connected"; service: string; name: string }
+  | { status: "no_keys"; service: string; name: string }
+  | { status: "unknown"; service: string };
+
+const projectRef = (folder: string) => basename(folder).slice(0, 120);
+
+/** Writes one connector's values in the folder's env files; returns the names written (never a value). */
+async function writeConnector(folder: string, c: { id: string; name: string; values: Record<string, string>; public: string[] }) {
+  const prefix = await browserPrefix(folder);
+  const pub = c.public.filter((n) => c.values[n] !== undefined);
+  // Public keys (publishable keys, site keys…) also under the name the framework's pages can read.
+  const browser = prefix ? Object.fromEntries(pub.filter((n) => !n.startsWith(prefix)).map((n) => [`${prefix}${n}`, c.values[n]!])) : {};
+  await writeEnv(folder, { ...c.values, ...browser });
+  // An app with a server run by wrangler: when .dev.vars exists, wrangler reads only it, so the keys go there too.
+  const devVars = await stat(join(folder, ".dev.vars")).then(() => true, () => false);
+  if (devVars) await writeEnv(folder, c.values, ".dev.vars");
+  const vars = Object.keys(c.values).sort();
+  await saveSite(folder, (s) => {
+    s.connectors = [...(s.connectors ?? []).filter((x) => x.id !== c.id), { id: c.id, name: c.name, vars, browser: Object.keys(browser).sort(), at: new Date().toISOString() }];
+  });
+  return { server: vars.filter((n) => !pub.includes(n)), public: pub, browser: Object.keys(browser).sort(), devVars };
+}
+
+/**
+ * Uses one of the account's connectors in a folder: its keys go to .env.local (and .dev.vars when the folder has
+ * one). Returns only names. Not connected in the account: "not_connected" (the app shows "Connect X").
+ */
+export async function useConnector(folder: string, service: string): Promise<UseConnectorResult> {
+  const entry = findConnector(service);
+  if (!entry) return { status: "unknown", service: String(service ?? "").slice(0, 60) };
+  if (!entry.keys) return { status: "no_keys", service: entry.id, name: entry.name };
+  const client = hostingClient();
+  if (!client?.connectorDeviceSecrets) throw new ToolError("not_logged_in");
+  let got: Awaited<ReturnType<NonNullable<HostingClient["connectorDeviceSecrets"]>>>;
+  try {
+    got = await client.connectorDeviceSecrets([entry.id], projectRef(folder));
+  } catch (err) {
+    const code = (err as { code?: string }).code;
+    if (code === "device_login_required" || code === "too_many_attempts") throw new ToolError(code);
+    throw err;
+  }
+  const c = got.connectors.find((x) => x.id === entry.id);
+  if (!c) return { status: "not_connected", service: entry.id, name: entry.name };
+  return { status: "ready", service: c.id, name: c.name, file: ".env.local", ...(await writeConnector(folder, c)) };
+}
+
+/** Before publishing: the newest values of the folder's connectors (keys changed or removed in the account). */
+async function refreshConnectors(folder: string, say: (line: string) => void) {
+  const used = (await siteInfo(folder)).connectors ?? [];
+  const client = hostingClient();
+  if (!used.length || !client?.connectorDeviceSecrets) return;
+  try {
+    const got = await client.connectorDeviceSecrets(used.map((c) => c.id), projectRef(folder));
+    for (const c of got.connectors) await writeConnector(folder, c);
+    for (const id of got.missing) say(`Connectors: ${used.find((c) => c.id === id)?.name ?? id} is no longer connected in your BitPull account; the keys already in .env.local are used.`);
+  } catch (err) {
+    say(`Connectors: could not get the newest keys (${(err as { code?: string }).code ?? (err as Error).message}); the keys already in .env.local are used.`);
+  }
+}
+
+/**
+ * After publishing: the connectors' keys where the published site's server reads them. BitPull's hosting: the server
+ * sets them on the site's Worker (values never travel from here). The person's own Cloudflare: Worker secrets, with
+ * the person's saved token. Vercel: already sent as the project's variables with the rest of .env.local.
+ * A failure is said, never fatal: the site is online.
+ */
+async function pushConnectors(folder: string, provider: Provider, siteName: string, say: (line: string) => void) {
+  const used = (await siteInfo(folder)).connectors ?? [];
+  if (!used.length) return;
+  const label = used.map((c) => c.name).join(", ");
+  try {
+    if (provider === "bitpull") {
+      // Only an app with a server reads secrets; a page uses the public keys built into it.
+      if (!(await hasBackend(folder))) return;
+      const client = hostingClient();
+      if (!client?.connectorsHosted) return;
+      const r = await client.connectorsHosted(siteName, used.map((c) => c.id));
+      say(`BitPull: keys of ${r.connectors.map((c) => c.id).join(", ") || "no connector"} set on the app's server (${r.connectors.flatMap((c) => c.secrets).join(", ")})`);
+    } else if (provider === "cloudflare") {
+      const a = await account("cloudflare");
+      const env = await projectEnv(folder);
+      const names = [...new Set(used.flatMap((c) => c.vars))].filter((n) => env[n] !== undefined);
+      for (const name of names)
+        await call(`${CF}/accounts/${a.accountId}/workers/scripts/${encodeURIComponent(siteName)}/secrets`, { method: "PUT", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ name, text: env[name], type: "secret_text" }) });
+      say(`Cloudflare: keys of ${label} set as the Worker's secrets (${names.join(", ")})`);
+    } else if (provider === "vercel") {
+      say(`Vercel: keys of ${label} sent as the project's variables (${[...new Set(used.flatMap((c) => [...c.vars, ...c.browser]))].join(", ")})`);
+    }
+  } catch (err) {
+    say(`Connectors: the keys of ${label} could not be set on the hosting (${maskSecrets((err as Error).message).slice(0, 200)}). Publish again to retry.`);
+  }
 }
 
 /** Starts creating a database or Redis for a folder; its keys go to the folder's .env.local. */

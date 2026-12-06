@@ -75,7 +75,12 @@ export interface TaskOutcome {
   error?: string;
 }
 
-/** Duration of a PCM WAV file in seconds, from its header; null if it is not a WAV. */
+/**
+ * Duration of a PCM WAV file in seconds; null if it is not a WAV this computer accepts. The duration
+ * (which is billed) comes from the audio data really sent and from a byte rate that matches the
+ * format, so a header that lies (a huge byte rate, a tiny data size) cannot make a long recording
+ * cost one second.
+ */
 export function wavSeconds(buf: Buffer): number | null {
   if (buf.length < 44 || buf.toString("ascii", 0, 4) !== "RIFF" || buf.toString("ascii", 8, 12) !== "WAVE") return null;
   let off = 12;
@@ -83,11 +88,42 @@ export function wavSeconds(buf: Buffer): number | null {
   while (off + 8 <= buf.length) {
     const id = buf.toString("ascii", off, off + 4);
     const size = buf.readUInt32LE(off + 4);
-    if (id === "fmt ") byteRate = buf.readUInt32LE(off + 16);
-    if (id === "data") return byteRate ? Math.min(size, buf.length - off - 8) / byteRate : null;
+    if (id === "fmt ") {
+      if (size < 16 || off + 24 > buf.length) return null;
+      const format = buf.readUInt16LE(off + 8);
+      const channels = buf.readUInt16LE(off + 10);
+      const sampleRate = buf.readUInt32LE(off + 12);
+      const declared = buf.readUInt32LE(off + 16);
+      const bits = buf.readUInt16LE(off + 22);
+      // PCM, IEEE float or "extensible"; speech-sized rates and channels only.
+      if (![1, 3, 0xfffe].includes(format) || channels < 1 || channels > 8 || sampleRate < 4000 || sampleRate > 192_000 || ![8, 16, 24, 32, 64].includes(bits)) return null;
+      byteRate = (sampleRate * channels * bits) / 8;
+      if (declared !== byteRate) return null;
+    }
+    // Everything after the data header is audio to transcribe, whatever size the header claims.
+    if (id === "data") return byteRate ? (buf.length - off - 8) / byteRate : null;
     off += 8 + size + (size % 2);
   }
   return null;
+}
+
+/** Image size the engine supports: "WxH", each side 64–2048 in steps of 8, at most about 2.4 megapixels. */
+export function imageSize(size: unknown): string | undefined {
+  const m = typeof size === "string" ? /^(\d{2,4})x(\d{2,4})$/.exec(size) : null;
+  if (!m) return undefined;
+  let w = Math.min(2048, Math.max(64, Number(m[1])));
+  let h = Math.min(2048, Math.max(64, Number(m[2])));
+  const scale = Math.min(1, Math.sqrt((1536 * 1536) / (w * h)));
+  w = Math.max(64, Math.floor((w * scale) / 8) * 8);
+  h = Math.max(64, Math.floor((h * scale) / 8) * 8);
+  return `${w}x${h}`;
+}
+
+/** Diffusion steps: a whole number from 1 to 50 (more only costs the lender time); undefined for the engine's default. */
+export function imageSteps(steps: unknown): number | undefined {
+  const n = Number(steps);
+  if (steps === undefined || steps === null || !Number.isFinite(n) || n <= 0) return undefined;
+  return Math.min(50, Math.max(1, Math.round(n)));
 }
 
 async function ollama(url: string, path: string, body: unknown, signal: AbortSignal) {
@@ -183,7 +219,9 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
     const declared = spec.units ?? 0;
     if (task === "image") {
       const n = Math.max(1, Math.min(declared || 1, 4));
-      const r = (await (await lemon("/v1/images/generations", { model: spec.model, prompt: spec.prompt ?? "", n, ...(spec.size ? { size: spec.size } : {}), ...(spec.steps ? { steps: spec.steps } : {}), ...(spec.seed !== undefined ? { seed: spec.seed } : {}) }, sig)).json()) as { data?: { b64_json?: string }[] };
+      const size = imageSize(spec.size);
+      const steps = imageSteps(spec.steps);
+      const r = (await (await lemon("/v1/images/generations", { model: spec.model, prompt: spec.prompt ?? "", n, ...(size ? { size } : {}), ...(steps ? { steps } : {}), ...(spec.seed !== undefined ? { seed: spec.seed } : {}) }, sig)).json()) as { data?: { b64_json?: string }[] };
       const images = (r.data ?? []).map((x) => x.b64_json).filter(Boolean) as string[];
       if (!images.length) throw new Error("no image produced");
       return { ok: true, result: { images, format: "png" }, usage: { seconds: seconds(), units: images.length } };

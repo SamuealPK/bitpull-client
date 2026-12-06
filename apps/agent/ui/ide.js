@@ -5,7 +5,7 @@
 (function () {
   const BP = window.__BITPULL__ || {};
   const token = BP.token || "";
-  // Opened from the person's phone (bitpull.cloud/app): one screen at a time, sized for fingers.
+  // Opened from the person's phone (app.bitpull.cloud): one screen at a time, sized for fingers.
   // The computer's own window keeps the editor layout untouched.
   const PHONE = token === "phone";
   const $ = (id) => document.getElementById(id);
@@ -2695,9 +2695,15 @@
   // ---- projects made with "Crea con BitPull" on a phone or in a browser (same account) -----------------
   async function openWebProjects() {
     const list = el("div", { class: "pub-cards" }, el("p", { class: "muted small", text: t("ver.loading") }));
-    (async () => {
+    // Personal projects or a shared workspace's (2026-12-05); the folders already linked, with "Sync with the browser".
+    const space = el("select", { "data-tip": "tip.web.space", "aria-label": t("web.space") }, el("option", { value: "", text: t("web.space.personal") }));
+    const synced = el("div", { class: "pub-cards" });
+    const draw = async () => {
       let r;
-      try { r = await api("/api/web-projects"); } catch (err) { clear(list).append(el("p", { class: "small warn", text: explain(err) })); return; }
+      clear(list).append(el("p", { class: "muted small", text: t("ver.loading") }));
+      try { r = await api("/api/web-projects", space.value ? { workspace: space.value } : {}); } catch (err) { clear(list).append(el("p", { class: "small warn", text: explain(err) })); return; }
+      if (space.options.length === 1) for (const w of r.workspaces || []) space.append(el("option", { value: w.id, text: w.name }));
+      space.hidden = space.options.length === 1;
       clear(list);
       if (!r.projects.length) list.append(el("p", { class: "muted small", text: t("web.none") }));
       for (const x of r.projects) {
@@ -2718,8 +2724,39 @@
         });
         list.append(el("div", { class: "pub-card" }, el("div", { class: "name" }, el("span", { text: x.name }), el("span", { class: "muted small", text: `${t(x.kind === "app" ? "web.kind.app" : "web.kind.site")} · ${new Date(x.updatedAt).toLocaleString()}` })), el("div", { class: "row" }, open)));
       }
-    })();
-    await modal(t("web.title"), [el("p", { class: "muted small", text: t("web.intro") }), list], [{ label: t("ide.close"), value: null }]);
+    };
+    const drawSynced = async () => {
+      let r;
+      try { r = await api("/api/web-sync", {}); } catch { return; }
+      clear(synced);
+      if (!r.folders.length) return;
+      synced.append(el("p", { class: "muted small", text: t("web.sync.lead") }));
+      for (const f of r.folders) {
+        const box = el("input", { type: "checkbox", "data-tip": "tip.web.sync" });
+        box.checked = f.sync;
+        box.addEventListener("change", async () => { try { await api("/api/web-sync/set", { folder: f.folder, on: box.checked }); drawSynced(); } catch (err) { output(explain(err)); } });
+        const now = el("button", { class: "small", text: t("web.sync.now"), "data-tip": "tip.web.sync.now" });
+        now.addEventListener("click", async () => { now.disabled = true; try { await api("/api/web-sync/now", { folder: f.folder }); } catch (err) { output(explain(err)); } drawSynced(); });
+        const state = !f.sync ? t("web.sync.off") : f.last?.state === "error" ? t("web.sync.error", { error: f.last.error }) : f.syncedAt ? t("web.sync.at", { date: new Date(f.syncedAt).toLocaleString() }) : "";
+        const conflict = f.conflict ? el("div", { class: "small warn" }, el("span", { text: t("web.sync.conflict", { files: f.conflict.files.join(", "), backup: f.conflict.backup }) }), " ",
+          (() => { const ok = el("button", { class: "small", text: t("web.sync.conflict.ok"), "data-tip": "tip.web.sync.ok" }); ok.addEventListener("click", async () => { await api("/api/web-sync/conflict-ok", { folder: f.folder }).catch(() => {}); drawSynced(); }); return ok; })()) : null;
+        synced.append(el("div", { class: "pub-card" }, el("div", { class: "name" }, el("span", { text: f.name }), el("span", { class: "muted small", text: state })),
+          el("div", { class: "row" }, el("label", { class: "small" }, box, " ", t("web.sync.toggle")), now), conflict));
+      }
+    };
+    space.addEventListener("change", draw);
+    draw();
+    drawSynced();
+    await modal(t("web.title"), [el("p", { class: "muted small", text: t("web.intro") }), space, list, synced], [{ label: t("ide.close"), value: null }]);
+  }
+  // A conflict of the sync with the browser is told here too, once (websync.ts).
+  {
+    const told = new Set();
+    setInterval(async () => {
+      let r;
+      try { r = await api("/api/web-sync", {}); } catch { return; }
+      for (const f of r.folders || []) if (f.conflict && !told.has(`${f.folder}:${f.conflict.at}`)) { told.add(`${f.folder}:${f.conflict.at}`); output(t("web.sync.conflict", { files: f.conflict.files.join(", "), backup: f.conflict.backup })); }
+    }, 60_000);
   }
   async function publishAsTemplate() {
     const title = el("input", { type: "text", placeholder: t("tpl.title.ph"), maxlength: 80 });
@@ -3236,7 +3273,7 @@
     models = BPModelPicker.entries(r).filter((m) => m.tasks.includes("chat") || m.paid).map(asProjectModel);
     const sel = clear($("model"));
     sel.append(el("option", { value: "auto", text: t("ide.model.auto") }));
-    for (const origin of ["own", "net", "rented", "paid"]) {
+    for (const origin of ["own", "team", "net", "rented", "paid"]) {
       const list = models.filter((m) => m.origin === origin);
       if (!list.length) continue;
       const g = el("optgroup", { label: t(`mp.origin.${origin}`) });
@@ -3806,6 +3843,8 @@
     if (e.kind === "error") return el("div", { class: "ev error", text: `${explain(e.code)}${e.text ? `\n${e.text}` : ""}` });
     if (e.kind === "todo") return el("div", { class: "ev notice", text: t("ide.todos.updated") });
     const key = `pj.note.${e.code}`;
+    // A service the AI needs and the person has not connected yet: one click opens it in Connectors.
+    if (e.code === "connector_needed") return el("div", { class: "ev notice" }, el("span", { text: `${t(key, { code: e.text })} ` }), el("button", { type: "button", class: "primary small", "data-tip": "tip.conn.chat", text: t("conn.chat.connect", { name: e.text }), onclick: () => openConnector(e.action, e.text) }));
     return el("div", { class: "ev notice", text: t(key, { code: e.text }) });
   }
   async function restoreBefore(n) {
@@ -4040,17 +4079,7 @@
         extInfo(r.results.length ? "" : t("ide.ext.none"));
         for (const e of r.results) ul.append(extRow(e, have.has(e.id)));
       } else if (extTab === "conn") {
-        const r = await api("/api/connectors");
-        const ql = q.toLowerCase();
-        const list = r.connectors.filter((c) => !ql || c.name.toLowerCase().includes(ql) || t(`conn.cat.${c.category}`).toLowerCase().includes(ql));
-        extInfo(list.length ? t("conn.hint") : t("ide.ext.none"));
-        const add = el("button", { class: "ghost small", "data-tip": "tip.conn.address", text: t("conn.address") });
-        add.addEventListener("click", connectorByAddress);
-        ul.append(el("li", { class: "ext-row" }, el("span", { class: "grow" }), add));
-        for (const cat of [...new Set(list.map((c) => c.category))]) {
-          ul.append(el("li", { class: "sub-head", text: t(`conn.cat.${cat}`) }));
-          for (const c of list.filter((x) => x.category === cat)) ul.append(connectorRow(c));
-        }
+        await drawConnectors(ul, q);
       } else if (extTab === "mcp") {
         const [r, inst] = await Promise.all([api("/api/mcp/search", { query: q }), api("/api/mcp")]);
         extInfo(r.servers.length ? t("ide.ext.mcp.hint") : t("ide.ext.none"));
@@ -4153,28 +4182,144 @@
     extInfo(t("ide.ext.mcp.added.ok", { name: r.title }));
     loadExtTab();
   };
-  function connectorRow(c) {
-    const badge = t(`conn.auth.${c.auth}`);
-    const btn = el("button", { class: c.added ? "ghost small" : "primary small", "data-tip": c.added && c.auth === "oauth" ? "tip.conn.relogin" : "tip.conn.add", text: t(c.added ? (c.auth === "oauth" && !c.loggedIn ? "conn.login" : "conn.added") : "conn.add") });
-    btn.disabled = c.added && !(c.auth === "oauth" && !c.loggedIn);
-    btn.addEventListener("click", async (ev) => {
-      ev.stopPropagation();
-      let key;
-      if (c.auth === "key") {
-        const input = el("input", { type: "password", autocomplete: "off" });
-        const link = el("a", { href: c.keyUrl, target: "_blank", rel: "noopener", text: t("conn.key.where") });
-        const ok = await modal(t("ide.ext.mcp.add.title", { name: c.name }), [el("label", { class: "mcp-field" }, el("span", { text: t("conn.key") }), input), link, el("p", { class: "muted small", text: t("ide.ext.mcp.privacy") })], [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.add"), value: true }]);
-        if (!ok) return;
-        key = input.value;
-      }
-      btn.disabled = true;
-      try { connectorResult(c.added ? await api("/api/connectors/login", { name: c.id }) : await api("/api/connectors/add", { id: c.id, key })); } catch (err) { extInfo(explain(err)); btn.disabled = false; }
+  /** The service's official logo (brand-icons.js), or its first letter; the plug when the script is missing. */
+  const brandIcon = (id, name) => {
+    if (!window.BitPullBrand) return el("span", { class: "ext-icon blank" }, codicon("plug"));
+    const b = window.BitPullBrand.icon(id, name, "#5a5f6b");
+    b.classList.add("ext-icon");
+    return b;
+  };
+  // ---- Connectors: ONE list with the BitPull account's (as on bitpull.cloud), this computer's MCP connectors
+  // merged into the same cards. Keys typed here go once to the account (encrypted) and are never shown again; the
+  // AI of Projects puts them in a project's .env.local by itself (use_connector) and only sees their names.
+  let connSort = (() => { try { return localStorage.getItem("bitpull.conn.sort") || "popular"; } catch { return "popular"; } })();
+  /** A card to open right away (the chat's "Connect X" button). */
+  let connOpen = null;
+  const accCat = (c) => t(`conn.acat.${c}`) !== `conn.acat.${c}` ? t(`conn.acat.${c}`) : c;
+  async function drawConnectors(ul, q) {
+    const r = await api("/api/connectors/account");
+    const ql = q.toLowerCase();
+    const words = (c) => [c.name, c.id, c.description, ...(c.aliases || []), accCat(c.category), t(`conn.alias.${c.category}`)].join(" ").toLowerCase();
+    const list = r.connectors.filter((c) => !ql || words(c).includes(ql));
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    const byPopular = (a, b) => (a.popular || 999) - (b.popular || 999) || byName(a, b);
+    list.sort(connSort === "az" ? byName : connSort === "connected" ? (a, b) => Number(b.connected) - Number(a.connected) || byPopular(a, b) : connSort === "category" ? (a, b) => accCat(a.category).localeCompare(accCat(b.category)) || byPopular(a, b) : byPopular);
+    extInfo(!list.length ? t("ide.ext.none") : r.loggedIn ? (r.accountError ? explain(r.accountError) : t("conn.lead.desktop")) : t("conn.login.needed"));
+    const sort = el("select", { "data-tip": "tip.conn.sort", "aria-label": t("conn.sort") }, ...["popular", "connected", "az", "category"].map((v) => el("option", { value: v, text: t(`conn.sort.${v}`), selected: v === connSort })));
+    sort.addEventListener("change", () => { connSort = sort.value; try { localStorage.setItem("bitpull.conn.sort", connSort); } catch {} loadExtTab(); });
+    const custom = el("button", { class: "ghost small", "data-tip": "tip.conn.custom", text: t("conn.custom.api") });
+    custom.addEventListener("click", () => customConnector(r.loggedIn));
+    const add = el("button", { class: "ghost small", "data-tip": "tip.conn.address", text: t("conn.address") });
+    add.addEventListener("click", connectorByAddress);
+    ul.append(el("li", { class: "ext-row" }, el("label", { class: "small" }, `${t("conn.sort")} `, sort), el("span", { class: "grow" }), custom, add));
+    let head = null;
+    for (const c of list) {
+      if (connSort === "category" && head !== c.category) { head = c.category; ul.append(el("li", { class: "sub-head", text: accCat(c.category) })); }
+      ul.append(connectorCard(c, r.loggedIn));
+    }
+    if (connOpen) {
+      const c = r.connectors.find((x) => x.id === connOpen);
+      connOpen = null;
+      if (c && !c.connected) connectDialog(c, r.loggedIn);
+    }
+  }
+  function connectorCard(c, loggedIn) {
+    const states = [c.account ? t("conn.state.keys") : "", c.local && c.local.added ? t("conn.state.agent") : ""].filter(Boolean).join(" · ") || t("conn.state.off");
+    const btns = [];
+    if (!c.connected || (c.secrets.length && !c.account) || (c.local && !c.local.added)) {
+      const go = el("button", { class: c.connected ? "ghost small" : "primary small", "data-tip": "tip.conn.connect", text: t("conn.add") });
+      go.addEventListener("click", (ev) => { ev.stopPropagation(); connectDialog(c, loggedIn); });
+      btns.push(go);
+    } else if (c.account && c.secrets.length) {
+      const edit = el("button", { class: "ghost small", "data-tip": "tip.conn.edit", text: t("conn.edit") });
+      edit.addEventListener("click", (ev) => { ev.stopPropagation(); connectDialog(c, loggedIn); });
+      btns.push(edit);
+    }
+    if (c.local && c.local.added && c.local.auth === "oauth" && !c.local.loggedIn) {
+      const relog = el("button", { class: "ghost small", "data-tip": "tip.conn.relogin", text: t("conn.login") });
+      relog.addEventListener("click", async (ev) => { ev.stopPropagation(); try { connectorResult(await api("/api/connectors/login", { name: c.local.id })); } catch (err) { extInfo(explain(err)); } });
+      btns.push(relog);
+    }
+    if (c.account || (c.local && c.local.added)) {
+      const off = el("button", { class: "ghost small", "data-tip": "tip.conn.disconnect", text: t("conn.disconnect") });
+      off.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        if (!(await confirmBox(t("conn.disconnect.q", { name: c.name }), t("conn.disconnect.text.desktop"), t("conn.disconnect"), true))) return;
+        try { await api("/api/connectors/account/remove", { id: c.id }); extInfo(t("conn.removed", { name: c.name })); loadExtTab(); } catch (err) { extInfo(explain(err)); }
+      });
+      btns.push(off);
+    }
+    return el("li", { class: "ext-row", title: c.description || "" }, brandIcon(c.local && window.BitPullBrand && !window.BitPullBrand.has(c.id) ? c.local.id : c.id, c.name),
+      el("div", { class: "ext-body" },
+        el("div", { class: "ext-title" }, el("strong", { text: c.name }), el("span", { class: "muted small", text: ` ${accCat(c.category)}` })),
+        c.description ? el("div", { class: "ext-desc", text: c.description }) : null,
+        el("div", { class: "ext-meta" }, el("span", { class: "muted small", text: `${c.connected ? "● " : ""}${states}` }), el("span", { class: "grow" }), ...btns)));
+  }
+  /** Connect: the service's keys (to the account), and/or this computer's login for the agent (MCP). */
+  async function connectDialog(c, loggedIn) {
+    const needKeys = c.secrets.length > 0;
+    const agentToo = c.local && !c.local.added;
+    if (!needKeys) return agentToo ? addLocalConnector(c) : undefined;
+    if (!loggedIn) { extInfo(t("conn.login.needed")); return; }
+    const inputs = new Map();
+    const fields = c.secrets.map((s) => {
+      const input = el("input", { type: "password", autocomplete: "off", spellcheck: "false", placeholder: c.account && c.account.secrets.includes(s.name) ? t("conn.saved.field") : t("conn.paste") });
+      inputs.set(s.name, input);
+      return el("label", { class: "mcp-field" }, el("span", { text: `${s.name}${s.optional ? ` (${t("conn.optional")})` : ""}${s.public ? ` · ${t("conn.public")}` : ""}` }), input);
     });
-    let host = "";
-    try { host = new URL(c.url).hostname; } catch {}
-    return el("li", { class: "ext-row" }, el("span", { class: "ext-icon blank" }, codicon("plug")),
-      el("div", { class: "ext-body" }, el("div", { class: "ext-title" }, el("strong", { text: c.name }), el("span", { class: "muted small", text: ` ${host}` })),
-        el("div", { class: "ext-meta" }, el("span", { class: "muted small", text: badge }), el("span", { class: "grow" }), btn)));
+    const also = agentToo ? el("input", { type: "checkbox", checked: true }) : null;
+    const docs = c.docs ? el("a", { href: c.docs, target: "_blank", rel: "noopener", text: t("conn.docs") }) : null;
+    const body = [c.description ? el("p", { class: "muted small", text: c.description }) : null, ...fields, docs, c.secrets.some((s) => s.public) ? el("p", { class: "muted small", text: t("conn.public.note") }) : null, also ? el("label", { class: "small" }, also, ` ${t("conn.also.agent")}`) : null, el("p", { class: "muted small", text: t("conn.keys.note.desktop") })].filter(Boolean);
+    const ok = await modal(t("conn.chat.connect", { name: c.name }), body, [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.save"), value: true }]);
+    if (!ok) return;
+    const secrets = Object.fromEntries([...inputs].map(([k, i]) => [k, i.value.trim()]).filter(([, v]) => v));
+    try {
+      if (Object.keys(secrets).length) {
+        await api("/api/connectors/account/save", { connectorId: c.id, secrets });
+        extInfo(t("conn.connected.ok", { name: c.name }));
+      }
+      if (also && also.checked) await addLocalConnector(c);
+      else loadExtTab();
+    } catch (err) { extInfo(explain(err)); }
+  }
+  /** This computer's MCP connector for the agent of Projects: the service's login page, or its key. */
+  async function addLocalConnector(c) {
+    let key;
+    if (c.local.auth === "key") {
+      const input = el("input", { type: "password", autocomplete: "off" });
+      const link = c.local.keyUrl ? el("a", { href: c.local.keyUrl, target: "_blank", rel: "noopener", text: t("conn.key.where") }) : null;
+      const ok = await modal(t("ide.ext.mcp.add.title", { name: c.name }), [el("label", { class: "mcp-field" }, el("span", { text: t("conn.key") }), input), link, el("p", { class: "muted small", text: t("ide.ext.mcp.privacy") })].filter(Boolean), [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.add"), value: true }]);
+      if (!ok) return;
+      key = input.value;
+    }
+    try { connectorResult(await api("/api/connectors/add", { id: c.local.id, key })); } catch (err) { extInfo(explain(err)); }
+  }
+  /** Any other API, by name, with its keys: saved in the account like the others. */
+  async function customConnector(loggedIn) {
+    if (!loggedIn) { extInfo(t("conn.login.needed")); return; }
+    const name = el("input", { type: "text", autocomplete: "off" });
+    const rows = el("div", { class: "mcp-fields" });
+    const pairs = [];
+    const more = () => {
+      const k = el("input", { type: "text", autocomplete: "off", spellcheck: "false", placeholder: "MY_API_KEY" });
+      const v = el("input", { type: "password", autocomplete: "off", placeholder: t("conn.paste") });
+      k.addEventListener("input", () => { k.value = k.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_"); });
+      pairs.push([k, v]);
+      rows.append(el("label", { class: "mcp-field" }, el("span", { text: t("conn.custom.secret") }), k), el("label", { class: "mcp-field" }, el("span", { text: t("conn.custom.value") }), v));
+    };
+    more();
+    const plus = el("button", { type: "button", class: "ghost small", "data-tip": "tip.conn.custom", text: t("conn.custom.more"), onclick: () => { if (pairs.length < 10) more(); } });
+    const ok = await modal(t("conn.custom.api"), [el("label", { class: "mcp-field" }, el("span", { text: t("conn.custom.name") }), name), rows, plus, el("p", { class: "muted small", text: t("conn.keys.note.desktop") })], [{ label: t("pj.no"), ghost: true, value: false }, { label: t("conn.save"), value: true }]);
+    if (!ok) return;
+    const secrets = Object.fromEntries(pairs.map(([k, v]) => [k.value.trim(), v.value.trim()]).filter(([k, v]) => k && v));
+    try { await api("/api/connectors/account/save", { custom: true, name: name.value.trim(), secrets }); extInfo(t("conn.connected.ok", { name: name.value.trim() })); loadExtTab(); } catch (err) { extInfo(explain(err)); }
+  }
+  /** The chat's "Connect X": Connectors opens on that service, with its keys' window. */
+  function openConnector(id, name) {
+    connOpen = id || null;
+    extTab = "conn";
+    $("ext-q").value = name || "";
+    showSide("extensions");
   }
   /** Any MCP server by its address, as a custom connector: a login at the service, a key, or nothing. */
   async function connectorByAddress() {
@@ -4197,7 +4342,8 @@
     relog?.addEventListener("click", async () => { try { connectorResult(await api("/api/connectors/login", { name: i.name })); } catch (err) { extInfo(explain(err)); } });
     const del = el("button", { class: "ghost small", "data-tip": "tip.ide.ext.mcp.remove", text: t("ide.ext.uninstall") });
     del.addEventListener("click", async () => { if (await confirmBox(t("ide.ext.mcp.remove"), i.title, t("ide.ext.uninstall"), true)) { await upd({ remove: true }); loadExtTab(); } });
-    return el("li", { class: "ext-row" }, el("span", { class: "ext-icon blank" }, codicon("plug")),
+    const brand = [i.connector, i.name].find((id) => id && window.BitPullBrand?.has(id));
+    return el("li", { class: "ext-row" }, brand ? brandIcon(brand, i.title) : el("span", { class: "ext-icon blank" }, codicon("plug")),
       el("div", { class: "ext-body" }, el("div", { class: "ext-title" }, el("strong", { text: i.title }), el("span", { class: "muted small", text: ` ${i.name}` })),
         el("div", { class: "ext-desc muted small", text: i.command || i.url || "" }),
         el("div", { class: "ext-meta" }, el("label", { class: "small" }, on, ` ${t("ide.ext.mcp.on")}`), el("label", { class: "small" }, ask, ` ${t("ide.ext.mcp.askeach")}`), el("span", { class: "grow" }), relog, test, del)));
@@ -4890,7 +5036,7 @@
     await useIconTheme(store.get("iconTheme", "seti"), false);
     // Asked from the chat ("Integrations"): the Extensions view, on its Integrations tab.
     const openView = store.get("openView", null);
-    if (openView) { try { localStorage.removeItem("bitpull.ide.openView"); } catch {} if (openView === "extensions") extTab = "mcp"; setTimeout(() => showSide(openView), 0); }
+    if (openView) { try { localStorage.removeItem("bitpull.ide.openView"); } catch {} if (openView === "extensions") extTab = "conn"; setTimeout(() => showSide(openView), 0); }
     if (PHONE) phoneSetup();
     $("ide").hidden = false;
     $("back").addEventListener("click", () => { location.href = `${PHONE ? "/remote/" : "/"}#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}`; });

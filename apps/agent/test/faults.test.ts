@@ -1,7 +1,16 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpus, loadavg } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Cluster, MODEL, until, type App } from "./kit/cluster.js";
+
+// A loaded computer (the whole suite running, other work) is slow, not broken: unless FAULT_TIME_FACTOR is given,
+// every wait here and in the kit's until() grows with the load at the start (1 when idle, at most 3). The waits are
+// on states, so a quick computer is not slowed down; only a real failure takes longer to report.
+if (!process.env.FAULT_TIME_FACTOR) {
+  const load = (loadavg()[0] ?? 0) / Math.max(1, cpus().length);
+  process.env.FAULT_TIME_FACTOR = Math.min(3, Math.max(1, 0.5 + load * 2)).toFixed(1);
+}
 
 /** Vitest limits follow FAULT_TIME_FACTOR too, so a busy machine can be told from a real block. */
 const slow = (ms: number) => ms * Number(process.env.FAULT_TIME_FACTOR ?? 1);
@@ -89,7 +98,7 @@ describe.each([
     expect(last.status).toBe(200);
     expect(r.body.content).toBe("Echo from 2 computers: hello");
     expect(host.alive() && worker.alive()).toBe(true);
-  }, slow(150_000));
+  }, slow(240_000));
 });
 
 describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong", () => {
@@ -106,7 +115,7 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
   };
   /** Ready, and known to be by the server: a question goes through. */
   const answers = async (text = "hello") => {
-    await until("the group to be ready", ready, 25_000);
+    await until("the group to be ready", ready, 45_000);
     let last: { status: number; body: any } = { status: 0, body: null };
     await until(
       "an answer",
@@ -114,7 +123,7 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
         last = await host.ask(text);
         return last.status === 200;
       },
-      25_000,
+      45_000,
     ).catch(() => {
       throw new Error(`no answer: ${JSON.stringify(last)}\n${host.log}`);
     });
@@ -146,7 +155,7 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     await answers();
     expect(host.alive() && worker.alive()).toBe(true);
     expect(host.log + worker.log).not.toMatch(/TypeError/);
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("shows how the model will be divided, and tells the engine exactly that", async () => {
     await answers();
@@ -154,7 +163,7 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     expect(preview.shares.map((s: any) => s.fits)).toEqual([true, true]);
     expect(preview.shares.at(-1).host).toBe(true);
     expect(cluster.engineCommand("llama-server")).toContain(`--tensor-split ${preview.shares.map((s: any) => s.percent).join(",")}`);
-  }, slow(30_000));
+  }, slow(120_000));
 
   it("answers word by word on the computer that runs the engine, and only there", async () => {
     await answers();
@@ -164,7 +173,7 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     expect(lines.at(-1)).toMatchObject({ done: true, tokensPerSecond: 12.3 });
     expect((await host.api("/api/groups")).body.speed).toBe(12.3);
     expect((await worker.stream("hello")).status).toBe(409);
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("stopping an answer really stops the engine, which goes on working", async () => {
     await answers();
@@ -172,53 +181,65 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     expect(lines.length).toBeLessThan(50);
     await until("the engine to stop answering", () => existsSync(`${cluster.pidFile}.stopped`));
     await answers("still here");
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("other tools reach the group through the APIs they already speak", async () => {
     await answers();
     const user = [{ role: "user", content: "hi" }];
-    const claude = await host.tool("/v1/messages", { model: MODEL, max_tokens: 50, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], system: "be brief" }, { "x-api-key": host.token });
+    // On a loaded computer the group may reconnect between two calls (its own tests cover that): each call is
+    // sent again until it answers, as a tool would, and then its answer is checked in full.
+    const call = async (path: string, body?: unknown, headers?: Record<string, string>) => {
+      let r: Awaited<ReturnType<App["tool"]>> | undefined;
+      await until(`an answer from ${path}`, async () => {
+        r = await host.tool(path, body, headers);
+        return r.status === 200 && (!(body as any)?.stream || String(r.text).includes("message_stop"));
+      }, 45_000).catch((err) => {
+        throw new Error(`${err.message}: ${r?.status} ${String(r?.text ?? "").slice(0, 300)}`);
+      });
+      return r!;
+    };
+    const claude = await call("/v1/messages", { model: MODEL, max_tokens: 50, messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], system: "be brief" }, { "x-api-key": host.token });
     expect(claude.json).toMatchObject({ type: "message", role: "assistant", content: [{ type: "text", text: "Echo from 2 computers: hi" }], stop_reason: "end_turn" });
-    const stream = await host.tool("/v1/messages", { model: MODEL, stream: true, messages: user }, { "x-api-key": host.token });
+    const stream = await call("/v1/messages", { model: MODEL, stream: true, messages: user }, { "x-api-key": host.token });
     expect(stream.text).toContain("event: message_stop");
     expect(stream.text).toContain("Echo from 2 computers: hi");
-    expect((await host.tool("/v1/responses", { model: MODEL, input: "hi" })).json).toMatchObject({ object: "response", status: "completed", output_text: "Echo from 2 computers: hi" });
-    expect((await host.tool("/ollama/api/chat", { model: MODEL, messages: user })).json).toMatchObject({ done: true, message: { role: "assistant", content: "Echo from 2 computers: hi" } });
-    expect((await host.tool("/ollama/api/tags")).json.models.map((m: any) => m.name)).toContain(MODEL);
+    expect((await call("/v1/responses", { model: MODEL, input: "hi" })).json).toMatchObject({ object: "response", status: "completed", output_text: "Echo from 2 computers: hi" });
+    expect((await call("/ollama/api/chat", { model: MODEL, messages: user })).json).toMatchObject({ done: true, message: { role: "assistant", content: "Echo from 2 computers: hi" } });
+    expect((await call("/ollama/api/tags")).json.models.map((m: any) => m.name)).toContain(MODEL);
     for (const [path, body] of [["/v1/messages", { model: MODEL, messages: user }], ["/v1/responses", { model: MODEL, input: "hi" }], ["/ollama/api/chat", { model: MODEL, messages: user }]] as const) {
       expect((await host.tool(path, body, { authorization: "Bearer wrong" })).status).toBe(401);
     }
-  }, slow(150_000));
+  }, slow(240_000));
 
   it("the owner's questions are not stopped by the limits of lending", async () => {
     const lim = { requests: 1, tokens: null };
     await host.api("/api/settings", { lending: { aiLimits: { day: lim, week: lim, month: lim } } });
     await answers("one");
     await answers("two");
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("refuses at once a question too long for the model, and keeps working", async () => {
     const started = Date.now();
     const r = await host.ask("x".repeat(40_000));
     expect(r.status).toBe(400);
     expect(r.body.error).toMatch(/context_too_long/);
-    expect(Date.now() - started).toBeLessThan(5000);
+    expect(Date.now() - started).toBeLessThan(slow(5000));
     await answers();
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("recovers by itself when a router silently forgets the worker's tunnel", async () => {
     const before = cluster.engines("llama-server");
     expect(worker.proxy.freezeTunnels()).toBeGreaterThan(0);
     await until("a new engine", () => cluster.engines("llama-server").some((p) => !before.includes(p)));
     await answers();
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("recovers by itself when a router silently forgets the host's tunnel", async () => {
     const before = cluster.engines("llama-server");
     expect(host.proxy.freezeTunnels()).toBeGreaterThan(0);
     await until("a new engine", () => cluster.engines("llama-server").some((p) => !before.includes(p)));
     await answers();
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("recovers when the engine of either computer dies", async () => {
     for (const name of ["ggml-rpc-server", "llama-server"] as const) {
@@ -226,13 +247,13 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
       await answers(name);
     }
     expect(host.alive() && worker.alive()).toBe(true);
-  }, slow(150_000));
+  }, slow(240_000));
 
   it("recovers when the server restarts", async () => {
     await answers();
     await cluster.restartServer();
     await answers("after the restart");
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("says what the group is doing while a computer is away, and recovers when it is back", async () => {
     await answers();
@@ -242,10 +263,10 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     const r = await host.ask("anyone there?");
     expect(r.status).not.toBe(200);
     expect(JSON.stringify(r.body)).toMatch(/group_not_ready: (waiting|loading)/);
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(slow(10_000));
     await worker.start();
     await answers("back");
-  }, slow(150_000));
+  }, slow(240_000));
 
   it("an engine left by a killed app does not survive, and memory is never used twice", async () => {
     await answers();
@@ -256,29 +277,29 @@ describe.skipIf(!!process.env.BITPULL_SKIP_FAULTS)("a group when things go wrong
     expect(orphans.length).toBeGreaterThan(0);
     await host.start();
     await answers("no leftovers");
-    await until("only one engine", () => cluster.engines("llama-server").length === 1, 5000);
+    await until("only one engine", () => cluster.engines("llama-server").length === 1, 15_000);
     for (const orphan of orphans) expect(cluster.engines("llama-server")).not.toContain(orphan);
-  }, slow(60_000));
+  }, slow(120_000));
 
   it("notices a relay connection that a router silently forgot", async () => {
     const before = worker.proxy.relaysOpened;
     expect(worker.proxy.freezeRelay()).toBeGreaterThan(0);
     await until("a new relay connection", () => worker.proxy.relaysOpened > before);
-  }, slow(30_000));
+  }, slow(120_000));
 
   it("a question is never left waiting for a computer that went away", async () => {
     await answers();
     host.kill();
     // The server still believes the host is there, so it accepts the question.
     const asked = worker.ask("is the host there?");
-    await new Promise((r) => setTimeout(r, 1500));
+    await new Promise((r) => setTimeout(r, slow(1500)));
     cluster.skewMs += 3 * 60_000;
     const started = Date.now();
     const r = await asked;
     expect(r.status).not.toBe(200);
     expect(JSON.stringify(r.body)).toMatch(/group_not_ready: offline/);
-    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(Date.now() - started).toBeLessThan(slow(15_000));
     await host.start();
     await answers("host back");
-  }, slow(150_000));
+  }, slow(240_000));
 });

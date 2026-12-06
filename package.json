@@ -13,9 +13,13 @@
     "agent": "tsx apps/agent/src/cli.ts"
   },
   "devDependencies": {
+    "@iconify-json/fa6-brands": "^1.2.6",
+    "@iconify-json/logos": "^1.2.21",
     "@types/node": "^20.19.0",
+    "dompurify": "^3.5.1",
+    "simple-icons": "^16.39.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
+    "vitest": "^4.1.12"
   }
 }

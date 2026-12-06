@@ -6,6 +6,12 @@ function SignIn({ onDone }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
+  // The ways to sign in that are on for this app (Google, GitHub, Apple, Microsoft, phone): none before publishing.
+  const [providers, setProviders] = useState([]);
+  useEffect(() => {
+    api("/auth/providers").then((r) => setProviders(r.providers || [])).catch(() => setProviders([]));
+  }, []);
+  const names = { google: "Google", github: "GitHub", apple: "Apple", microsoft: "Microsoft", phone: "phone number" };
   const submit = async (e) => {
     e.preventDefault();
     setError("");
@@ -23,9 +29,10 @@ function SignIn({ onDone }) {
       <input type="password" placeholder="Password (8+ characters)" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} />
       {error && <p className="error">{error}</p>}
       <button type="submit">{mode === "signin" ? "Sign in" : "Sign up"}</button>
-      <div className="or">or</div>
-      <a className="button ghost" href="/auth/google">Continue with Google</a>
-      <a className="button ghost" href="/auth/github">Continue with GitHub</a>
+      {providers.length > 0 && <div className="or">or</div>}
+      {providers.filter((p) => names[p]).map((p) => (
+        <a key={p} className="button ghost" href={`/auth/${p}`}>Continue with {names[p]}</a>
+      ))}
       <p className="small">
         {mode === "signin" ? "No account yet? " : "Already have an account? "}
         <button type="button" className="link" onClick={() => setMode(mode === "signin" ? "signup" : "signin")}>

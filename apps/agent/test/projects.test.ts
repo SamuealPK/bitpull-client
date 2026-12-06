@@ -15,7 +15,7 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function start(replies: (string | { content: string; cost?: number })[], o: ProjectOptions & { folders?: string[] } = {}) {
+async function start(replies: (string | { content: string; cost?: number })[], o: ProjectOptions & { folders?: string[]; client?: object } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-project-")));
   const seen: { content: string }[][] = [];
   const script = [...replies];
@@ -25,7 +25,7 @@ async function start(replies: (string | { content: string; cost?: number })[], o
     return typeof next === "string" ? { content: next } : next;
   };
   const config = { folders: [root, ...(o.folders ?? [])], controlToken: "secret-token", controlPort: 0, lending: { sandbox: "auto" } };
-  const server = await startControlServer({ config, client: {} } as never, {} as never, 0, { projects: { modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }), ...o, model: o.model ?? model } });
+  const server = await startControlServer({ config, client: o.client ?? {} } as never, {} as never, 0, { projects: { modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }), ...o, model: o.model ?? model } });
   servers.push(server);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const api = async (path: string, body?: unknown, token = "secret-token") => {
@@ -170,6 +170,24 @@ describe("modes", () => {
     await p.api("/api/projects/approve", { id, action: s.pending.id, approved: true });
     await p.until(id, ["done"]);
     expect(existsSync(join(p.root, "nope"))).toBe(true);
+  });
+
+  it("a shared group's model (other people's computers) is never 'mine': it needs the yes, and Auto still asks before commands", async () => {
+    const shared = "group:qwen2.5-0.5b";
+    const own = "group:llama3.2-3b";
+    const client = { groups: async () => ({ groups: [{ model: shared, teamId: "t1" }, { model: own, teamId: null }] }) };
+    const p = await start([run("touch shared-ran")], { client });
+    // The page (or an old app) says "mine": the session still counts as leaving this computer.
+    expect((await p.api("/api/projects/open", { folder: p.root, model: shared, placement: "mine", mode: "auto" })).body.error).toBe("project_needs_remote_confirmation");
+    const v = (await p.api("/api/projects/open", { folder: p.root, model: shared, placement: "mine", mode: "auto", remoteConfirmed: true })).body;
+    expect(v).toMatchObject({ leaves: true, mode: "auto" });
+    await p.say(v.id);
+    const s = await p.until(v.id, ["waiting"]);
+    expect(s.pending).toMatchObject({ type: "command", where: "computer", risk: "community" });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(existsSync(join(p.root, "shared-ran"))).toBe(false);
+    // A group of the person's own computers stays theirs.
+    expect((await p.api("/api/projects/open", { folder: p.root, model: own, placement: "mine" })).body).toMatchObject({ leaves: false });
   });
 
   it("Auto with a paid model of the platform: commands run without a click", async () => {
@@ -648,13 +666,15 @@ describe("agents in parallel", () => {
   };
 
   it("Best of N: the same request to two models, each in its own copy; the one kept is merged, the other discarded", async () => {
-    // The scripted model answers in turn: the first agent writes best.txt, the second other.txt.
-    const p = await start([write("best.txt", "from A"), write("other.txt", "from B"), '{"action":"done","message":"A"}', '{"action":"done","message":"B"}']);
+    // Each model has its own script (the two agents run at the same time, in any order): A writes best.txt, B other.txt.
+    const scripts: Record<string, string[]> = { a: [write("best.txt", "from A"), '{"action":"done","message":"A"}'], b: [write("other.txt", "from B"), '{"action":"done","message":"B"}'] };
+    const p = await start([], { model: async (r) => ({ content: scripts[r.model]?.shift() ?? '{"action":"done","message":"finished"}' }) });
     gitInit(p.root);
     const models = [{ model: "a", modelName: "Model A" }, { model: "b", modelName: "Model B" }];
     const r = (await p.api("/api/projects/best-of", { folder: p.root, text: "make it", models })).body;
     expect(r.ids).toHaveLength(2);
-    for (const id of r.ids) await p.until(id, ["done"]);
+    // Two worktrees and two agents: on a loaded computer that takes more than the usual few seconds.
+    for (const id of r.ids) await p.until(id, ["done"], 45_000);
     const list = (await p.api("/api/projects/best-of/list", { group: r.group })).body.agents;
     expect(list.map((a: { modelName: string }) => a.modelName).sort()).toEqual(["Model A", "Model B"]);
     expect(list.every((a: { stat: { files: number } }) => a.stat.files === 1)).toBe(true);
@@ -666,7 +686,7 @@ describe("agents in parallel", () => {
     expect(readFileSync(join(p.root, "best.txt"), "utf8")).toBe("from A");
     expect(existsSync(join(p.root, "other.txt"))).toBe(false);
     expect((await p.api("/api/projects/best-of/list", { group: r.group })).body.agents).toHaveLength(0);
-  });
+  }, 90_000);
 
   it("a second agent works in its own copy while the first has changes, and its work is merged on request", async () => {
     // The first agent writes in the project; the second, opened meanwhile, writes in its own copy.

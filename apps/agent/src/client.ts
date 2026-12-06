@@ -403,12 +403,51 @@ export class CoordinatorClient {
   templateReady(id: string) {
     return this.call<{ ok: true }>("POST", `/v1/templates/${encodeURIComponent(id)}/ready`, {});
   }
+  // ---- the account's connectors (one list for the website and this computer, 2026-12-05) ----
+  /** The account's connectors: names only, never a value. */
+  connectorsAccount() {
+    return this.call<AccountConnectors>("GET", "/v1/connectors");
+  }
+  connectorSave(connectorId: string, secrets: Record<string, string>) {
+    return this.call<AccountConnectors>("POST", "/v1/connectors", { connectorId, secrets });
+  }
+  connectorCustom(name: string, secrets: Record<string, string>) {
+    return this.call<AccountConnectors>("POST", "/v1/connectors/custom", { name, secrets });
+  }
+  connectorRemove(connectorId: string) {
+    return this.call<AccountConnectors>("DELETE", `/v1/connectors/${encodeURIComponent(connectorId)}`);
+  }
+  /** The values of some account connectors for one local project (a device login's session only; audited by the server). */
+  connectorDeviceSecrets(connectorIds: string[], projectRef: string) {
+    return this.call<{ connectors: { id: string; name: string; values: Record<string, string>; public: string[] }[]; missing: string[] }>("POST", "/v1/connectors/device-secrets", { connectorIds, projectRef });
+  }
+  /** A site published on BitPull's hosting from this computer: the server sets these connectors' keys on its Worker. */
+  connectorsHosted(site: string, connectorIds: string[]) {
+    return this.call<{ site: string; connectors: { id: string; secrets: string[] }[]; missing: string[] }>("POST", "/v1/connectors/hosted", { site, connectorIds });
+  }
   /** Projects made with "Crea con BitPull" in a browser or on a phone (same account). */
-  webProjects() {
-    return this.call<{ projects: { id: string; name: string; kind: "site" | "app"; site: string | null; updatedAt: string; bytes: number }[] }>("GET", "/v1/web/projects");
+  webProjects(workspace?: string | null) {
+    return this.call<{ projects: { id: string; name: string; kind: "site" | "app"; site: string | null; updatedAt: string; bytes: number; workspace?: string | null }[]; role?: string }>(
+      "GET",
+      workspace ? `/v1/web/projects?workspace=${encodeURIComponent(workspace)}` : "/v1/web/projects",
+    );
   }
   webProject(id: string) {
-    return this.call<{ id: string; name: string; kind: "site" | "app"; site: string | null; siteUrl: string | null; chat: { role: string; text: string; steps?: string[] }[]; files: { path: string; data: string; binary: boolean }[] }>("GET", `/v1/web/projects/${encodeURIComponent(id)}`);
+    return this.call<{ id: string; name: string; kind: "site" | "app"; site: string | null; siteUrl: string | null; workspace?: string | null; chat: { role: string; text: string; steps?: string[] }[]; files: { path: string; data: string; binary: boolean }[] }>("GET", `/v1/web/projects/${encodeURIComponent(id)}`);
+  }
+  /** The shared workspaces of Crea con BitPull the person is in (the personal space is not listed). */
+  webWorkspaces() {
+    return this.call<{ workspaces: { id: string; name: string; role: string; members: number }[] }>("GET", "/v1/workspaces");
+  }
+  // Two-way sync of a web project with a folder here (websync.ts).
+  webSyncState(id: string) {
+    return this.call<{ rev: number; computerRev: number | null; conflict: { version: number } | null }>("GET", `/v1/web/projects/${encodeURIComponent(id)}/sync`);
+  }
+  webSyncPush(id: string, base: number, files: { path: string; data: string | null; binary: boolean }[]) {
+    return this.call<{ ok: boolean; rev: number }>("PUT", `/v1/web/projects/${encodeURIComponent(id)}/sync`, { base, files }, 120_000);
+  }
+  webSyncClearConflict(id: string) {
+    return this.call<{ ok: boolean }>("DELETE", `/v1/web/projects/${encodeURIComponent(id)}/sync/conflict`);
   }
   templateDownload(id: string) {
     return this.call<{ id: string; title: string; description: string; kind: string; url: string }>("GET", `/v1/templates/${encodeURIComponent(id)}/download`);
@@ -664,6 +703,12 @@ export class CoordinatorClient {
   logout() {
     return this.call<{ ok: true }>("POST", "/v1/auth/logout", {});
   }
+}
+
+/** The account's connectors as the server shows them: names only, never a value. */
+export interface AccountConnectors {
+  connectors: { id: string; name: string; custom: boolean; secrets: string[]; public: string[]; projects: { id: string; name: string }[]; updatedAt: string }[];
+  projectOnly?: { id: string; name: string; projects: { id: string; name: string }[] }[];
 }
 
 export interface PlansInfo {

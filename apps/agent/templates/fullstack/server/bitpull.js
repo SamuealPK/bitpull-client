@@ -5,13 +5,35 @@
  * - env.DB: the app's own SQL database (Cloudflare D1, SQLite). Tables come from db/migrations/*.sql.
  * - env.FILES: the app's own file storage (Cloudflare R2).
  * - sign-in: email and password, or "Continue with Google / GitHub" through BitPull.
+ * - emails, sent by BitPull (no key in the app): sendEmail(env, { to, subject, html, text }), and the built-in
+ *   "confirm your email" and "forgot password" emails, switched on or off by the owner in BitPull. Each email
+ *   costs the app's owner a small amount of credits; they work once the app is published with BitPull.
+ * - AI answers (a chatbot, a summary...), asked by BitPull with no key in the app, from the app's server only:
+ *     const text = await ai.chat(env, { messages: [{ role: "user", content: "Hi" }], request });
+ *     return new Response(await ai.stream(env, { messages, request }), { headers: { "content-type": "text/plain; charset=utf-8" } });
+ *   Options: messages ([{ role: "user" | "assistant", content }], at most 50, 32,000 characters in all), system (the
+ *   app's instructions), model ("fast", the default, or "balanced"), maxTokens (answer length, up to 4096), request (the
+ *   visitor's request: BitPull limits questions per visitor per day). Paid by the app's OWNER with credits they
+ *   bought, within a monthly limit they set; off until the owner turns "AI in the app" on in BitPull. On a refusal it
+ *   throws an AiError with .code and .status: "site_ai_off", "site_ai_no_credits" (402), "site_ai_monthly_cap",
+ *   "site_ai_daily_cap", "site_ai_visitor_limit", "site_ai_busy" (429), "site_ai_too_long", "ai_needs_publish"...
+ *   and a short .message that can be shown to the visitor. Works once the app is published with BitPull.
+ *
+ * - scheduled tasks: cron.on("name", async (env, ctx) => { ... }) at the top of server/index.js registers a task; the
+ *   owner chooses when it runs in BitPull (project ⋯ › Tools › Scheduled tasks: every 5+ minutes, hourly, daily or
+ *   weekly, in a time zone), with "Run now". At most 10 tasks; each run is a normal Worker invocation.
+ * - error reports: an uncaught error, or an answer 500+, shows in BitPull's "Backend" page (message, route, status;
+ *   never the request's body). In a catch: await logError(env, err, request). Works once published with BitPull.
  *
  * Keep this file as it is: BitPull may update it. Write the app's own routes in server/index.js.
  */
 
 const enc = new TextEncoder();
 const SESSION_DAYS = 30;
-const COOKIE = "bp_session";
+// "__Host-": only this exact site can set it (sites hosted side by side cannot plant a sign-in for it).
+const COOKIE = "__Host-bp_session";
+// While building, on http://localhost (no HTTPS), the plain name without Secure.
+const DEV_COOKIE = "bp_session";
 
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const fromB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -33,10 +55,20 @@ function sameText(a, b) {
 }
 
 function cookieOf(request, name) {
-  const m = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.get("cookie") || "");
-  return m ? m[1] : null;
+  for (const part of (request.headers.get("cookie") || "").split(";")) {
+    const at = part.indexOf("=");
+    if (at > 0 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim() || null;
+  }
+  return null;
 }
-const sessionCookie = (token, maxAge) => `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+/** True only for local development over plain http (wrangler dev, the app's own preview). */
+function localHttp(request) {
+  const url = new URL(request.url);
+  return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+}
+const cookieName = (request) => (localHttp(request) ? DEV_COOKIE : COOKIE);
+const sessionCookie = (request, token, maxAge) =>
+  localHttp(request) ? `${DEV_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}` : `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 
 /** Requests that change something must come from the app's own pages (no other site can make them). */
 export function sameOrigin(request) {
@@ -45,15 +77,15 @@ export function sameOrigin(request) {
   return !origin || origin === new URL(request.url).origin;
 }
 
-async function startSession(env, userId) {
+async function startSession(request, env, userId) {
   const token = randomId(32);
   await env.DB.prepare("INSERT INTO _bp_sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)").bind(await sha256(token), userId, Date.now() + SESSION_DAYS * 86400000).run();
-  return sessionCookie(token, SESSION_DAYS * 86400);
+  return sessionCookie(request, token, SESSION_DAYS * 86400);
 }
 
 /** The signed-in person, or null: { id, email, name }. */
 export async function currentUser(request, env) {
-  const token = cookieOf(request, COOKIE);
+  const token = cookieOf(request, cookieName(request));
   if (!token) return null;
   const row = await env.DB.prepare("SELECT u.id, u.email, u.name FROM _bp_sessions s JOIN _bp_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?").bind(await sha256(token), Date.now()).first();
   return row ? { id: row.id, email: row.email, name: row.name } : null;
@@ -83,11 +115,156 @@ async function readToken(env, token) {
   return fresh ? p : null;
 }
 
+// ---- emails (sent by BitPull) ------------------------------------------------------------------------------
+async function callEmail(env, payload) {
+  if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") return { ok: false, error: "email_needs_publish" };
+  const body = JSON.stringify({ site: String(env.SITE_ID), ts: Date.now(), nonce: randomId(12), ...payload });
+  const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = b64u(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
+  try {
+    const res = await fetch(`${env.BITPULL_URL}/public/site-email`, { method: "POST", headers: { "content-type": "application/json", "x-bitpull-signature": sig }, body });
+    const data = await res.json().catch(() => ({}));
+    return res.ok ? { ok: true } : { ok: false, error: data.error || `error_${res.status}` };
+  } catch {
+    return { ok: false, error: "offline" };
+  }
+}
+
+/**
+ * Sends an email from the app ("<App name> <apps@mail.bitpull.cloud>", replies go to the app's owner).
+ * One address, a subject, html and/or text (no attachments). Returns { ok: true } or { ok: false, error }:
+ * "no_credits", "email_daily_cap", "email_recipient_limit", "email_off", "email_needs_publish"...
+ */
+export function sendEmail(env, { to, subject, html, text } = {}) {
+  return callEmail(env, { kind: "custom", to: String(to || "").trim(), subject: String(subject || "").trim(), ...(html ? { html: String(html) } : {}), ...(text ? { text: String(text) } : {}) });
+}
+
+// ---- AI (answered by BitPull, paid by the app's owner) ------------------------------------------------------
+/** A refusal of the app's AI: .code (e.g. "site_ai_no_credits"), .status, and a .message to show the visitor. */
+export class AiError extends Error {
+  constructor(code, status = 0, message = "") {
+    super(message || code);
+    this.code = code;
+    this.status = status;
+  }
+}
+async function callAi(env, opts, stream) {
+  if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") throw new AiError("ai_needs_publish", 0, "AI works once the app is published with BitPull.");
+  const { messages, system, model, maxTokens, request } = opts || {};
+  if (!Array.isArray(messages) || !messages.length) throw new AiError("invalid_request", 400, "ai.chat needs messages: [{ role: \"user\", content: \"...\" }].");
+  const visitor = request && request.headers ? request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "" : "";
+  const payload = {
+    site: String(env.SITE_ID),
+    ts: Date.now(),
+    nonce: randomId(12),
+    messages: messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content ?? "") })),
+    ...(system ? { system: String(system) } : {}),
+    ...(model ? { model: String(model) } : {}),
+    ...(maxTokens ? { maxTokens: Math.floor(Number(maxTokens)) } : {}),
+    ...(visitor ? { visitor: String(visitor).split(",")[0].trim() } : {}),
+    ...(stream ? { stream: true } : {}),
+  };
+  const body = JSON.stringify(payload);
+  const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = b64u(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
+  let res;
+  try {
+    res = await fetch(`${env.BITPULL_URL}/public/site-ai`, { method: "POST", headers: { "content-type": "application/json", "x-bitpull-signature": sig }, body });
+  } catch {
+    throw new AiError("offline", 0, "The AI cannot be reached right now: try again in a moment.");
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new AiError(data.error || `error_${res.status}`, res.status, data.message || "The AI cannot answer right now.");
+  }
+  return res;
+}
+
+export const ai = {
+  /** The answer's text. Throws an AiError when BitPull refuses (see the top of this file). */
+  async chat(env, opts) {
+    const data = await (await callAi(env, opts, false)).json();
+    return String(data.text || "");
+  },
+  /**
+   * The answer as it is written: a stream of text to return to the browser as it is
+   * (new Response(stream, { headers: { "content-type": "text/plain; charset=utf-8" } })). A refusal before the
+   * first word throws an AiError; a failure later ends the text early.
+   */
+  async stream(env, opts) {
+    const res = await callAi(env, opts, true);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    return new ReadableStream({
+      async pull(controller) {
+        for (;;) {
+          const nl = buf.indexOf("\n");
+          if (nl >= 0) {
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            let msg = null;
+            try {
+              msg = JSON.parse(line);
+            } catch {}
+            if (msg && msg.t === "text" && msg.text) return controller.enqueue(enc.encode(msg.text));
+            if (msg && (msg.t === "done" || msg.t === "error")) return controller.close();
+            continue;
+          }
+          const { value, done } = await reader.read();
+          if (done) return controller.close();
+          buf += dec.decode(value, { stream: true });
+        }
+      },
+      cancel() {
+        return reader.cancel();
+      },
+    });
+  },
+};
+
+let emailTables = false;
+async function ensureEmailTables(env) {
+  if (emailTables) return;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS _bp_email_tokens (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, expires_at BIGINT NOT NULL)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS _bp_verified (user_id TEXT PRIMARY KEY, at BIGINT NOT NULL)").run();
+  emailTables = true;
+}
+/** A one-time link for the person: "confirm" (a day) or "reset" (an hour). Sent by BitPull in the visitor's language. */
+async function emailLink(request, env, userId, email, kind) {
+  await ensureEmailTables(env);
+  const token = randomId(32);
+  const ttl = kind === "confirm" ? 86400000 : 3600000;
+  await env.DB.prepare("DELETE FROM _bp_email_tokens WHERE expires_at < ?").bind(Date.now()).run();
+  await env.DB.prepare("INSERT INTO _bp_email_tokens (token_hash, user_id, kind, expires_at) VALUES (?, ?, ?, ?)").bind(await sha256(token), userId, kind, Date.now() + ttl).run();
+  const link = `${new URL(request.url).origin}/auth/${kind}?token=${token}`;
+  const r = await callEmail(env, { kind, to: email, link, lang: request.headers.get("accept-language") || "en" });
+  if (!r.ok) await env.DB.prepare("DELETE FROM _bp_email_tokens WHERE token_hash = ?").bind(await sha256(token)).run();
+  return r;
+}
+async function takeLink(env, token, kind) {
+  await ensureEmailTables(env);
+  const row = await env.DB.prepare("DELETE FROM _bp_email_tokens WHERE token_hash = ? AND kind = ? RETURNING user_id, expires_at").bind(await sha256(String(token || "")), kind).first();
+  return row && row.expires_at > Date.now() ? row.user_id : null;
+}
+/** Whether the person confirmed their email (through the confirmation email or a password reset). */
+export async function isVerified(env, user) {
+  if (!user) return false;
+  await ensureEmailTables(env);
+  return !!(await env.DB.prepare("SELECT 1 AS ok FROM _bp_verified WHERE user_id = ?").bind(user.id).first());
+}
+const RESET_PAGE = (token, error = "") => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>New password</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f4f7fb;color:#0f172a}form{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:24px;max-width:360px;width:90%}input,button{width:100%;box-sizing:border-box;font:inherit;padding:10px;margin-top:10px;border-radius:10px;border:1px solid #cbd5e1}button{background:#0891b2;color:#fff;border:0;font-weight:600}.e{color:#b91c1c}</style></head>
+<body><form method="post" action="/auth/reset"><h1 style="font-size:20px;margin:0">Choose a new password</h1>${error ? `<p class="e">${error}</p>` : ""}<input type="hidden" name="token" value="${String(token).replace(/[^\w-]/g, "")}"><input type="password" name="password" minlength="8" maxlength="200" required autocomplete="new-password" placeholder="New password (at least 8 characters)"><button type="submit">Save and sign in</button></form></body></html>`;
+
 /**
  * Sign-in routes, under /auth/:
  *   POST /auth/signup  { email, password }     POST /auth/signin { email, password }
  *   POST /auth/signout                          GET  /auth/me
- *   GET  /auth/google, /auth/github  (then back to /auth/callback)
+ *   GET  /auth/google, /auth/github, /auth/apple, /auth/microsoft, /auth/phone  (then back to /auth/callback)
+ *   GET  /auth/providers  ({ providers: [...] }: the ones on for this app now; phone only if the owner turned it on)
+ *   POST /auth/forgot  { email }  (emails a one-time link to /auth/reset, if "password reset" is on in BitPull)
+ *   GET  /auth/confirm?token=…  (the link of the confirmation email, if "email confirmation" is on in BitPull)
  * Returns null for any other address.
  */
 export async function handleAuth(request, env) {
@@ -97,9 +274,9 @@ export async function handleAuth(request, env) {
   const route = url.pathname.slice(6);
   if (route === "me") return json({ user: await currentUser(request, env) });
   if (route === "signout") {
-    const token = cookieOf(request, COOKIE);
+    const token = cookieOf(request, cookieName(request));
     if (token) await env.DB.prepare("DELETE FROM _bp_sessions WHERE token_hash = ?").bind(await sha256(token)).run();
-    return json({ ok: true }, 200, { "set-cookie": sessionCookie("", 0) });
+    return json({ ok: true }, 200, { "set-cookie": sessionCookie(request, "", 0) });
   }
   if ((route === "signup" || route === "signin") && request.method === "POST") {
     const body = await request.json().catch(() => ({}));
@@ -114,13 +291,54 @@ export async function handleAuth(request, env) {
       const salt = crypto.getRandomValues(new Uint8Array(16));
       const id = randomId();
       await env.DB.prepare("INSERT INTO _bp_users (id, email, name, password_hash, salt, provider, subject, created_at) VALUES (?, ?, ?, ?, ?, 'password', NULL, ?)").bind(id, email, String(body.name || "").slice(0, 100) || null, await passwordHash(password, salt), b64u(salt), Date.now()).run();
-      return json({ user: { id, email } }, 200, { "set-cookie": await startSession(env, id) });
+      // The confirmation email, when the owner turned it on in BitPull (the app works either way: see isVerified).
+      const confirm = await emailLink(request, env, id, email, "confirm").catch(() => ({ ok: false }));
+      return json({ user: { id, email }, confirmSent: !!confirm.ok }, 200, { "set-cookie": await startSession(request, env, id) });
     }
     if (!found || !found.password_hash || !sameText(await passwordHash(password, fromB64u(found.salt)), found.password_hash)) return json({ error: "Wrong email or password." }, 401);
-    return json({ user: { id: found.id, email } }, 200, { "set-cookie": await startSession(env, found.id) });
+    return json({ user: { id: found.id, email } }, 200, { "set-cookie": await startSession(request, env, found.id) });
   }
-  if (route === "google" || route === "github") {
-    if (env.SITE_ID === "local") return new Response("Google and GitHub sign-in work once the app is published with BitPull. Use email and password while you build it.", { status: 400 });
+  if (route === "forgot" && request.method === "POST") {
+    const body = await request.json().catch(() => ({}));
+    const email = String(body.email || "").trim().toLowerCase();
+    if (!/^[^\s@]{1,64}@[^\s@]{3,253}$/.test(email)) return json({ error: "Enter a valid email address." }, 400);
+    if (await tooMany(env, `forgot:${email}`)) return json({ error: "Too many attempts: try again in a few minutes." }, 429);
+    const found = await env.DB.prepare("SELECT id FROM _bp_users WHERE email = ?").bind(email).first();
+    if (found) await emailLink(request, env, found.id, email, "reset").catch(() => null);
+    // The same answer whether or not the address has an account.
+    return json({ ok: true });
+  }
+  if (route === "reset" && request.method === "GET") {
+    return new Response(RESET_PAGE(url.searchParams.get("token") || ""), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+  }
+  if (route === "reset" && request.method === "POST") {
+    const form = (request.headers.get("content-type") || "").includes("application/json") ? await request.json().catch(() => ({})) : Object.fromEntries(await request.formData().catch(() => new FormData()));
+    const token = String(form.token || "");
+    const password = String(form.password || "");
+    const page = (error, status) => new Response(RESET_PAGE(token, error), { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    if (password.length < 8 || password.length > 200) return page("The password needs at least 8 characters.", 400);
+    const userId = await takeLink(env, token, "reset");
+    if (!userId) return page("This link has expired or was already used: ask for a new one.", 400);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    await env.DB.prepare("UPDATE _bp_users SET password_hash = ?, salt = ? WHERE id = ?").bind(await passwordHash(password, salt), b64u(salt), userId).run();
+    // Every other sign-in of the person ends; the link proved the address.
+    await env.DB.prepare("DELETE FROM _bp_sessions WHERE user_id = ?").bind(userId).run();
+    await env.DB.prepare("INSERT INTO _bp_verified (user_id, at) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING").bind(userId, Date.now()).run();
+    return new Response(null, { status: 302, headers: { location: `${url.origin}/?reset=1`, "set-cookie": await startSession(request, env, userId) } });
+  }
+  if (route === "confirm" && request.method === "GET") {
+    const userId = await takeLink(env, url.searchParams.get("token"), "confirm");
+    if (userId) await env.DB.prepare("INSERT INTO _bp_verified (user_id, at) VALUES (?, ?) ON CONFLICT (user_id) DO NOTHING").bind(userId, Date.now()).run();
+    return Response.redirect(`${url.origin}/?confirmed=${userId ? 1 : 0}`, 302);
+  }
+  if (route === "providers") {
+    if (env.SITE_ID === "local") return json({ providers: [] });
+    const r = await fetch(`${env.BITPULL_URL}/public/auth/providers?site=${encodeURIComponent(env.SITE_ID)}`).catch(() => null);
+    const data = r && r.ok ? await r.json().catch(() => null) : null;
+    return json({ providers: Array.isArray(data?.providers) ? data.providers : [] });
+  }
+  if (route === "google" || route === "github" || route === "apple" || route === "microsoft" || route === "phone") {
+    if (env.SITE_ID === "local") return new Response("Sign-in with Google, GitHub, Apple, Microsoft or a phone number works once the app is published with BitPull. Use email and password while you build it.", { status: 400 });
     const back = `${url.origin}/auth/callback`;
     return Response.redirect(`${env.BITPULL_URL}/site-auth/${env.SITE_ID}/${route}?return=${encodeURIComponent(back)}`, 302);
   }
@@ -139,7 +357,7 @@ export async function handleAuth(request, env) {
       await env.DB.prepare("INSERT INTO _bp_users (id, email, name, password_hash, salt, provider, subject, created_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)").bind(id, p.email ? String(p.email).toLowerCase() : null, p.name || null, provider, subject, Date.now()).run();
       user = { id };
     }
-    return new Response(null, { status: 302, headers: { location: `${url.origin}/`, "set-cookie": await startSession(env, user.id) } });
+    return new Response(null, { status: 302, headers: { location: `${url.origin}/`, "set-cookie": await startSession(request, env, user.id) } });
   }
   return json({ error: "not_found" }, 404);
 }
@@ -166,3 +384,32 @@ export const files = {
     return true;
   },
 };
+
+// ---- scheduled tasks and error reports (run by BitPull's wrapper around the app's server) --------------------------
+const CRONS = (globalThis.__bitpullCrons ||= new Map());
+export const cron = {
+  /**
+   * Registers a task that BitPull runs on the schedule its owner chooses in BitPull (Scheduled tasks):
+   * cron.on("daily-report", async (env, ctx) => { ... }). Names: letters, digits, _ . : - (up to 60).
+   */
+  on(name, handler) {
+    if (!/^[A-Za-z0-9_.:-]{1,60}$/.test(String(name))) throw new Error("cron.on: use a name of letters, digits, _ . : - (up to 60)");
+    if (typeof handler !== "function") throw new Error("cron.on: the second argument is the function to run");
+    CRONS.set(String(name), handler);
+  },
+  /** The registered names. */
+  names: () => [...CRONS.keys()],
+};
+
+/**
+ * Reports a server error to the app's "Backend" page in BitPull (message, route and status; never the request's body
+ * or headers). Use it where the app catches an error itself: await logError(env, err, request).
+ */
+export function logError(env, err, request, status = 500) {
+  if (request) (globalThis.__bitpullLogged ||= new WeakSet()).add(request);
+  console.error(err);
+  const report = globalThis.__bitpullReport;
+  if (typeof report !== "function") return Promise.resolve();
+  const url = request ? new URL(request.url) : null;
+  return report(env, null, { kind: "error", message: String((err && err.message) || err || "Error").slice(0, 500), stack: String((err && err.stack) || "").slice(0, 2000) || undefined, method: request ? request.method : undefined, path: url ? url.pathname : undefined, status });
+}

@@ -59,10 +59,13 @@ class Events {
 /** A path of the shared folder that a guest may open: inside it, a text file, never one that holds keys. */
 export async function sharedPath(root: string, rel: unknown): Promise<string> {
   if (typeof rel !== "string" || !rel || rel.length > 500 || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => p === ".." || p === "" || p === ".")) throw new ToolError("collab_bad_path");
-  if (isSecretPath(rel) || rel.split("/").some((p) => SKIP.has(p))) throw new ToolError("collab_bad_path");
+  // Case ignored: on macOS and Windows ".GIT/config" is ".git/config" (a guest could otherwise set git hooks).
+  if (isSecretPath(rel) || isSecretPath(rel.toLowerCase()) || rel.split("/").some((p) => SKIP.has(p.toLowerCase()))) throw new ToolError("collab_bad_path");
   const real = await realpath(join(root, rel)).catch(() => null);
   const top = await realpath(root);
   if (!real || (real !== top && !real.startsWith(top + sep))) throw new ToolError("collab_bad_path");
+  // Checked again on the real path, as the disk names it.
+  if (relative(top, real).split(sep).some((p) => SKIP.has(p.toLowerCase()))) throw new ToolError("collab_bad_path");
   const s = await stat(real);
   if (!s.isFile() || s.size > MAX_FILE) throw new ToolError("collab_bad_path");
   return real;
@@ -70,7 +73,7 @@ export async function sharedPath(root: string, rel: unknown): Promise<string> {
 
 /** A new file a guest may create: a name inside the shared folder, not there yet, not one for keys. */
 export async function newSharedPath(root: string, rel: unknown): Promise<string> {
-  if (typeof rel !== "string" || !rel || rel.length > 300 || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => p === ".." || p === "" || p === "." || p.startsWith(".") || SKIP.has(p))) throw new ToolError("collab_bad_path");
+  if (typeof rel !== "string" || !rel || rel.length > 300 || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => p === ".." || p === "" || p === "." || p.startsWith(".") || SKIP.has(p.toLowerCase()))) throw new ToolError("collab_bad_path");
   if (isSecretPath(rel) || !/^[\w\-. /@()+]+$/.test(rel)) throw new ToolError("collab_bad_path");
   const top = await realpath(root);
   const abs = join(top, rel);

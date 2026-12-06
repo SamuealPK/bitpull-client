@@ -160,6 +160,9 @@ export function serveStatic(root: string): Promise<{ url: string; close: () => v
   const base = realpathSync(root);
   const server = createServer((req, res) => {
     try {
+      // Another website that points its own name at 127.0.0.1 (DNS rebinding) must not read the folder.
+      const port = (server.address() as AddressInfo | null)?.port;
+      if (req.headers.host !== `127.0.0.1:${port}` && req.headers.host !== `localhost:${port}`) return void res.writeHead(403).end("Forbidden");
       const path = decodeURIComponent(new URL(req.url ?? "/", "http://x").pathname);
       if (path.split("/").some((p) => p.startsWith(".") && p !== ".well-known")) return void res.writeHead(404).end("Not found");
       let file = resolve(base, `.${path}`);
@@ -188,7 +191,7 @@ export interface AutoJob {
   folder: string;
   status: "running" | "done" | "error";
   /** What is happening now, for a sentence in the person's language. */
-  step: "detect" | "node" | "python" | "install" | "start" | "done";
+  step: "detect" | "approve" | "node" | "python" | "install" | "start" | "done";
   percent: number | null;
   kind: SitePlan["kind"] | null;
   url: string | null;
@@ -211,6 +214,20 @@ export const autoJob = (id: string) => {
   return j;
 };
 
+/**
+ * Whose code a folder holds. A copy of a community template is a stranger's code: before its first start the
+ * app asks the person ("run" = allowed, install scripts included; "safe" = allowed, packages installed without
+ * their install scripts; "deny" = not started). Set by the app; without it every folder runs as before.
+ */
+export type CodeGuard = (folder: string) => Promise<"run" | "safe" | "deny">;
+let codeGuard: CodeGuard | null = null;
+export const setCodeGuard = (g: CodeGuard | null) => {
+  codeGuard = g;
+};
+
+/** The install command, without the packages' own install scripts when the person did not allow them. */
+export const installCommand = (pm: "npm" | "pnpm" | "yarn", scripts: boolean) => `${pm} install${scripts ? "" : " --ignore-scripts"}`;
+
 export function startAuto(folder: string, starter: AutoStarter): AutoJob {
   for (const j of jobs.values()) if (j.folder === folder && j.status === "running") return j;
   const job: AutoJob = { id: randomUUID(), folder, status: "running", step: "detect", percent: null, kind: null, url: null, error: null, output: "" };
@@ -226,6 +243,13 @@ export function startAuto(folder: string, starter: AutoStarter): AutoJob {
       const r = await starter.startStatic(plan.root);
       return Object.assign(job, { status: "done", step: "done", url: r.url });
     }
+    // Code runs from here on: a stranger's code only after the person's click.
+    let trust: "run" | "safe" | "deny" = "run";
+    if (codeGuard) {
+      job.step = "approve";
+      trust = await codeGuard(folder).catch(() => "deny" as const);
+    }
+    if (trust === "deny") return fail("template_not_trusted");
     let command: string;
     if (plan.kind === "node") {
       job.step = "node";
@@ -237,7 +261,7 @@ export function startAuto(folder: string, starter: AutoStarter): AutoJob {
       job.percent = null;
       if (plan.install) {
         job.step = "install";
-        const r = await runToEnd(`${plan.pm} install`, folder, (t) => (job.output = (job.output + t).slice(-6000)));
+        const r = await runToEnd(installCommand(plan.pm, trust === "run"), folder, (t) => (job.output = (job.output + t).slice(-6000)));
         if (r.code !== 0) return fail("install_failed", r.output);
         job.output = "";
       }

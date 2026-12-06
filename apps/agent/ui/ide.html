@@ -15,12 +15,17 @@
   fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
     if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
     // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.
-    ["/ui/monaco/vs/editor/editor.main.css", "/ui/ide.css"].forEach(function (href) {
+    ["/ui/monaco/vs/editor/editor.main.css", "/ui/ide.css", "/ui/brand-icons.css"].forEach(function (href) {
       var css = document.createElement("link");
       css.rel = "stylesheet";
       css.href = href;
       document.head.appendChild(css);
     });
+    // The official logos of the connectors (Extensions › Connectors), before the editor's script uses them.
+    var brand = document.createElement("script");
+    brand.src = "/ui/brand-icons.js";
+    brand.async = false;
+    document.body.appendChild(brand);
     var s = document.createElement("script");
     s.src = "/ui/ide.js";
     document.body.appendChild(s);

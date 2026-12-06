@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { homedir } from "node:os";
-import { catalogModel, GROUP_CUSTOM_PREFIX, groupModel, listFiles, maskSecrets, readTextFile, scanFileName } from "@bitpull/core";
+import { catalogModel, GROUP_CUSTOM_PREFIX, GROUP_PREFIX, groupModel, listFiles, maskSecrets, readTextFile, scanFileName } from "@bitpull/core";
 import { codeIndex } from "./codeindex.js";
 import { preventSleep } from "./awake.js";
 import { hasProjectHooks, hookCommands, loadHooks, type HookEvent, type LoadedHooks } from "./agenthooks.js";
@@ -23,7 +23,6 @@ import { askOpenModel, useOpenModel, ToolError, type AgentContext } from "./tool
 import { expandSkill, frontmatter, listSkills, SkillTrustError } from "./quick.js";
 import { Diagnostics, errorsNote } from "./diagnostics.js";
 import { stats } from "./stats.js";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ToolCall, ToolDef } from "./aitasks.js";
 
 /**
@@ -172,6 +171,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("screenshot") }),
   z.object({ action: z.literal("publish"), provider: z.enum(["bitpull", "cloudflare", "vercel"]) }),
   z.object({ action: z.literal("create_service"), service: z.enum(["supabase", "neon", "upstash"]), instant: z.boolean().optional(), migrate: z.boolean().optional() }),
+  z.object({ action: z.literal("use_connector"), service: z.string().trim().min(1).max(60) }),
   z.object({ action: z.literal("tool"), server: z.string().min(1).max(60), tool: z.string().min(1).max(120), arguments: z.record(z.string(), z.unknown()).default({}) }),
   z.object({ action: z.literal("use_skill"), name: z.string().min(1).max(80), arguments: z.string().max(4000).optional(), file: z.string().max(300).optional() }),
   z.object({
@@ -502,6 +502,7 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"scroll","direction":"down"}
 {"action":"screenshot"}   (a picture of the preview, described to you by a model that sees images)
 {"action":"create_service","service":"supabase"}   (a database: supabase or neon; Redis: upstash. On the person's connected account, or "instant":true for a free temporary neon/upstash one. Keys go to .env.local; you get their names. A new Supabase project also gets every file of supabase/migrations. "migrate":true applies only the new migration files to the Supabase project the folder already has. The person approves.)
+{"action":"use_connector","service":"stripe"}   (an outside service the site or app needs — payments, email, maps, AI, SMS… — from the person's connectors in their BitPull account: its keys go to .env.local, which you cannot read; you get the variable names, public keys also with the framework's prefix (VITE_…, NEXT_PUBLIC_…). Write the code with those names: secret keys only in server code. "not_connected": the person is asked to connect it; go on with the rest and try again later. Use it by yourself whenever a request needs such a service.)
 {"action":"publish","provider":"cloudflare"}   (puts the site on the internet and returns its address; builds it first. provider "bitpull" needs no other account; "cloudflare" or "vercel" use the person's own account. The person approves.)
 {"action":"tool","server":"github","tool":"create_issue","arguments":{"title":"..."}}   (only tools listed in <tools>, when there are any)
 {"action":"use_skill","name":"frontend-design","arguments":"..."}   (loads a skill listed in <skills>: its instructions come back, follow them. "file":"reference.md" reads another file of that skill)
@@ -827,7 +828,7 @@ export const AGENT_TOOLS: ToolDef[] = (() => {
   return Action.options
     .map((o) => {
       const name = (o.shape.action as z.ZodLiteral<string>).value;
-      const parameters = zodToJsonSchema((o as z.AnyZodObject).omit({ action: true }), { $refStrategy: "none" }) as Record<string, unknown>;
+      const parameters = z.toJSONSchema((o as z.ZodObject).omit({ action: true }), { unrepresentable: "any" }) as Record<string, unknown>;
       delete parameters.$schema;
       return { name, description: (docs.get(name) ?? [name]).join("\n").slice(0, 3900), parameters };
     })
@@ -1102,6 +1103,7 @@ export class ProjectManager {
 
   async open(body: unknown) {
     const o = Open.parse(body);
+    o.placement = await this.realPlacement(o);
     const folder = await authorisedFolder(this.ctx.config, o.folder);
     if (!folder) throw new ToolError("project_folder_not_authorised");
     // The project's index starts (or catches up) now, so that the agent's first find_code is quick.
@@ -1401,6 +1403,7 @@ export class ProjectManager {
   /** One answer from the chosen model, outside any agent (code leaves the computer only with the person's yes). */
   private async oneShot(b: unknown, system: string, content: string) {
     const o = OneShot.parse(b);
+    o.placement = await this.realPlacement(o);
     await this.checkPrivacy(o);
     const leaves = !!o.paid || !!o.rented || o.placement !== "mine";
     if (leaves && !o.remoteConfirmed) throw new ToolError("project_needs_remote_confirmation");
@@ -2118,6 +2121,21 @@ export class ProjectManager {
     return r.instructions.map((x) => `<instructions from="shared group ${x.team.replace(/[<>"]/g, "")}">\n${x.text.slice(0, 8000)}\n</instructions>\n`).join("");
   }
 
+  /**
+   * A shared group's model (a group of several people, teamId set) runs on other members' computers: they read
+   * the code and write the answers, so it is never "mine" here (2026-12-05). The session then works as with a
+   * community model: it needs the person's yes, and Auto mode asks before commands, writes and integrations.
+   * A group made only of the person's own computers stays "mine". When the groups cannot be read, a group
+   * model counts as shared (asking once too often is safe; acting without asking is not).
+   */
+  private async realPlacement(o: { model: string; placement: "auto" | "mine" }): Promise<"auto" | "mine"> {
+    if (o.placement !== "mine" || !o.model.startsWith(GROUP_PREFIX)) return o.placement;
+    const groups = await Promise.resolve().then(() => this.ctx.client.groups()).then((r) => r.groups, () => null);
+    if (!groups) return "auto";
+    const same = groups.filter((g) => g.model === o.model);
+    return same.some((g) => g.teamId) && !same.some((g) => !g.teamId) ? "auto" : "mine";
+  }
+
   private async checkPrivacy(o: { model: string; paid?: boolean; rented?: boolean; placement?: string }) {
     const leaves = !!o.paid || !!o.rented || o.placement !== "mine";
     if (!leaves) return;
@@ -2643,6 +2661,8 @@ export class ProjectManager {
       case "publish":
       case "create_service":
         return this.site(s, a);
+      case "use_connector":
+        return this.useConnector(s, a.service);
       case "use_skill":
         return this.useSkill(s, a);
       case "remember":
@@ -2972,6 +2992,40 @@ export class ProjectManager {
     const r = (await useOpenModel(this.ctx, { task: "vision", prompt, fileBytes: [Buffer.from(base64, "base64")], placement: s.placement })) as { content?: string; text?: string; cost?: number };
     s.used.credits += Number(r.cost ?? 0);
     return String(r.content ?? r.text ?? "");
+  }
+
+  // ---- the account's connectors (2026-12-05): the agent attaches them by itself; values never reach it ---------
+
+  private async useConnector(s: Session, service: string) {
+    const deploy = await import("./deploy.js");
+    this.event(s, { kind: "action", action: "use_connector", text: service });
+    try {
+      const r = await deploy.useConnector(s.work, service);
+      await this.log(s, "use_connector", { service, status: r.status });
+      if (r.status === "unknown") return `"${service}" is not a service of BitPull's connectors. Use another name, or ask the person to add it in Connectors (their own API, by name).`;
+      if (r.status === "no_keys") return `${r.name} has no keys for sites: it is an MCP connector for you (the tool action, once the person connects it), not something the site's code uses.`;
+      if (r.status === "not_connected") {
+        // The app shows "Connect <name>" in the chat (pj.note.connector_needed), which opens Connectors.
+        this.event(s, { kind: "notice", code: "connector_needed", text: r.name, action: r.service });
+        return `not_connected: ${r.name} is not connected in the person's BitPull account. They were shown a "Connect ${r.name}" button; write the code with the usual variable names, go on with the rest, and use_connector again when they say it is connected.`;
+      }
+      this.event(s, { kind: "notice", code: "connector_ready", text: r.name });
+      return [
+        `ready: ${r.name}'s keys are in .env.local (you cannot read it; never ask for the values).`,
+        r.server.length ? `Secret keys, for server code only: ${r.server.join(", ")}.` : "",
+        r.public.length ? `Public keys (fine in pages): ${r.public.join(", ")}${r.browser.length ? `; pages read them as ${r.browser.join(", ")}` : ""}.` : "",
+        r.devVars ? "Also written to .dev.vars for the local server." : "",
+        "When published, BitPull sets them on the hosting. A running dev server may need to be served again to read them.",
+      ].filter(Boolean).join(" ");
+    } catch (err) {
+      const code = (err as Error).message;
+      await this.log(s, "use_connector", { service, error: code });
+      if (code === "not_logged_in" || code === "device_login_required") {
+        this.event(s, { kind: "notice", code: "connector_login", text: service });
+        return "failed: this computer is not logged in to BitPull with the app (device login): the person logs in, then try again.";
+      }
+      return `failed: ${maskSecrets(code)}`;
+    }
   }
 
   // ---- publishing and services: outside this computer, so the person always approves ----------------------

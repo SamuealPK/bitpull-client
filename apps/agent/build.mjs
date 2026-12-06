@@ -46,6 +46,9 @@ function uiFiles() {
   out.push(["quick.js", join(here, "ui", "quick.js")]);
   // The model picker of the chats and of Projects.
   out.push(["modelpicker.js", join(here, "ui", "modelpicker.js")]);
+  // The official logos of the connectors (simple-icons and gilbarbara/logos, CC0; scripts/gen-brand-icons.mjs).
+  out.push(["brand-icons.js", join(here, "ui", "brand-icons.js")]);
+  out.push(["brand-icons.css", join(here, "ui", "brand-icons.css")]);
   // The chat's microphone and spoken conversation.
   out.push(["voice.js", join(here, "ui", "voice.js")]);
   // The skills that come with the app (copied to ~/.bitpull/skills the first time, then the person's).
@@ -133,7 +136,7 @@ if (process.argv.includes("--npm")) {
       {
         name: "bitpull",
         version: npmVersion,
-        description: "BitPull (bitpull.cloud): share signed, AI-readable code, computing power and open AI models with AI tools through MCP. CLI and MCP server.",
+        description: "BitPull (bitpull.cloud) CLI and MCP server: AI code editor agent, site builder with live preview, open AI models on your computers, shared code.",
         mcpName: "io.github.SamuealPK/bitpull",
         bin: { bitpull: "bitpull.cjs" },
         files: ["bitpull.cjs", "README.md", "ui", "browser-extension"],

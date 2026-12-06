@@ -378,7 +378,7 @@
     #chat-view.side #chat-backdrop { display:block; position:absolute; inset:0; z-index:14; background:rgba(0,0,0,.45); }
     #chat-picker .sheet, [dir=rtl] #chat-picker .sheet { top:auto; bottom:0; inset-inline-start:0; transform:none; width:100%; border-radius:18px 18px 0 0; max-height:78vh; padding-bottom:max(12px, env(safe-area-inset-bottom)); }
   }
-  /* Opened from the person's phone (bitpull.cloud/app): sized for fingers; the computer's window is unchanged. */
+  /* Opened from the person's phone (app.bitpull.cloud): sized for fingers; the computer's window is unchanged. */
   html.phone body { font-size:16px; }
   html.phone header { padding:8px 10px; gap:8px; }
   html.phone header h1, html.phone select#lang { display:none; }
@@ -1689,7 +1689,7 @@ function domainPanel(x, key) {
         <td style="word-break:break-all"><code>${esc(rec.value)}</code> <button class="secondary" data-domain-copy="${esc(rec.value)}" data-tip="tip.domain.copy">${esc(t("domain.copy"))}</button></td></tr>`).join("")}
     </table><p class="hint">${esc(t("domain.records.hint"))}</p>${d.records.some((rec) => rec.type === "CNAME" && rec.name === "@") ? `<p class="hint">${esc(t("domain.apex"))}</p>` : ""}` : "";
     const zone = d.status === "needs_zone" ? `<p class="hint">${esc(t("domain.zone", { zone: d.zone || d.hostname }))}</p><div class="row"><button class="secondary" data-domain-cfadd="1" data-tip="tip.domain.cfadd">${esc(t("domain.cfadd"))}</button></div>` : "";
-    const error = d.status === "error" && d.error ? `<p class="missing">${esc(t(`domain.err.${d.error}`))}</p>` : "";
+    const error = d.status === "error" && d.error ? `<p class="missing">${esc(t(`domain.err.${d.error}`))}</p>` : d.error === "domain_unverified" ? `<p class="hint">${esc(t("domain.verify"))}</p>` : "";
     const sure = domainConfirm === `${key}|${d.hostname}`;
     return `<div style="margin-top:12px"><strong>${esc(d.hostname)}</strong> · <span class="${cls}">${esc(t(`domain.status.${d.status}`))}</span>
       <p class="hint">${esc(t(`domain.step.${d.status}`))}</p>${zone}${records}${error}
@@ -2395,7 +2395,7 @@ async function loadChatModels() {
   chatModelsList = BPModelPicker.entries(r);
   const community = chatModelsList.filter((m) => m.origin === "net");
   chatStatus = { ...r.status, hasCommunity: community.length > 0, hasPaid: (r.paid || []).length > 0, rentedOn: !!r.rentedOn };
-  const groups = ["own", "net", "rented", "paid"].map((o) => [`mp.origin.${o}`, chatModelsList.filter((m) => m.origin === o)]);
+  const groups = ["own", "team", "net", "rented", "paid"].map((o) => [`mp.origin.${o}`, chatModelsList.filter((m) => m.origin === o)]);
   const html = groups.filter((g) => g[1].length).map(([label, list]) => `<optgroup label="${esc(t(label))}">${list.map((m) => `<option value="${esc(m.key)}"${m.available ? "" : " disabled"}>${esc(m.name)}</option>`).join("")}</optgroup>`).join("");
   const keep = $("chat-model").value;
   if (html !== modelsHtml) { modelsHtml = html; $("chat-model").innerHTML = html; }

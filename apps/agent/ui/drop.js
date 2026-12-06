@@ -154,4 +154,174 @@
     }
     return dialog({ title: t("drop.files.title"), text: t("drop.files") });
   };
+
+  // ---- approvals: a step an AI app asked for through MCP, or the first start of a stranger's code -------
+  // The AI waits; only the person's click here lets it go on. Shown on the dashboard and in Projects alike.
+  const aCss = document.createElement("style");
+  aCss.textContent = `
+  .bp-approvals { position:fixed; right:16px; bottom:16px; z-index:9997; display:flex; flex-direction:column; gap:10px; width:min(440px,calc(100vw - 32px)); }
+  .bp-approvals .bp-drop-card { padding:16px 18px; }
+  .bp-approvals h2 { font-size:16px; }
+  .bp-approvals .bp-drop-path { max-height:140px; overflow:auto; white-space:pre-wrap; }`;
+  document.head.appendChild(aCss);
+  const tray = document.createElement("div");
+  tray.className = "bp-approvals";
+  tray.setAttribute("role", "region");
+  tray.setAttribute("aria-live", "assertive");
+  const shown = new Map();
+  const button = (label, tip, cls, onClick) => {
+    const b = document.createElement("button");
+    if (cls) b.className = cls;
+    b.textContent = t(label);
+    b.dataset.tip = tip;
+    b.title = t(tip);
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  function approvalCard(a) {
+    const card = document.createElement("div");
+    card.className = "bp-drop-card";
+    card.setAttribute("role", "alertdialog");
+    const h = document.createElement("h2");
+    const box = document.createElement("div");
+    box.className = "bp-drop-path";
+    const lines = [];
+    if (a.kind === "template") {
+      h.textContent = t("approve.template.title", { author: a.author || t("approve.template.someone") });
+      box.textContent = a.folder || "";
+      lines.push(t("approve.template.text", { title: a.title || "?" }), t("approve.template.hint"));
+    } else {
+      h.textContent = t("approve.mcp.title", { client: a.client || t("approve.mcp.someone") });
+      const label = t(`act.${a.action}`);
+      box.textContent = `${label === `act.${a.action}` ? a.action : label}\n${a.args || ""}`;
+      lines.push(t("approve.mcp.hint"));
+    }
+    card.append(h, box);
+    for (const line of lines) {
+      const p = document.createElement("p");
+      p.textContent = line;
+      card.append(p);
+    }
+    const msg = document.createElement("div");
+    msg.className = "bp-drop-msg";
+    const row = document.createElement("div");
+    row.className = "bp-drop-row";
+    const answer = (value) => async () => {
+      for (const b of row.querySelectorAll("button")) b.disabled = true;
+      try {
+        await api("/api/approvals/answer", { id: a.id, answer: value });
+        card.remove();
+        shown.delete(a.id);
+      } catch (err) {
+        msg.textContent = err.message === "approval_not_found" ? t("approve.gone") : err.message;
+        setTimeout(() => { card.remove(); shown.delete(a.id); }, 4000);
+      }
+    };
+    if (a.kind === "template") {
+      row.append(
+        button("approve.template.no", "tip.approve.template.no", "", answer("deny")),
+        button("approve.template.scripts", "tip.approve.template.scripts", "", answer("scripts")),
+        button("approve.template.safe", "tip.approve.template.safe", "bp-yes", answer("approve")),
+      );
+    } else {
+      row.append(button("approve.deny", "tip.approve.deny", "", answer("deny")), button("approve.yes", "tip.approve.yes", "bp-yes", answer("approve")));
+    }
+    card.append(msg, row);
+    return card;
+  }
+  async function pollApprovals() {
+    if (document.hidden) return;
+    let list = [];
+    try {
+      const r = await fetch("/api/approvals", { headers: { "x-bitpull-token": token } });
+      if (!r.ok) return;
+      list = (await r.json()).approvals || [];
+    } catch {
+      return;
+    }
+    await ready;
+    const ids = new Set(list.map((a) => a.id));
+    for (const [id, card] of shown) if (!ids.has(id) && !card.querySelector("button:disabled")) { card.remove(); shown.delete(id); }
+    for (const a of list) {
+      if (shown.has(a.id)) continue;
+      const card = approvalCard(a);
+      shown.set(a.id, card);
+      tray.append(card);
+    }
+    if (!tray.isConnected && document.body) document.body.appendChild(tray);
+  }
+  // ---- a browser logged in with the person's account asks to use this computer (app.bitpull.cloud/computers) ----
+  // Nothing is added until the person clicks Allow here; both sides show the same code, made from the browser's key.
+  const asked = new Map();
+  function requestCard(r, enabled) {
+    const card = document.createElement("div");
+    card.className = "bp-drop-card";
+    card.setAttribute("role", "alertdialog");
+    const h = document.createElement("h2");
+    h.textContent = t("remote.ask.title");
+    const box = document.createElement("div");
+    box.className = "bp-drop-path";
+    const when = new Date(r.at).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+    box.textContent = `${r.device || t("remote.ask.browser")}\n${t("remote.ask.code", { code: r.code })}`;
+    card.append(h, box);
+    for (const line of [t("remote.ask.text", { time: when }), enabled ? "" : t("remote.ask.off")].filter(Boolean)) {
+      const p = document.createElement("p");
+      p.textContent = line;
+      card.append(p);
+    }
+    const msg = document.createElement("div");
+    msg.className = "bp-drop-msg";
+    const row = document.createElement("div");
+    row.className = "bp-drop-row";
+    const answer = (allow) => async () => {
+      for (const b of row.querySelectorAll("button")) b.disabled = true;
+      const gone = () => setTimeout(() => { card.remove(); asked.delete(r.id); }, 4000);
+      try {
+        const res = await api("/api/remote/requests/answer", { id: r.id, allow });
+        if (allow && !res.delivered) { msg.textContent = t("remote.ask.late"); return gone(); }
+        card.remove();
+        asked.delete(r.id);
+      } catch (err) {
+        msg.textContent = err.message === "request_not_found" ? t("remote.ask.late") : err.message;
+        gone();
+      }
+    };
+    row.append(
+      button("remote.ask.deny", "tip.remote.ask.deny", "", answer(false)),
+      enabled ? button("remote.ask.allow", "tip.remote.ask.allow", "bp-yes", answer(true)) : button("remote.ask.allow.on", "tip.remote.ask.allow.on", "bp-yes", answer(true)),
+    );
+    card.append(msg, row);
+    return card;
+  }
+  async function pollRequests() {
+    if (document.hidden) return;
+    let data;
+    try {
+      const r = await fetch("/api/remote/requests", { headers: { "x-bitpull-token": token } });
+      if (!r.ok) return;
+      data = await r.json();
+    } catch {
+      return;
+    }
+    await ready;
+    const list = data.requests || [];
+    const ids = new Set(list.map((x) => x.id));
+    for (const [id, card] of asked) if (!ids.has(id) && !card.querySelector("button:disabled")) { card.remove(); asked.delete(id); }
+    for (const x of list) {
+      if (asked.has(x.id)) continue;
+      const card = requestCard(x, !!data.enabled);
+      asked.set(x.id, card);
+      tray.append(card);
+    }
+    if (!tray.isConnected && document.body) document.body.appendChild(tray);
+  }
+
+  if (token) {
+    pollApprovals();
+    setInterval(pollApprovals, 2000);
+    document.addEventListener("visibilitychange", pollApprovals);
+    pollRequests();
+    setInterval(pollRequests, 2000);
+    document.addEventListener("visibilitychange", pollRequests);
+  }
 })();

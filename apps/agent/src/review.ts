@@ -163,8 +163,20 @@ const ghJson = (args: string[], body: unknown, cwd: string) =>
     p.stdin.end(JSON.stringify(body));
   });
 
+declare const __BITPULL_VERSION__: string | undefined;
+
+/**
+ * The BitPull the workflow runs: exactly the version that wrote it. The job holds BITPULL_TOKEN and a token that can
+ * comment on pull requests, so it must not take whatever is published next on npm; the person moves to a newer
+ * version on purpose by changing the number in the file.
+ */
+export function ciPackage(version = typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev"): string {
+  return /^\d+\.\d+\.\d+$/.test(version) ? `bitpull@${version}` : "bitpull@latest";
+}
+
 /** A GitHub Actions workflow that reviews every pull request with BitPull. */
 export const CI_WORKFLOW = `# BitPull reviews every pull request: comments on the lines, with the model you choose.
+# Runs ${ciPackage()}, the version that wrote this file: change the number to update it.
 # Needs two settings in the repository (Settings › Secrets and variables › Actions):
 #   secret BITPULL_TOKEN  — a robot token from bitpull.cloud/account (Robots)
 #   variable BITPULL_MODEL — optional, a model name from "bitpull models" (default: the first one)
@@ -186,7 +198,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npx -y bitpull review --pr \${{ github.event.pull_request.number }} --post --yes \${{ vars.BITPULL_MODEL && format('--model "{0}"', vars.BITPULL_MODEL) || '' }}
+      - run: npx -y ${ciPackage()} review --pr \${{ github.event.pull_request.number }} --post --yes \${{ vars.BITPULL_MODEL && format('--model "{0}"', vars.BITPULL_MODEL) || '' }}
         env:
           BITPULL_TOKEN: \${{ secrets.BITPULL_TOKEN }}
           GH_TOKEN: \${{ github.token }}

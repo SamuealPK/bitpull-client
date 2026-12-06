@@ -209,7 +209,10 @@ export function vscodiumDoor(o: { inner: () => number; token: () => string; secr
     req.pipe(up);
   });
   server.on("upgrade", (req, socket, head) => {
-    if (!allowed(req)) return socket.destroy();
+    // A WebSocket comes from the editor's own page: another site in the browser cannot open one here.
+    const origin = req.headers.origin;
+    const sameSite = !origin || okHost(origin.replace(/^http:\/\//, ""), o.port());
+    if (!allowed(req) || !sameSite) return socket.destroy();
     const up = net.connect(o.inner(), "127.0.0.1", () => {
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (let i = 0; i < req.rawHeaders.length; i += 2) {

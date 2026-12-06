@@ -83,11 +83,26 @@ const frame = (type: number, conn: number, data: Buffer = Buffer.alloc(0)) => {
 export type TunnelLink = "direct" | "server";
 
 /** Addresses of a local network, also a cable or a private VPN. Never a public one. */
+/**
+ * A private network address (home or office network, or a shared one such as Tailscale's 100.64/10):
+ * the only kind a direct link uses. Never this computer itself (127/8), link-local (169.254/16),
+ * 0.0.0.0, multicast or broadcast, so a group member cannot make the host knock on its own services.
+ */
+export function isLanAddress(host: string): boolean {
+  if (!net.isIPv4(host)) return false;
+  const [a, b] = host.split(".").map(Number) as [number, number];
+  if (a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
 export function localAddresses(): string[] {
   const out: string[] = [];
   for (const list of Object.values(networkInterfaces())) {
     for (const a of list ?? []) {
-      if (a.family === "IPv4" && !a.internal && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a.address)) out.push(a.address);
+      if (a.family === "IPv4" && !a.internal && isLanAddress(a.address)) out.push(a.address);
     }
   }
   return out.slice(0, 8);
@@ -340,6 +355,8 @@ export async function startTunnel(o: TunnelOptions): Promise<{ port: number; sto
   const tryDirect = async (offered: unknown, mine: number) => {
     const addresses = (Array.isArray(offered) ? (offered as { host: unknown; port: unknown }[]) : [])
       .filter((a) => typeof a?.host === "string" && net.isIPv4(a.host) && Number.isInteger(a.port) && (a.port as number) > 0 && (a.port as number) < 65536)
+      // Only private network addresses. `directRoute` exists for tests, which decide the route themselves.
+      .filter((a) => !!o.directRoute || isLanAddress(a.host as string))
       .slice(0, 8) as { host: string; port: number }[];
     const results = await Promise.all(addresses.map((a) => dial(o.directRoute?.(a) ?? a, mine)));
     if (mine !== session) return;

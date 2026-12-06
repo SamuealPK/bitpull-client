@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { arch, platform } from "node:os";
@@ -20,12 +20,19 @@ export const LEMONADE_VERSION = "2026.44.1";
 // Tests use their own port, so a real Lemonade running on the same computer is never touched.
 const PORT = Number(process.env.BITPULL_LEMONADE_PORT) || 13355;
 
-export function lemonadeAsset(os = platform(), cpu = arch()): { url: string; file: string } | null {
+/** SHA-256 of each archive of LEMONADE_VERSION, from the release on GitHub: a changed file is refused. */
+const LEMONADE_SHA256: Record<string, string> = {
+  "macos-arm64.tar.gz": "204e436477c6391f503baf245828251eb0007e91a204e7196fd87887df385017",
+  "windows-x64.zip": "7ff6c5d6ab612c33690411a7e53d6d0dd62eb515a073375c35015b0778a5a344",
+  "ubuntu-x64.tar.gz": "16f156a7f44a32b20936e76019b24dbccc7b82e60a3acea12e8614da8bca8e90",
+};
+
+export function lemonadeAsset(os = platform(), cpu = arch()): { url: string; file: string; sha256: string } | null {
   const name =
     os === "darwin" && cpu === "arm64" ? "macos-arm64.tar.gz" : os === "win32" && cpu === "x64" ? "windows-x64.zip" : os === "linux" && cpu === "x64" ? "ubuntu-x64.tar.gz" : null;
   if (!name) return null;
   const file = `lemonade-embeddable-${LEMONADE_VERSION}-${name}`;
-  return { url: `https://github.com/lemonade-sdk/lemonade/releases/download/v${LEMONADE_VERSION}/${file}`, file };
+  return { url: `https://github.com/lemonade-sdk/lemonade/releases/download/v${LEMONADE_VERSION}/${file}`, file, sha256: LEMONADE_SHA256[name]! };
 }
 
 export const lemonadeDir = () => join(bitpullHome(), "runtimes", "lemonade");
@@ -59,11 +66,17 @@ export async function installLemonade(onProgress: (p: Progress) => void): Promis
   const total = Number(res.headers.get("content-length") ?? 0);
   let received = 0;
   const body = Readable.fromWeb(res.body as never);
+  const hash = createHash("sha256");
   body.on("data", (c: Buffer) => {
+    hash.update(c);
     received += c.length;
     if (total) onProgress({ progress: Math.round((received / total) * 100), detail: "downloading" });
   });
   await pipeline(body, createWriteStream(archive));
+  if (hash.digest("hex") !== asset.sha256) {
+    await rm(dir, { recursive: true, force: true });
+    throw new Error("The downloaded Lemonade file does not match the official one: it was not installed.");
+  }
   onProgress({ detail: "unpacking" });
   // bsdtar (macOS, Windows 10+) and GNU tar both unpack .tar.gz; bsdtar also unpacks .zip on Windows.
   await run("tar", ["-xf", archive, "-C", dir]);

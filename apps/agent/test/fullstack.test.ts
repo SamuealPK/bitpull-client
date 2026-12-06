@@ -45,13 +45,15 @@ async function app() {
   };
   const worker = (await import(join(dir, "server", "index.js"))).default as { fetch: (r: Request, e: typeof env) => Promise<Response> };
   const ORIGIN = "https://shop-ab12.bitpull-sites.workers.dev";
-  const call = async (path: string, o: { method?: string; body?: unknown; cookie?: string; origin?: string } = {}) => {
+  const call = async (path: string, o: { method?: string; body?: unknown; cookie?: string; origin?: string; base?: string } = {}) => {
+    const base = o.base ?? ORIGIN;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (o.cookie) headers.cookie = o.cookie;
-    if (o.method && o.method !== "GET") headers.origin = o.origin ?? ORIGIN;
-    const res = await worker.fetch(new Request(`${ORIGIN}${path}`, { method: o.method ?? "GET", headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), env);
-    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
-    return { status: res.status, body: (await res.clone().json().catch(() => null)) as any, cookie, location: res.headers.get("location") };
+    if (o.method && o.method !== "GET") headers.origin = o.origin ?? base;
+    const res = await worker.fetch(new Request(`${base}${path}`, { method: o.method ?? "GET", headers, body: o.body === undefined ? undefined : JSON.stringify(o.body) }), env);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    const cookie = setCookie.split(";")[0]!;
+    return { status: res.status, body: (await res.clone().json().catch(() => null)) as any, cookie, setCookie, location: res.headers.get("location") };
   };
   const token = (payload: object) => {
     const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -74,7 +76,13 @@ describe("App with BitPull backend: the template's server", () => {
     expect((await a.call("/auth/signup", { method: "POST", body: { email: "x", password: "12345678" } })).status).toBe(400);
     const ann = await a.call("/auth/signup", { method: "POST", body: { email: "Ann@Example.com", password: "a-good-password" } });
     expect(ann.status).toBe(200);
-    expect(ann.cookie).toMatch(/^bp_session=/);
+    // Only this exact site can set its sign-in cookie: sites hosted side by side cannot plant one for it.
+    expect(ann.cookie).toMatch(/^__Host-bp_session=/);
+    expect(ann.setCookie).toMatch(/; Path=\/;.*Secure/);
+    expect(ann.setCookie).not.toMatch(/Domain/i);
+    const planted = `bp_session=${ann.cookie.split("=")[1]}`;
+    expect((await a.call("/auth/me", { cookie: planted })).body.user).toBeNull();
+    expect((await a.call("/auth/me", { cookie: `x${ann.cookie}` })).body.user).toBeNull();
     expect((await a.call("/auth/signup", { method: "POST", body: { email: "ann@example.com", password: "another-one-1" } })).status).toBe(409);
     expect((await a.call("/auth/signin", { method: "POST", body: { email: "ann@example.com", password: "wrong-password" } })).status).toBe(401);
     const again = await a.call("/auth/signin", { method: "POST", body: { email: "ann@example.com", password: "a-good-password" } });
@@ -96,6 +104,11 @@ describe("App with BitPull backend: the template's server", () => {
     // Too many wrong passwords: a pause.
     for (let i = 0; i < 10; i++) await a.call("/auth/signin", { method: "POST", body: { email: "bob@example.com", password: "nope-nope" } });
     expect((await a.call("/auth/signin", { method: "POST", body: { email: "bob@example.com", password: "bobs-password" } })).status).toBe(429);
+    // While building on http://localhost (no HTTPS) the plain name works, without Secure.
+    const dev = await a.call("/auth/signin", { method: "POST", body: { email: "ann@example.com", password: "a-good-password" }, base: "http://localhost:8787" });
+    expect(dev.cookie).toMatch(/^bp_session=/);
+    expect(dev.setCookie).not.toMatch(/Secure/);
+    expect((await a.call("/auth/me", { cookie: dev.cookie, base: "http://127.0.0.1:8787" })).body.user.email).toBe("ann@example.com");
     // Pages are the site's own files.
     expect((await a.call("/")).status).toBe(200);
   });

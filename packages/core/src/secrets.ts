@@ -36,7 +36,7 @@ const RULES: Rule[] = [
 const PLACEHOLDER = /^(?:x+|\*+|\.+|changeme|change-me|example|your[_-].*|<.*>|\$\{.*\}|placeholder|dummy|test|password|secret)$/i;
 
 const SENSITIVE_FILES = picomatch(
-  ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa", "**/id_ed25519", "**/.npmrc"],
+  ["**/.env", "**/.env.*", "**/.dev.vars", "**/.dev.vars.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_rsa", "**/id_ed25519", "**/.npmrc"],
   { dot: true },
 );
 

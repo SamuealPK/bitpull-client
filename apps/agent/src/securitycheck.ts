@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { scanPublished as scanText, type PublishFinding as Finding } from "@bitpull/core";
+import { scanEnv, scanMigrations, scanPublished as scanText, type PublishFinding as Finding } from "@bitpull/core";
 import { ToolError } from "./tools.js";
 
-export { scanText };
+// The rules live in @bitpull/core (securityscan.ts), shared with Crea con BitPull's security check.
+export { scanEnv, scanMigrations, scanText };
 
 /**
  * The security check before publishing (as Lovable's "security scan"): what would put the person's site,
@@ -27,39 +28,6 @@ export const describe = (f: Finding) => `${f.code}${f.file ? ` in ${f.file}${f.l
 const TEXT_FILE = /\.(?:html?|js|mjs|cjs|jsx|ts|tsx|json|css|txt|xml|svg|map|md|vue|svelte|astro|php|py|rb|env|ya?ml|toml|ini|cfg|conf)$/i;
 const MAX_SCAN = 3 * 1024 * 1024;
 const MAX_FINDINGS = 40;
-
-const PUBLIC_PREFIX = /^(?:VITE_|NEXT_PUBLIC_|PUBLIC_|REACT_APP_|EXPO_PUBLIC_|NUXT_PUBLIC_|GATSBY_)/;
-const SECRET_NAME = /SECRET|SERVICE_ROLE|PRIVATE|PASSWORD|PASSWD|_SK\b|STRIPE_SK|ADMIN_KEY|DATABASE_URL/;
-
-/** Variables that the build puts in the browser's code, with names of secrets. */
-export function scanEnv(rel: string, text: string): Finding[] {
-  const out: Finding[] = [];
-  text.split("\n").forEach((l, i) => {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(l);
-    if (m && PUBLIC_PREFIX.test(m[1]!) && SECRET_NAME.test(m[1]!)) out.push({ level: "block", code: "secret_in_public_variable", file: rel, line: i + 1, detail: m[1] });
-  });
-  return out;
-}
-
-/** Supabase tables that anyone with the public key could read or change. */
-export function scanMigrations(files: { rel: string; text: string }[]): Finding[] {
-  const sql = files.map((f) => f.text.replace(/--[^\n]*/g, "")).join("\n");
-  const out: Finding[] = [];
-  const created = new Map<string, string>();
-  for (const f of files)
-    for (const m of f.text.replace(/--[^\n]*/g, "").matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:"?(\w+)"?\.)?"?(\w+)"?/gi)) {
-      // Only the public schema is reachable with the site's public key.
-      if (!m[1] || m[1].toLowerCase() === "public") created.set(m[2]!.toLowerCase(), f.rel);
-    }
-  for (const [table, rel] of created) {
-    const rls = new RegExp(`alter\\s+table\\s+(?:only\\s+)?(?:"?public"?\\.)?"?${table}"?\\s+enable\\s+row\\s+level\\s+security`, "i");
-    if (!rls.test(sql)) out.push({ level: "block", code: "table_without_row_level_security", file: rel, detail: table });
-  }
-  for (const f of files)
-    for (const m of f.text.matchAll(/create\s+policy\s+"?([^"\n]+?)"?\s+on\s+(?:"?public"?\.)?"?(\w+)"?[^;]*?for\s+(update|delete|all)[^;]*?using\s*\(\s*true\s*\)/gi))
-      out.push({ level: "warn", code: "policy_open_to_everyone", file: f.rel, detail: `${m[2]} ${m[3]!.toLowerCase()}` });
-  return out;
-}
 
 async function walk(dir: string, rel = "", out: { rel: string; abs: string; size: number }[] = []) {
   for (const e of await readdir(join(dir, rel), { withFileTypes: true }).catch(() => [])) {

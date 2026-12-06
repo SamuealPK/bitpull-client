@@ -72,6 +72,11 @@ async def main():
     assert ann.status == 200, ann.body
     assert (await call("/auth/signin", "POST", {"email": "ann@example.com", "password": "nope-nope"})).status == 401
     a = cookie(ann)
+    # Only this exact site can set its sign-in cookie; a plain "bp_session" planted by a neighbour is ignored.
+    full = ann.headers["set-cookie"]
+    assert a.startswith("__Host-bp_session=") and "Secure" in full and "Domain" not in full and "Path=/" in full, full
+    planted = "bp_session=" + a.split("=", 1)[1]
+    assert json.loads((await call("/auth/me", cookie=planted)).body)["user"] is None
     assert (await call("/api/notes", "POST", {"text": "buy flour"}, a)).status == 200
     assert (await call("/api/notes", "POST", {"text": "spam"}, a, "https://evil.example")).status == 403
     bob = cookie(await call("/auth/signup", "POST", {"email": "bob@example.com", "password": "bobs-password"}))

@@ -73,7 +73,8 @@ export async function uploadFile(key: Buffer, local: string, file: NewFile, fetc
 /** Downloads and decrypts a file into `dest`. A missing, altered or moved part fails the download. */
 export async function downloadFile(key: Buffer, urls: string[], ref: Pick<JobFileRef, "id" | "bytes" | "partBytes" | "sha256">, dest: string, fetcher: typeof fetch = fetch): Promise<void> {
   await mkdir(dirname(dest), { recursive: true });
-  const fh = await open(dest, "w");
+  // "wx": never replaces an existing file, nor follows a link already there.
+  const fh = await open(dest, "wx");
   try {
     const hashes: Buffer[] = new Array(urls.length);
     await pool(urls.length, async (n) => {

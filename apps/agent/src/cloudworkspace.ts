@@ -12,7 +12,7 @@ import { CoordinatorClient } from "./client.js";
 /**
  * "BitPull in the browser" (owner's decision, 2026-12-02): the whole app — Projects, the agent, terminal,
  * chat, preview, publishing — on a machine BitPull rents for the person, paid with bought credits, used
- * from any browser at bitpull.cloud/app with nothing to install.
+ * from any browser at app.bitpull.cloud with nothing to install.
  *
  * It is BitPull's own app on that machine, joined to the browser with the same encrypted channel as a phone
  * (remote.ts): the machine prepares the pairing link and the person's browser, logged in to BitPull,

@@ -1,4 +1,4 @@
-import { createECDH, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual, createCipheriv, createDecipheriv } from "node:crypto";
+import { createECDH, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual, createCipheriv, createDecipheriv } from "node:crypto";
 import { hostname } from "node:os";
 import WebSocket from "ws";
 import qrcode from "qrcode-generator";
@@ -38,6 +38,12 @@ const PAIR_MINUTES = 10;
 const INFO = Buffer.from("bitpull-remote-v1");
 /** Most one response may carry in one message, before it is split. */
 const CHUNK = 512 * 1024;
+
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const t = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
+  });
 
 const b64url = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -88,6 +94,25 @@ export function pairingLink(site: string, nodeId: string, computerPub: string, s
   return `${site.replace(/\/$/, "")}/app#pair=${b64url(data)}`;
 }
 
+/**
+ * The short code a browser's request shows on both sides (the browser's page and this computer's prompt):
+ * made from the browser's public key, so the person can see that the key this computer adds is that browser's.
+ */
+export function pairCode(pub: string): string {
+  const n = createHash("sha256").update(Buffer.from(pub, "base64")).digest().readUInt32BE(0) % 1_000_000;
+  const s = String(n).padStart(6, "0");
+  return `${s.slice(0, 3)} ${s.slice(3)}`;
+}
+
+/** A browser of the same account asking to use this computer, waiting for the person's answer here. */
+export interface RemoteRequest {
+  id: string;
+  pub: string;
+  device: string;
+  at: string;
+  until: string;
+}
+
 /** The link as a QR code, in SVG. */
 export function qrSvg(text: string): string {
   const qr = qrcode(0, "M");
@@ -98,7 +123,17 @@ export function qrSvg(text: string): string {
 
 /** Paths a phone may never reach: pairing and phone settings are changed only on the computer itself. */
 // What is dropped on the computer's window is the person at that computer: a phone cannot tell it.
-export const remoteBlocked = (path: string) => !path.startsWith("/") || path.startsWith("//") || /^\/api\/(remote|drop)(\/|$|\?)/.test(path);
+// The check runs on the path as the local server will read it ("/./api/remote", "/%2e/api/drop"…).
+export const remoteBlocked = (path: string) => {
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return true;
+  let clean: string;
+  try {
+    clean = decodeURIComponent(new URL(path, "http://127.0.0.1").pathname);
+  } catch {
+    return true;
+  }
+  return /(^|\/)\.\.?(\/|$)/.test(clean) || /^\/+api\/+(remote|drop)(\/|$)/i.test(clean);
+};
 
 type FromPhone =
   | { t: "http"; id: number; method: string; path: string; body?: string; ct?: string }
@@ -117,6 +152,8 @@ export interface RemoteOptions {
   wsUrl?: () => string;
   /** How often a silent connection is checked (tests use less). */
   keepaliveMs?: number;
+  /** The server's requests are fetched with this (tests). */
+  fetch?: typeof fetch;
 }
 
 /** Keeps a connection to the server while phone control is on, and serves the phone on it. */
@@ -127,6 +164,9 @@ export class RemoteControl {
   private pairing: { secret: Buffer; until: number; name: string } | null = null;
   /** The phone connected now, if any. */
   connected: string | null = null;
+  /** Browsers of the same account asking to use this computer, as the server listed them last. */
+  private requests: RemoteRequest[] = [];
+  private watching: AbortController | null = null;
 
   constructor(private o: RemoteOptions) {}
 
@@ -167,6 +207,94 @@ export class RemoteControl {
     // A removed phone that is connected now is cut off at once.
     if (this.connected === id) this.ws?.close(4003, "removed");
     return this.status();
+  }
+
+  /**
+   * Browsers logged in with the same account ask to use this computer ("Use this computer" on
+   * app.bitpull.cloud/computers): the server keeps the request two minutes and this computer waits for it
+   * with one long request at a time. Nothing is added until the person answers here (answerRequest).
+   * It runs whether phone access is on or off: the prompt can turn it on with the same click.
+   */
+  watchRequests(opts: { retryMs?: number; waitS?: number } = {}) {
+    if (this.watching) return;
+    const ctl = new AbortController();
+    this.watching = ctl;
+    const doFetch = this.o.fetch ?? fetch;
+    void (async () => {
+      while (!ctl.signal.aborted) {
+        const cfg = this.o.config();
+        if (!cfg.token || !cfg.nodeId) {
+          this.requests = [];
+          await pause(opts.retryMs ?? 30_000, ctl.signal);
+          continue;
+        }
+        try {
+          const seen = this.requests.map((r) => r.id).join(",");
+          const timer = AbortSignal.timeout(((opts.waitS ?? 25) + 15) * 1000);
+          const res = await doFetch(`${cfg.coordinatorUrl.replace(/\/$/, "")}/v1/nodes/${encodeURIComponent(cfg.nodeId)}/remote-requests?wait=${opts.waitS ?? 25}&seen=${encodeURIComponent(seen)}`, {
+            headers: { authorization: `Bearer ${cfg.token}` },
+            signal: AbortSignal.any([ctl.signal, timer]),
+          });
+          if (!res.ok) throw new Error(String(res.status));
+          const list = ((await res.json()) as { requests?: RemoteRequest[] }).requests ?? [];
+          this.requests = list.filter((r) => typeof r.id === "string" && typeof r.pub === "string").slice(0, 5);
+        } catch {
+          // An older server without these routes, no network, a logout: tried again later.
+          await pause(opts.retryMs ?? 30_000, ctl.signal);
+        }
+      }
+    })();
+  }
+
+  stopWatching() {
+    this.watching?.abort();
+    this.watching = null;
+    this.requests = [];
+  }
+
+  /** What the prompt on this computer shows: which browser, when, its code, and whether phone access is on. */
+  pendingRequests() {
+    const now = Date.now();
+    return {
+      enabled: this.settings.enabled,
+      requests: this.requests.filter((r) => Date.parse(r.until) > now).map((r) => ({ id: r.id, device: r.device, at: r.at, until: r.until, code: pairCode(r.pub) })),
+    };
+  }
+
+  /**
+   * The person's answer, given on this computer. Allowed: the browser's key is added as a phone (what a
+   * scanned code adds), phone access is turned on if it was off, and the browser gets this computer's public
+   * key and name (what the code carries; its secret is not needed, the person approved here).
+   */
+  async answerRequest(id: string, allow: boolean) {
+    const r = this.requests.find((x) => x.id === id);
+    if (!r) throw new Error("request_not_found");
+    const cfg = this.o.config();
+    let body: Record<string, unknown> = { allow: false };
+    const phoneId = randomUUID();
+    if (allow) {
+      if (Buffer.from(r.pub, "base64").length !== 65) throw new Error("invalid_key");
+      if (!this.settings.enabled) await this.setEnabled(true);
+      const remote = cfg.remote!;
+      remote.phones = [...remote.phones.filter((p) => p.pub !== r.pub), { id: phoneId, name: r.device.slice(0, 60) || "Browser", pub: r.pub, added: new Date().toISOString() }].slice(-10);
+      await this.o.save();
+      body = { allow: true, pub: remote.pub, name: hostname().slice(0, 60) };
+    }
+    this.requests = this.requests.filter((x) => x.id !== id);
+    const res = await (this.o.fetch ?? fetch)(`${cfg.coordinatorUrl.replace(/\/$/, "")}/v1/nodes/${encodeURIComponent(cfg.nodeId)}/remote-requests/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    // The browser gave up meanwhile (or the two minutes passed): the key it never learned is taken off again.
+    if (!res?.ok) {
+      if (allow && cfg.remote) {
+        cfg.remote.phones = cfg.remote.phones.filter((p) => p.id !== phoneId);
+        await this.o.save();
+      }
+      return { ok: false, delivered: false, ...this.status() };
+    }
+    return { ok: true, delivered: true, ...this.status() };
   }
 
   start() {

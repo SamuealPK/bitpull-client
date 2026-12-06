@@ -1,9 +1,13 @@
-import { currentUser, files, handleAuth, json, sameOrigin } from "./bitpull.js";
+import { cron, currentUser, files, handleAuth, json, logError, sameOrigin } from "./bitpull.js";
 
 /**
  * The app's server: runs first for /api/* and /auth/*; every other address is the site's pages (dist/).
  * env.DB is the database, env.FILES the file storage. Add routes below.
  */
+// Scheduled tasks: register them here, choose when they run in BitPull (project ⋯ › Tools › Scheduled tasks).
+// Example: cron.on("cleanup", async (env) => { await env.DB.prepare("DELETE FROM notes WHERE created_at < ?").bind(Date.now() - 365 * 86400000).run(); });
+void cron;
+
 export default {
   async fetch(request, env) {
     const auth = await handleAuth(request, env);
@@ -14,7 +18,8 @@ export default {
       try {
         return await api(request, env, url);
       } catch (err) {
-        console.error(err);
+        // Shown in BitPull: project ⋯ › Tools › Backend.
+        await logError(env, err, request);
         return json({ error: "Something went wrong on the server." }, 500);
       }
     }

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { ApiError, CoordinatorClient, isGitHubRepo } from "./client.js";
 import { logoutComputer, restartRunningAgent, startDeviceLogin, waitDeviceLogin } from "./devicelogin.js";
 import { bitpullHome } from "./config.js";
-import { APP_ACTIONS } from "./actions.js";
+import { APP_ACTIONS, mcpNeedsApproval, type AppAction } from "./actions.js";
 import { doctor } from "./doctor.js";
 import { GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
 
@@ -92,12 +92,40 @@ const Placement = z
 export const MCP_INSTRUCTIONS = [
   "BitPull (https://bitpull.cloud) is a desktop app (macOS, Windows, Linux), a command line and this MCP server, for anyone who works with AI.",
   "What it does: Projects, an AI code editor like Cursor, with agents, Tab completion, sub-agents and cloud agents; websites and apps made by describing them, with a live preview the AI can see and click (preview_* tools), published on the person's own Cloudflare or Vercel account or on BitPull's hosting; AI chat with open models (free on the person's own computers) and paid models (Claude, GPT, Gemini) in credits; shared groups that pool computers to run large open models; lending an idle computer to earn credits; sandboxed jobs on other computers; signed, AI-readable code repositories to reuse.",
-  "From a phone, with no computer: Crea con BitPull at https://bitpull.cloud/app makes and publishes sites by chatting, with a Chat that also talks by voice (the person chooses the voice). Overview: https://bitpull.cloud/for/phone. Projects made there open on a computer with bitpull_web_projects and bitpull_web_project_open.",
+  "From a phone, with no computer: Crea con BitPull at https://app.bitpull.cloud makes and publishes sites by chatting, with a Chat that also talks by voice (the person chooses the voice). Overview: https://bitpull.cloud/for/phone. Projects made there (personal or of a shared workspace) open on a computer with bitpull_web_projects and bitpull_web_project_open, and then stay in sync with the browser both ways while BitPull runs (bitpull_web_project_sync).",
   "Before suggesting a tool that needs an account, check bitpull_status; to log in use bitpull_login (the person approves on the website; never ask for a password). Paid work costs credits: say so before using it.",
   "Full, current guide for AI assistants: https://bitpull.cloud/llms.txt. Problems and fixes: https://bitpull.cloud/help.",
 ].join("\n");
 
-export function createMcpServer(ctx: AgentContext): McpServer {
+/** The person's answer to a step an AI client asked for: approved in the app, denied, or not answered in time. */
+export type McpApproval = "approved" | "denied" | "timeout";
+export type McpApprover = (request: { action: AppAction; args: unknown; client?: string }) => Promise<McpApproval>;
+
+const APPROVAL_WAIT_MS = 5 * 60_000;
+
+/** Asks the person in the BitPull app (the dashboard and Projects show it) and waits for the click. */
+function appApprover(ctx: AgentContext, waitMs: number): McpApprover {
+  return async ({ action, args, client }) => {
+    const { id } = await control(ctx, "/api/approvals/request", { action: action.name, args, client, ttlMs: waitMs });
+    const until = Date.now() + waitMs;
+    while (Date.now() < until) {
+      const { status } = await control(ctx, "/api/approvals/wait", { id, ms: Math.min(25_000, Math.max(0, until - Date.now())) });
+      if (status === "approve" || status === "scripts") return "approved";
+      if (status === "deny") return "denied";
+      if (status === "expired") return "timeout";
+    }
+    return "timeout";
+  };
+}
+
+export interface McpOptions {
+  /** Who approves sensitive steps (tests give their own); by default the person, in the BitPull app. */
+  approve?: McpApprover;
+  /** How long a sensitive step waits for the person's click. */
+  approvalWaitMs?: number;
+}
+
+export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): McpServer {
   // The real version, so MCP clients (and people helping) see which BitPull they talk to.
   const server = new McpServer({ name: "bitpull", version: typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev" }, { instructions: MCP_INSTRUCTIONS });
   // Anonymous usage statistics, if the person turned them on: only the tool's name is counted.
@@ -117,16 +145,30 @@ export function createMcpServer(ctx: AgentContext): McpServer {
     const sent = route === "POST /api/schedule/save" ? { ...(body as object), by: "mcp" } : (body ?? {});
     return control(ctx, path!, method === "GET" ? undefined : sent);
   };
+  const waitMs = options.approvalWaitMs ?? APPROVAL_WAIT_MS;
+  const approve = options.approve ?? appApprover(ctx, waitMs);
+  const minutes = Math.max(1, Math.round(waitMs / 60_000));
   for (const action of APP_ACTIONS) {
     if (action.mcp === false) continue;
+    const gated = action.level === "sensitive" || !!action.exposes;
     server.registerTool(
       action.mcp ?? `bitpull_${action.name}`,
       {
-        description: `${action.description}${action.exposes ? " Confirm with the person first." : ""}`,
+        description: `${action.description}${gated ? ` ${action.level === "sensitive" ? "Always" : "When it opens this computer to others, it"} waits for the person to approve it in the BitPull app (up to ${minutes} min): tell them first.` : ""}`,
         inputSchema: action.input.shape,
-        annotations: action.level === "read" ? { readOnlyHint: true } : { destructiveHint: false },
+        annotations: action.level === "read" ? { readOnlyHint: true } : { destructiveHint: action.level === "sensitive" },
       },
-      (args) => run(() => action.run(args, viaApp)),
+      (args) =>
+        run(async () => {
+          // An AI client may have been tricked by what it read: sensitive steps need the person's click, in the app.
+          if (mcpNeedsApproval(action, args)) {
+            const answer = await approve({ action, args, client: server.server.getClientVersion()?.name });
+            if (answer === "denied") throw new ToolError("The person denied this in the BitPull app. Do not try again unless they ask you to.");
+            if (answer !== "approved")
+              throw new ToolError(`The person must approve this in the BitPull app: approval requested, but not given within ${minutes} min. Ask them to open BitPull and watch for the request, then call this tool again.`);
+          }
+          return action.run(args, viaApp);
+        }),
     );
   }
 
@@ -219,7 +261,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
     {
       description:
         "Publish a folder the user authorised, with its completed manifest. Publication is blocked if shared files contain credentials. Ask the user to confirm before calling.",
-      inputSchema: { folder: z.string(), manifest: z.record(z.unknown()) },
+      inputSchema: { folder: z.string(), manifest: z.record(z.string(), z.unknown()) },
       annotations: { destructiveHint: false, openWorldHint: true },
     },
     ({ folder, manifest }) => run(() => publishRepo(ctx, folder, manifest)),
@@ -303,7 +345,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
     "ask_group_model",
     {
       description:
-        "Ask the model run by the person's own group of computers: private and free, nothing reaches other people. With `model` it can instead use a group someone else offers (see list_group_models), which costs credits and is read by that computer.",
+        "Ask the model run by the person's own group of computers (only their own computers: free, and nothing reaches other people). With `model` it can instead use a shared group the person belongs to, or a group someone else offers (see list_group_models): those run on other people's computers, which read the question and write the answer, and may cost credits.",
       inputSchema: {
         prompt: z.string().min(1),
         system: z.string().optional(),
@@ -331,7 +373,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
       inputSchema: {
         image: z.string().describe("Public container image, e.g. python:3.12-slim"),
         command: z.array(z.string()).min(1),
-        inputs: z.record(z.string()).optional(),
+        inputs: z.record(z.string(), z.string()).optional(),
         cpus: z.number().min(0.25).max(64).optional(),
         memoryMb: z.number().int().min(64).optional(),
         gpu: z.enum(GPU_CLASSES).optional().describe("Graphics card the job needs (default none); it runs on that class or a better one, priced by the class asked: consumer (8–12 GB), high (16–24 GB: RTX A5000, 4080), power (RTX 3090), ultra (RTX 4090/5090), datacenter (40–48 GB: A40, L40, A6000), a100 (80 GB), h100, h200, b200. See rates.gpuHour in https://bitpull.cloud/public/plans"),
@@ -339,7 +381,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
         isolation: z.enum(["any", "vm"]).optional().describe("vm: only computers that run each job in its own virtual machine"),
         deterministic: z.boolean().optional().describe("True if the same inputs always give the same output"),
         placement: Placement,
-        files: z.record(z.string()).optional().describe("Large input files: path inside the job -> absolute path on this computer (inside an authorised folder)"),
+        files: z.record(z.string(), z.string()).optional().describe("Large input files: path inside the job -> absolute path on this computer (inside an authorised folder)"),
         outputFolder: z.string().optional().describe("Authorised folder where large results are saved (then deleted from BitPull's store)"),
         wait: z.boolean().optional().describe("Wait for the result (default true; up to 2 minutes, or 6 hours when large files are sent)"),
       },
@@ -361,7 +403,7 @@ export function createMcpServer(ctx: AgentContext): McpServer {
   server.registerTool(
     "save_job_files",
     {
-      description: "Save the large results of a finished job into an authorised folder. They are then deleted from BitPull's store and exist only on this computer.",
+      description: "Save the large results of a finished job into a new folder bitpull-job-<id> inside an authorised folder (existing files are never replaced). They are then deleted from BitPull's store and exist only on this computer.",
       inputSchema: { jobId: z.string().uuid(), folder: z.string() },
       annotations: { openWorldHint: true },
     },

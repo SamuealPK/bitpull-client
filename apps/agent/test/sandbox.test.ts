@@ -105,3 +105,68 @@ describe("Docker jobs without folders of the lender's computer", () => {
     expect(statSync(join(dir, "out")).isDirectory()).toBe(true);
   });
 });
+
+describe("other people's jobs use only public images BitPull downloaded anonymously", () => {
+  const fakeDocker = async () => {
+    const { mkdtemp, writeFile, chmod } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = await mkdtemp(join(tmpdir(), "bp-fake-docker-"));
+    // Present on this computer: the owner's own build. Public: what an anonymous download can get.
+    const script = `#!/bin/sh
+S="${dir}"
+echo "$*" >> "$S/calls"
+last=""; for a in "$@"; do last="$a"; done
+key=$(echo "$last" | tr '/:' '__')
+case "$*" in
+  *"image inspect"*) [ -f "$S/present_$key" ] && cat "$S/present_$key" && exit 0; exit 1;;
+  *"--config"*pull*) if [ "$last" = "alpine:3" ] || [ "$last" = "${PROBE_IMAGE}" ]; then echo "sha256:$(printf '%064d' 7)" > "$S/present_$key"; exit 0; fi; echo "pull access denied, repository does not exist or may require authorization" >&2; exit 1;;
+  *pull*) echo "sha256:$(printf '%064d' 9)" > "$S/present_$key"; exit 0;;
+  *) exit 0;;
+esac
+`;
+    await writeFile(join(dir, "docker"), script);
+    await chmod(join(dir, "docker"), 0o755);
+    await writeFile(join(dir, "present_myapp_latest"), `sha256:${"1".repeat(64)}\n`);
+    await writeFile(join(dir, "present_ghcr.io_corp_private"), `sha256:${"2".repeat(64)}\n`);
+    return dir;
+  };
+
+  it.skipIf(process.platform === "win32")("refuses local and private images for strangers, keeps them for the owner, runs public ones by id", async () => {
+    const { ensureImage } = await import("../src/sandbox.js");
+    const { readFile, stat } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { bitpullHome } = await import("../src/config.js");
+    const dir = await fakeDocker();
+    const path = process.env.PATH;
+    const free = process.env.BITPULL_TEST_FREE_DISK;
+    process.env.BITPULL_TEST_FREE_DISK = String(100 * 1024 ** 3);
+    process.env.PATH = `${dir}:${path}`;
+    try {
+      const sb = { runtime: "docker" as const, isolation: "container" as const, cli: "docker" };
+      for (const image of ["myapp:latest", "ghcr.io/corp/private"]) {
+        const r = await ensureImage(sb, image);
+        expect(r.ok, image).toBe(false);
+      }
+      expect(await ensureImage(sb, "myapp:latest", undefined, { own: true })).toEqual({ ok: true, ref: "myapp:latest" });
+      const pub = await ensureImage(sb, "alpine:3");
+      expect(pub).toEqual({ ok: true, ref: `sha256:${"0".repeat(63)}7` });
+      const calls = await readFile(join(dir, "calls"), "utf8");
+      // Every download for a stranger's job was anonymous.
+      for (const line of calls.split("\n").filter((l) => l.includes("pull") && !l.includes("myapp:latest"))) expect(line).toContain("--config");
+      const file = join(bitpullHome(), "pulled-images.json");
+      expect(JSON.parse(await readFile(file, "utf8"))).toContainEqual({ image: "alpine:3", id: `sha256:${"0".repeat(63)}7` });
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      // Reused without downloading again while the image is unchanged.
+      const before = (await readFile(join(dir, "calls"), "utf8")).split("\n").length;
+      expect(await ensureImage(sb, "alpine:3")).toEqual(pub);
+      const after = (await readFile(join(dir, "calls"), "utf8")).split("\n").filter((l) => l.includes("pull"));
+      expect(after.length).toBe(calls.split("\n").filter((l) => l.includes("pull")).length);
+      expect(before).toBeGreaterThan(0);
+    } finally {
+      process.env.PATH = path;
+      if (free === undefined) delete process.env.BITPULL_TEST_FREE_DISK;
+      else process.env.BITPULL_TEST_FREE_DISK = free;
+    }
+  });
+});

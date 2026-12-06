@@ -4,7 +4,8 @@
 (() => {
   /** Words model makers use for models trained not to refuse (the server decides; this only labels the list). */
   const UNRESTRICTED = /uncensor|abliterat|unchain|unfilter|unalign|nsfw|lewd|erotic|dolphin/i;
-  const ORIGINS = ["own", "net", "rented", "paid"];
+  // "team": a shared group's model, on other members' computers (never "own": they read the questions).
+  const ORIGINS = ["own", "team", "net", "rented", "paid"];
   const FILTERS_KEY = "bitpull.modelFilters";
   const CUSTOM_KEY = "bitpull.customRented";
   const store = {
@@ -38,7 +39,7 @@
     });
     const list = [
       ...(r.own || []).map((x) => base("own", x)),
-      ...(r.network || []).filter((x) => (x.tasks || []).some((k) => !["embed", "rerank"].includes(k))).map((x) => base("net", x)),
+      ...(r.network || []).filter((x) => (x.tasks || []).some((k) => !["embed", "rerank"].includes(k))).map((x) => base(x.team ? "team" : "net", x)),
       ...(r.rented || []).map((x) => ({ ...base("rented", x), perMinute: x.creditsPerMinute, rate: x.creditsPerMillionTokens, gpu: x.gpu, machine: x.machine, startMinutes: x.startMinutes, adultOff: x.unrestricted && x.allowedForYou === false })),
       ...(r.paid || []).map((x) => ({ ...base("paid", x), tasks: [x.modality === "image" ? "image" : "chat"], inRate: x.creditsPerMillionInputTokens, outRate: x.creditsPerMillionOutputTokens })),
     ];

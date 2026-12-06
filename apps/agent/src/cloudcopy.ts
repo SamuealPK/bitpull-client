@@ -8,7 +8,7 @@ import { ensureRemoteKeys, type RemoteSettings } from "./remote.js";
 
 /**
  * Cloud copies of this computer's projects (owner's decision, 2026-12-04): a project the person chooses is kept,
- * encrypted here, in BitPull's object store, so it can be worked on from the phone (bitpull.cloud/app) while this
+ * encrypted here, in BitPull's object store, so it can be worked on from the phone (app.bitpull.cloud) while this
  * computer is off or offline. When the computer is back online it takes what was changed from the phone.
  *
  * - Every file is encrypted here with the copy's own key (AES-256-GCM, a random nonce each time). The list of

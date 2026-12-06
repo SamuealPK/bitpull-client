@@ -227,14 +227,38 @@ export async function githubFile(g: GitHubSource, path: string, fetcher: typeof 
     const res = await fetcher(url, { headers: { "user-agent": "BitPull" }, signal: AbortSignal.timeout(15_000), redirect: "error" });
     if (res.status === 404) return { error: "not_found" };
     if (!res.ok) return { error: `http_${res.status}` };
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_RESPONSE_BYTES) return { error: "file_too_large" };
+    const buf = await readCapped(res, MAX_RESPONSE_BYTES);
+    if (!buf) return { error: "file_too_large" };
     if (buf.subarray(0, 8000).includes(0)) return { error: "binary_file" };
     // Keys someone left in a public repository are still not handed on.
     return { content: maskSecrets(buf.toString("utf8")) };
   } catch {
     return { error: "unreachable" };
   }
+}
+
+/** Reads a response body, stopping as soon as it passes `max` bytes (null then): a host cannot fill memory. */
+async function readCapped(res: Response, max: number): Promise<Buffer | null> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await res.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
 }
 
 /** Downloads one file of a release from a host; null with a reason when it fails. */
@@ -251,8 +275,8 @@ export async function downloadFile(
     const url = new URL(`v1/repos/${repo.id}/files`, base);
     url.searchParams.set("path", path);
     const res = await fetch(url, { headers: ctx.client.authFor(url), signal: AbortSignal.timeout(15_000), redirect: "error" });
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_RESPONSE_BYTES) return { error: "file_too_large" };
+    const buf = await readCapped(res, MAX_RESPONSE_BYTES);
+    if (!buf) return { error: "file_too_large" };
     if (!res.ok) {
       try {
         return { error: (JSON.parse(buf.toString()) as { error?: string }).error ?? `http_${res.status}` };
@@ -497,6 +521,20 @@ async function sendFiles(ctx: AgentContext, key: Buffer, files: Record<string, s
  * Saves a finished job's large results into an authorised folder and deletes them from the store at
  * once: from then on they exist only on this computer.
  */
+/** A folder that did not exist before, inside `parent`, for one job's results. */
+async function newJobFolder(parent: string, jobId: string): Promise<string> {
+  for (let n = 1; n < 100; n++) {
+    const dir = join(parent, `bitpull-job-${jobId.slice(0, 8)}${n > 1 ? `-${n}` : ""}`);
+    try {
+      await mkdir(dir);
+      return dir;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
+  throw new ToolError("Too many result folders of this job: remove some first.");
+}
+
 export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: string): Promise<string[]> {
   const files = ((job.result as { files?: JobFileRef[] } | null)?.files ?? []) as JobFileRef[];
   if (!files.length) return [];
@@ -504,9 +542,12 @@ export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: stri
   if (!real) throw new ToolError(`${folder} is not a folder you authorised in BitPull.`);
   const key = await loadJobKey(ctx, job.id);
   if (!key) throw new ToolError("The key of this job is not on this computer.");
+  // The paths come from the computer that ran the job: they go into a new folder of their own, so they can
+  // never replace the person's files (".git/hooks", "package.json"…).
+  const into = await newJobFolder(real, job.id);
   const saved: string[] = [];
   for (const f of files) {
-    const dest = placeIn(real, f.path);
+    const dest = placeIn(into, f.path);
     if (!dest) continue;
     const links = await ctx.client.getFile(f.id);
     await downloadJobFile(key, links.urls, f, dest);
@@ -590,9 +631,13 @@ export async function chatModels(ctx: AgentContext) {
   ]);
   const online = (me?.nodes ?? []).filter((n) => n.online);
   const ready = groups.filter((g) => g.states[g.hostNodeId]?.state === "ready");
-  const group = ready
-    .filter((g, i) => ready.findIndex((x) => x.model === g.model) === i)
-    .map((g) => ({ model: g.model, name: g.name ?? modelName(g.model), tasks: ["chat"], group: true, team: !!g.teamId, available: true }));
+  // A group of the person's own computers is theirs; a shared group (teamId) runs on other members' computers,
+  // which read the questions: it is never "own" (2026-12-05), and Projects asks before acting on its answers.
+  const groupEntry = (g: (typeof ready)[number]) => ({ model: g.model, name: g.name ?? modelName(g.model), tasks: ["chat"], group: true, available: true });
+  const personal = ready.filter((g) => !g.teamId);
+  const group = personal.filter((g, i) => personal.findIndex((x) => x.model === g.model) === i).map((g) => ({ ...groupEntry(g), team: false }));
+  const sharedReady = ready.filter((g) => g.teamId && !group.some((x) => x.model === g.model));
+  const team = sharedReady.filter((g, i) => sharedReady.findIndex((x) => x.model === g.model) === i).map((g) => ({ ...groupEntry(g), team: true }));
   const inNetwork = online.filter((n) => n.inNetwork);
   const installed = [...new Set(inNetwork.flatMap((n) => n.capacity?.models ?? []))]
     .filter((model) => !model.startsWith(GROUP_PREFIX) && !group.some((g) => g.model === model))
@@ -601,7 +646,7 @@ export async function chatModels(ctx: AgentContext) {
   // What only this person's computers offer is not the community's, and a job could not reach it there.
   const balance = me?.balance ?? 0;
   const community = network
-    .filter((m) => !own.some((o) => o.model === m.model))
+    .filter((m) => !own.some((o) => o.model === m.model) && !team.some((o) => o.model === m.model))
     .map((m) => ({ ...m, nodes: m.nodes - online.filter((n) => n.capacity?.models.includes(m.model)).length, available: balance > 0 }))
     .filter((m) => m.nodes > 0);
   // The server checks again for each request: this only spares the person a model that would refuse them.
@@ -617,7 +662,9 @@ export async function chatModels(ctx: AgentContext) {
   }));
   return {
     own,
-    network: community,
+    // Shared groups first among other people's computers (flag team: true), so every list that reads `network`
+    // shows them as not the person's own; the model picker puts them in their own section.
+    network: [...team, ...community],
     rented,
     rentedOn: rentedCatalog.available,
     paid: paid.map((m) => ({ ...m, available: paidUsable >= (m.creditsPerImage ?? 0) && paidUsable > 0 })),

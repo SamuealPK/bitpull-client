@@ -1,9 +1,9 @@
 import { downloadFile, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { cpus, platform, tmpdir, totalmem } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { decryptJson, encryptJson, GPU_CLASSES_VERSION, gpuCovers, gpuRank, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
 import { aiLimitReached, recordAiUsage, runAiTask, type AiJob } from "./aitasks.js";
@@ -161,17 +161,25 @@ const INLINE_FILE_BYTES = 1_000_000;
  * The job's results: small files inside the result, large ones uploaded encrypted with `large` when
  * the job can store them. What can go neither way is listed, so the requester knows it is missing.
  */
-async function collectOutputs(dir: string, large?: ContainerJob["largeOutput"]) {
+export async function collectOutputs(dir: string, large?: ContainerJob["largeOutput"]) {
   const out: Record<string, string> = {};
   const files: JobFileRef[] = [];
   const skipped: string[] = [];
   let total = 0;
+  // The job could replace its output folder (shared with the sandbox) with a link to the lender's own
+  // files: only a real folder is read, and nothing that is a link, inside it or on the way to it.
+  const root = await lstat(dir).catch(() => null);
+  if (!root?.isDirectory()) return { outputs: out };
+  const parent = await realpath(dirname(dir)).catch(() => null);
+  const real = await realpath(dir).catch(() => null);
+  if (!parent || real !== join(parent, basename(dir))) return { outputs: out };
   async function walk(d: string, rel: string) {
     for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
       const p = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) await walk(join(d, e.name), p);
       else if (e.isFile()) {
-        const s = await stat(join(d, e.name));
+        const s = await lstat(join(d, e.name));
+        if (!s.isFile()) continue;
         if (s.size <= INLINE_FILE_BYTES && total + s.size <= MAX_OUTPUT_BYTES) {
           total += s.size;
           out[p] = (await readFile(join(d, e.name))).toString("base64");
@@ -234,6 +242,8 @@ export interface ContainerJob {
   memoryMb: number;
   gpu: string;
   timeoutSec: number;
+  /** The job of this computer's owner: it may use images that are only on this computer. */
+  own?: boolean;
   /** Large input files of the job, fetched into the sandbox's folder by `fetchLarge`. */
   largeFiles?: JobFileRef[];
   fetchLarge?: (dir: string) => Promise<void>;
@@ -317,12 +327,13 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
   const guard: { dog?: ReturnType<typeof diskWatchdog> } = {};
   try {
     // Downloading the image is not part of the job: it is not billed to the requester.
-    for (const image of [spec.image, PROBE_IMAGE]) {
-      const pulled = await ensureImage(sandbox, image);
-      if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
-    }
+    // Another person's job runs only a public image downloaded anonymously, by its exact id.
+    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own });
+    if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
+    const probe = await ensureImage(sandbox, PROBE_IMAGE, undefined, { own: true });
+    if (!probe.ok) return { ok: false, usage: {}, error: pullError(probe.error) };
     await docker(["volume", "create", volume]);
-    await docker(dockerCreateArgs(sandbox, name, volume, spec));
+    await docker(dockerCreateArgs(sandbox, name, volume, { ...spec, image: pulled.ref }));
     const tar = tarArchive([{ path: "." }, { path: "out" }, ...[...new Set(files.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"))))].map((d) => ({ path: d })), ...files]);
     const copied = await runWithInput("docker", ["cp", "-a", "-", `${name}:/work`], tar);
     if (copied.code !== 0) return { ok: false, usage: {}, error: `sandbox_error: ${copied.stderr.trim().slice(0, 300)}` };
@@ -399,17 +410,18 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     }
     if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(workdir);
     await mkdir(join(workdir, "out"), { recursive: true });
-    await chmod(workdir, 0o777);
+    // Sticky: the job can add files but cannot rename or remove the output folder (the links check stays).
+    await chmod(workdir, 0o1777);
     await chmod(join(workdir, "out"), 0o777);
 
-    const pulled = await ensureImage(sandbox, spec.image);
+    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
     // Downloading the image is not part of the job: it is not billed to the requester.
     started = Date.now();
     const stdout = capped();
     const stderr = capped();
     const exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn(sandbox.cli, sandboxArgs(sandbox, name, workdir, spec), { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(sandbox.cli, sandboxArgs(sandbox, name, workdir, { ...spec, image: pulled.ref }), { stdio: ["ignore", "pipe", "pipe"] });
       child.stdout.on("data", (c: Buffer) => stdout.push(c));
       child.stderr.on("data", (c: Buffer) => stderr.push(c));
       const kill = () => spawn(sandbox.cli, killArgs(sandbox, name), { stdio: "ignore" });
@@ -464,6 +476,7 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     const spec = { ...secret, ...job.spec };
     if (job.kind === "container") {
       const safe = containerJobFrom(job, secret, ctx.config.lending);
+      if (job.own) safe.own = true;
       if (safe.largeFiles?.length) {
         const need = safe.largeFiles.reduce((s, f) => s + f.bytes, 0);
         const free = await freeDiskBytes();

@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 import { GPU_CLASSES, isGpuClass, MANIFEST_FILE } from "@bitpull/core";
 import { ApiError, CoordinatorClient } from "./client.js";
 import { authorisedFolder, bitpullHome, loadConfig, localApiKey, saveConfig, type Config } from "./config.js";
+import { downloadWebProject } from "./webprojects.js";
+import { WebSyncManager } from "./websync.js";
 import { startControlServer } from "./control.js";
 import { autoSetupCompletion } from "./complete.js";
 import { runMcpStdio } from "./mcp.js";
@@ -96,6 +98,13 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
   bitpull models                  the models you can use now
   bitpull env                     variables for programs that speak the OpenAI API: eval "$(bitpull env)"
   bitpull connect aider [model]   set up aider (a coding assistant for the terminal) with BitPull's models
+
+Made in the browser (Crea con BitPull, app.bitpull.cloud)
+  bitpull web-projects            your projects made in the browser or on the phone; --workspace <name|id> for a
+                                  shared workspace's (the list of workspaces is shown at the end)
+  bitpull web-projects open <id>  bring one here as a folder in ~/BitPull Sites; it stays in sync with the browser
+                                  both ways while BitPull runs (the app or "bitpull start")
+  bitpull web-projects sync [<folder>] [on|off]   sync now, or turn "Sync with the browser" on or off for a folder
 
 Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
@@ -791,6 +800,59 @@ async function main(argv: string[]): Promise<void> {
       return;
     }
     case undefined:
+    case "web-projects": {
+      requireLogin(cfg);
+      const words = [arg, ...rest].filter((w): w is string => typeof w === "string");
+      if (arg === "open") {
+        const id = rest[0];
+        if (!id) throw new Error("Usage: bitpull web-projects open <id>");
+        const r = await downloadWebProject(ctx.client, id);
+        const real = await realpath(r.folder);
+        if (!cfg.folders.includes(real)) cfg.folders.push(real);
+        await saveConfig(cfg);
+        console.log(`"${r.name}" is now in ${real} (${r.files} files). It stays in sync with the browser while BitPull runs ("bitpull start" or the app).`);
+        return;
+      }
+      if (arg === "sync") {
+        const onOff = rest.find((w) => w === "on" || w === "off");
+        const given = rest.find((w) => w !== "on" && w !== "off");
+        const folders = given ? [await authorisedFolder(cfg, given)] : cfg.folders;
+        if (given && !folders[0]) throw new Error(`${given} is not an authorised folder (bitpull allow <folder>).`);
+        const manager = new WebSyncManager({ folders: () => folders.filter((f): f is string => !!f), client: () => ctx.client, watch: false });
+        if (onOff && folders[0]) {
+          const st = await manager.setSync(folders[0], onOff === "on");
+          console.log(`Sync with the browser ${st?.sync ? "on" : "off"}: ${folders[0]}`);
+          return;
+        }
+        await manager.syncAll();
+        const all = await manager.status();
+        if (!all.length) console.log("No folder here was opened from the browser (bitpull web-projects open <id>).");
+        for (const f of all) {
+          const what = !f.sync ? "off" : f.last?.state === "error" ? `error: ${f.last.error}` : f.last?.state ?? "same";
+          console.log(`${f.name}  ${what}  ${f.folder}`);
+          if (f.conflict) console.log(`  Both sides changed ${f.conflict.files.join(", ")}: the browser's files stay; this computer's are in ${join(f.folder, f.conflict.backup)} and in the browser's Versions ("From the computer").`);
+          if (f.last?.skipped?.length) console.log(`  Not sent (over 2 MB): ${f.last.skipped.join(", ")}`);
+        }
+        return;
+      }
+      const opt = (n: string) => ((i) => (i >= 0 ? words[i + 1] : undefined))(words.indexOf(n));
+      const want = opt("--workspace");
+      const { workspaces } = await ctx.client.webWorkspaces().catch(() => ({ workspaces: [] as { id: string; name: string; role: string }[] }));
+      const ws = want ? workspaces.find((w) => w.id === want || w.name.toLowerCase() === want.toLowerCase()) : null;
+      if (want && !ws) throw new Error(`No workspace "${want}". Yours: ${workspaces.map((w) => w.name).join(", ") || "none"}.`);
+      const { projects } = await ctx.client.webProjects(ws?.id ?? null);
+      const list = projects.filter((p) => (p.kind as string) !== "chat");
+      if (words.includes("--json")) {
+        console.log(JSON.stringify({ workspace: ws ?? null, workspaces, projects: list }, null, 2));
+        return;
+      }
+      console.log(ws ? `Workspace "${ws.name}" (${ws.role}):` : "Personal projects:");
+      if (!list.length) console.log("  none yet (make one at https://app.bitpull.cloud)");
+      for (const p of list) console.log(`  ${p.id}  ${p.kind === "app" ? "app " : "site"}  ${new Date(p.updatedAt).toLocaleDateString()}  ${p.name}`);
+      if (workspaces.length) console.log(`Shared workspaces: ${workspaces.map((w) => `${w.name} (${w.role})`).join(", ")}. Use --workspace <name>.`);
+      console.log("Bring one here: bitpull web-projects open <id>");
+      return;
+    }
     case "help":
       console.log(HELP);
       return;
@@ -803,7 +865,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-const COMMANDS = ["allow", "ask", "balance", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version"];
+const COMMANDS = ["allow", "ask", "balance", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version"];
 
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);

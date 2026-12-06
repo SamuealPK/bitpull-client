@@ -14,7 +14,7 @@
   "net.cpu": "{n} core CPU",
   "net.ram": "{n} GB di RAM",
   "net.gpu": "{n} GPU",
-  "net.models": "{n} modelli di IA",
+  "net.models": "{n} modelli AI",
   "err.wrong": "Email o password errate.",
   "err.taken": "Questa email è già registrata: togli la spunta a “Sono nuovo” e accedi.",
   "err.invalid": "Controlla l'email e usa una password di almeno 10 caratteri.",

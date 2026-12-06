@@ -133,6 +133,14 @@ describe("the models the chat offers", () => {
     expect((await list({ groups: group("waiting"), nodes: [node()] })).status).toMatchObject({ groupState: "waiting", computersOnline: 1 });
     expect((await list({ groups: group("ready") })).own[0]).toMatchObject({ model: "group:x", group: true, available: true });
   });
+
+  it("a shared group (several people's computers) is never the person's own: it is listed apart, with team set", async () => {
+    const g = (model: string, teamId: string | null) => ({ id: model, model, teamId, hostNodeId: "a", workers: ["b"], states: { a: { state: "ready" } } });
+    const r = await list({ groups: [g("group:shared", "t1"), g("group:mine", null)], models: [{ model: "group:shared", nodes: 1 }] });
+    expect(r.own.map((m) => m.model)).toEqual(["group:mine"]);
+    expect(r.network.map((m) => m.model)).toEqual(["group:shared"]);
+    expect(r.network[0]).toMatchObject({ team: true, group: true, available: true });
+  });
 });
 
 describe("attachments", () => {

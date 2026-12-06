@@ -17,14 +17,13 @@
     "qrcode-generator": "2.0.4",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.2.0",
-    "ws": "^8.22.1",
-    "zod": "^3.25.0",
-    "zod-to-json-schema": "^3.25.2"
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2",
     "esbuild": "^0.25.12",
-    "monaco-editor": "0.57.0",
+    "monaco-editor": "^0.57.0",
     "postject": "^1.0.0-alpha.6"
   }
 }

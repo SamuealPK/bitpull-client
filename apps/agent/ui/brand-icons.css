@@ -1,0 +1,16 @@
+/* Official logos of the connectors in Projects (brand-icons.js, window.BitPullBrand). Size: --bp-brand-size.
+   Dark theme (the default here): the logo in its brand colour on a dark tile, except logos too dark to be seen
+   there (black, navy…), which get a light tile. Light theme: on a white tile. No logo: the first letter on the
+   brand's colour. */
+.bp-brand { --bp-tile: #2b2d31; --bp-line: rgba(255, 255, 255, .08); display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box;
+  width: var(--bp-brand-size, 32px); height: var(--bp-brand-size, 32px); border-radius: calc(var(--bp-brand-size, 32px) * .2);
+  background: var(--bp-tile); box-shadow: inset 0 0 0 1px var(--bp-line); overflow: hidden; line-height: 1; }
+.bp-brand svg { display: block; width: 62%; height: 62%; fill: var(--bp-c, currentColor); }
+/* Multicolour logos (bp-mc) keep their own colours and gradients; parts with none are black, as drawn. */
+.bp-brand.bp-mc svg { fill: #000; }
+.bp-brand.bp-dk { --bp-tile: #f1f5f9; --bp-line: transparent; }
+.bp-brand.bp-letter { box-shadow: none; font-weight: 700; font-size: calc(var(--bp-brand-size, 32px) * .5); }
+:root[data-theme="light"] .bp-brand { --bp-tile: #fff; --bp-line: rgba(0, 0, 0, .1); }
+:root[data-theme="light"] .bp-brand.bp-lt { --bp-tile: #1f2937; --bp-line: transparent; }
+/* In Extensions › Connectors, the size of the other extensions' icons. */
+.ext-icon.bp-brand { --bp-brand-size: 42px; }

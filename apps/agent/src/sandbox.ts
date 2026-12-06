@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, statfs, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -192,7 +192,7 @@ export async function probeSandbox(sb: Sandbox, image = PROBE_IMAGE): Promise<{ 
     memoryMb: 64,
     gpu: "none",
   }).filter((a, i, all) => !(a === "-v" || a === "--volume" || all[i - 1] === "-v" || all[i - 1] === "--volume"));
-  const pulled = await ensureImage(sb, image, 180_000);
+  const pulled = await ensureImage(sb, image, 180_000, { own: true });
   if (!pulled.ok) return { ok: false, detail: pulled.error };
   try {
     const { stdout } = await exec(sb.cli, args, { timeout: 120_000 });
@@ -209,38 +209,105 @@ export const DOCKER_LOGIN_BROKEN =
 /** Docker's own words for "the saved registry login is broken", e.g. expired Docker Hub credentials. */
 const AUTH_FAILURE = /failed to authorize|failed to fetch oauth token|unauthorized|denied: requested access|incorrect username or password/i;
 
+/** Where an image comes from: "docker.io" when the name has no registry. */
+export function imageRegistry(image: string): string {
+  const first = image.split("/")[0]!;
+  const hasRegistry = image.includes("/") && (/[.:]/.test(first) || first === "localhost");
+  return hasRegistry ? first.toLowerCase() : "docker.io";
+}
+
+const DOCKER_HUB = new Set(["docker.io", "index.docker.io", "registry-1.docker.io", "https://index.docker.io/v1/"]);
+
+/** What a job may run: the image's name (Apple Container) or the exact image BitPull downloaded (Docker). */
+export type EnsuredImage = { ok: true; ref: string } | { ok: false; error: string };
+
 /**
- * Makes sure an image is on this computer before a job uses it. Public images need no login; when a
- * saved registry login is broken (expired Docker Hub credentials are common), every pull fails with
- * "401 Unauthorized", so the pull is retried anonymously with an empty Docker configuration.
+ * Makes sure an image is on this computer before a job uses it, and says which image to run.
+ *
+ * Another person's job may only use a public image that BitPull itself downloaded without any login:
+ * never an image that is only on this computer (the owner's own builds) nor one that needs the
+ * owner's registry login (a private image), or the job could copy its content out. Docker downloads
+ * with an empty configuration, and the job runs by image id, so a same-named local image cannot take
+ * its place. The owner's own jobs (`own`) and BitPull's probe image may use what is already here,
+ * and fall back to an anonymous download when the saved login is broken.
  */
-export async function ensureImage(sb: Sandbox, image: string, timeoutMs = 600_000): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (sb.cli !== "docker") return { ok: true }; // other runtimes pull on run
-  try {
-    await exec("docker", ["image", "inspect", "--format", "{{.Id}}", image], { timeout: 20_000, windowsHide: true });
-    return { ok: true };
-  } catch {
-    /* not present: pull it */
-  }
+export async function ensureImage(sb: Sandbox, image: string, timeoutMs = 600_000, opts: { own?: boolean } = {}): Promise<EnsuredImage> {
+  if (sb.cli !== "docker") return ensureAppleImage(sb, image, timeoutMs, !!opts.own);
+  if (!opts.own) return ensurePublicDockerImage(image, timeoutMs);
+  if (await dockerImageId(image)) return { ok: true, ref: image };
   try {
     await pullWatchingDisk(["pull", "--quiet", image], timeoutMs);
-    return await keepPulledImage(image);
+    const kept = await keepPulledImage(image, false);
+    return kept.ok ? { ok: true, ref: image } : kept;
   } catch (err) {
     const message = String((err as { stderr?: string }).stderr || (err as Error).message);
     if (!AUTH_FAILURE.test(message)) return { ok: false, error: `bad_job: cannot download image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
   }
+  const pulled = await anonymousPull(image, timeoutMs);
+  if (!pulled.ok) return AUTH_FAILURE.test(pulled.error) ? { ok: false, error: DOCKER_LOGIN_BROKEN } : pulled;
+  return { ok: true, ref: image };
+}
+
+async function dockerImageId(image: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("docker", ["image", "inspect", "--format", "{{.Id}}", "--", image], { timeout: 20_000, windowsHide: true });
+    const id = stdout.trim();
+    return /^sha256:[0-9a-f]{64}$/.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Downloads with an empty Docker configuration: no saved login, no credential helper. */
+async function anonymousPull(image: string, timeoutMs: number): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const empty = await mkdtemp(join(tmpdir(), "bitpull-docker-anon-"));
   try {
     await writeFile(join(empty, "config.json"), "{}");
     await pullWatchingDisk(["--config", empty, "pull", "--quiet", image], timeoutMs);
-    return await keepPulledImage(image);
   } catch (err) {
     const message = String((err as { stderr?: string }).stderr || (err as Error).message);
-    if (AUTH_FAILURE.test(message)) return { ok: false, error: DOCKER_LOGIN_BROKEN };
-    return { ok: false, error: `bad_job: cannot download image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
+    return { ok: false, error: `bad_job: cannot download public image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
   } finally {
     await rm(empty, { recursive: true, force: true });
   }
+  const kept = await keepPulledImage(image);
+  if (!kept.ok) return kept;
+  const id = (await pulledImages()).find((p) => p.image === image)?.id;
+  return id ? { ok: true, id } : { ok: false, error: `sandbox_error: image ${image} not found after download` };
+}
+
+/** Another person's job on Docker: only a public image BitPull downloaded anonymously, run by its id. */
+async function ensurePublicDockerImage(image: string, timeoutMs: number): Promise<EnsuredImage> {
+  const known = (await pulledImages()).find((p) => p.image === image && p.id);
+  if (known && (await dockerImageId(image)) === known.id) return { ok: true, ref: known.id };
+  const pulled = await anonymousPull(image, timeoutMs);
+  return pulled.ok ? { ok: true, ref: pulled.id } : pulled;
+}
+
+/**
+ * Apple Container has no anonymous download: it always uses the logins saved with
+ * `container registry login`. Another person's image is accepted only from a registry this computer
+ * has no login for, and is downloaded again first, so a same-named image of the owner is replaced by
+ * the public one instead of being used.
+ */
+async function ensureAppleImage(sb: Sandbox, image: string, timeoutMs: number, own: boolean): Promise<EnsuredImage> {
+  if (own || image === PROBE_IMAGE) return { ok: true, ref: image }; // pulled on run
+  let logins: string[];
+  try {
+    logins = (await exec(sb.cli, ["registry", "list", "-q"], { timeout: 20_000 })).stdout.split("\n").map((l) => l.trim().toLowerCase()).filter(Boolean);
+  } catch {
+    return { ok: false, error: "sandbox_error: cannot read the registry logins of Apple Container" };
+  }
+  const registry = imageRegistry(image);
+  const loggedIn = logins.some((l) => l === registry || (DOCKER_HUB.has(registry) && DOCKER_HUB.has(l)));
+  if (loggedIn) return { ok: false, error: `sandbox_error: this computer is logged in to ${registry}, so images from it are not used for other people's jobs` };
+  try {
+    await exec(sb.cli, ["image", "pull", "--progress", "none", image], { timeout: timeoutMs });
+  } catch (err) {
+    const message = String((err as { stderr?: string }).stderr || (err as Error).message);
+    return { ok: false, error: `bad_job: cannot download public image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
+  }
+  return { ok: true, ref: image };
 }
 
 /**
@@ -280,14 +347,31 @@ async function pullWatchingDisk(args: string[], timeoutMs: number): Promise<void
 
 const pulledImagesFile = () => join(bitpullHome(), "pulled-images.json");
 
-/** The images BitPull downloaded, oldest first. The owner's own images are never in this list. */
-async function pulledImages(): Promise<string[]> {
+/**
+ * The images BitPull downloaded, oldest first, with the id each had right after the download. Only
+ * an entry with an id was downloaded anonymously (older entries and the owner's images have none).
+ */
+async function pulledImages(): Promise<{ image: string; id: string }[]> {
   try {
     const list = JSON.parse(await readFile(pulledImagesFile(), "utf8")) as unknown;
-    return Array.isArray(list) ? list.filter((i): i is string => typeof i === "string") : [];
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((i: unknown) => {
+      if (typeof i === "string") return [{ image: i, id: "" }];
+      const e = i as { image?: unknown; id?: unknown };
+      return e && typeof e.image === "string" ? [{ image: e.image, id: typeof e.id === "string" ? e.id : "" }] : [];
+    });
   } catch {
     return [];
   }
+}
+
+/** Written to a temporary file and renamed, readable only by this user. */
+async function savePulledImages(list: { image: string; id: string }[]): Promise<void> {
+  const file = pulledImagesFile();
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tmp, JSON.stringify(list), { mode: 0o600 });
+  await chmod(tmp, 0o600).catch(() => undefined);
+  await rename(tmp, file);
 }
 
 /** Downloaded images stay to be reused; when disk space runs low, all but this one and the probe go. */
@@ -297,16 +381,21 @@ export function imagesToForget(list: string[], image: string, lowDisk: boolean):
   return { kept: all.filter((i) => !removed.includes(i)), removed };
 }
 
-/** A just-downloaded image: refused if it leaves too little disk; old downloads go when space runs low. */
-async function keepPulledImage(image: string): Promise<{ ok: true } | { ok: false; error: string }> {
+/**
+ * A just-downloaded image: refused if it leaves too little disk; old downloads go when space runs low.
+ * Its id is recorded only after an anonymous download (`anonymous`), the only kind other people's jobs may use.
+ */
+async function keepPulledImage(image: string, anonymous = true): Promise<{ ok: true } | { ok: false; error: string }> {
   const remove = (name: string) => exec("docker", ["image", "rm", "--", name], { timeout: 60_000, windowsHide: true }).catch(() => undefined);
   const free = await freeDiskBytes();
   if (free !== null && free < MIN_FREE_DISK_BYTES) {
     await remove(image);
     return { ok: false, error: "bad_job: not enough free disk for this image" };
   }
-  const { kept, removed } = imagesToForget(await pulledImages(), image, free !== null && free < 2 * MIN_FREE_DISK_BYTES);
-  await writeFile(pulledImagesFile(), JSON.stringify(kept));
+  const before = await pulledImages();
+  const { kept, removed } = imagesToForget(before.map((p) => p.image), image, free !== null && free < 2 * MIN_FREE_DISK_BYTES);
+  const id = anonymous ? ((await dockerImageId(image)) ?? "") : "";
+  await savePulledImages(kept.map((name) => (name === image ? { image, id } : before.find((p) => p.image === name) ?? { image: name, id: "" })));
   for (const old of removed) await remove(old);
   return { ok: true };
 }

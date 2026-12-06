@@ -2,6 +2,7 @@ import { GPU_CLASSES, maskSecrets } from "@bitpull/core";
 import { isSecretPath } from "./projects.js";
 import { z } from "zod";
 import { TaskInput } from "./schedule.js";
+import { connectorsForAi } from "./accountconnectors.js";
 
 /**
  * Everything the app can do, once. The panel's routes do the work; this list says what an AI may ask for,
@@ -209,7 +210,22 @@ export const APP_ACTIONS: AppAction[] = [
     mcp: "bitpull_cloud_bring_back",
     run: (a, call) => call("POST /api/cloud/bring-back", a),
   },
-  read("connectors", "Connectors for the agent of Projects (Higgsfield, Notion, Linear, Figma, Canva, Stripe, Supabase, Vercel, Sentry, Zapier and about 100 more): each with how it connects (oauth = the person logs in at the service in the browser; key; open) and whether it is added and logged in.", "GET /api/connectors"),
+  {
+    name: "connectors",
+    description: "The person's connectors, ONE list with the website's (Stripe, Resend, OpenAI, Supabase, Google Maps, Notion, Figma, Linear, GitHub and about 200 more): for each service the names of the keys it takes (public ones marked), whether it is connected in the person's BitPull account (keys for sites and apps), and its MCP connector for the agent of Projects (on, off, needs_login). Never a key's value.",
+    level: "read",
+    input: None,
+    routes: ["GET /api/connectors", "GET /api/connectors/account"],
+    run: async (_a, call) => connectorsForAi(await call("GET /api/connectors/account")),
+  },
+  {
+    name: "use_connector",
+    description: "Use one of the person's connected services in a project folder: its keys (from the person's BitPull account, Connectors) are written to the folder's .env.local, with public keys also under the framework's browser prefix (VITE_, NEXT_PUBLIC_, PUBLIC_). Returns ONLY the variable names: write code that reads them (process.env.NAME / import.meta.env.VITE_NAME / env.NAME on a Worker); never ask for or print the values, and never read .env.local. When published, BitPull puts the keys on the hosting (BitPull, the person's Cloudflare or Vercel). status not_connected: tell the person to connect the service in BitPull › Connectors (or on bitpull.cloud) and try again. service: an id or name, e.g. \"stripe\", \"Resend\".",
+    level: "sensitive",
+    input: z.object({ folder: path, service: z.string().min(1).max(60) }).strict(),
+    routes: ["POST /api/connectors/use"],
+    run: (a, call) => call("POST /api/connectors/use", a),
+  },
   {
     name: "connector_add",
     description: "Add a connector of the catalog (see connectors) for the agent of Projects. For oauth ones the service's login page opens in the person's browser and the person logs in there: never ask for their password. Connectors that need a key are added by the person in Extensions › Connectors.",
@@ -922,14 +938,36 @@ export const APP_ACTIONS: AppAction[] = [
     routes: ["POST /api/templates/search"],
     run: (a, call) => call("POST /api/templates/search", a),
   },
-  read("web_projects", "Projects the person made with \"Crea con BitPull\" in a browser or on a phone (same account): id, name, kind (site or app with sign-in and database), the hosted site if published, last change.", "POST /api/web-projects"),
+  {
+    name: "web_projects",
+    description: "Projects the person made with \"Crea con BitPull\" in a browser or on a phone (same account): id, name, kind (site or app with sign-in and database), the hosted site if published, last change. Personal projects by default; workspace: the id of a shared workspace (listed in `workspaces`) for its projects.",
+    level: "read",
+    input: z.object({ workspace: z.string().uuid().optional().describe("A shared workspace's id, from `workspaces` in a previous answer") }).strict(),
+    routes: ["POST /api/web-projects"],
+    run: (a, call) => call("POST /api/web-projects", a),
+  },
   {
     name: "web_project_open",
-    description: "Bring a project made with Crea con BitPull (browser or phone) to this computer: a new folder in ~/BitPull Sites (authorised) with all its files and its conversation (.bitpull/web-chat.md), and a first request for the coding agent.",
+    description: "Bring a project made with Crea con BitPull (browser or phone, personal or of a shared workspace) to this computer: a new folder in ~/BitPull Sites (authorised) with all its files and its conversation (.bitpull/web-chat.md), and a first request for the coding agent. The folder then stays in sync with the browser both ways while BitPull runs (see web_project_sync).",
     level: "change",
     input: z.object({ id: z.string().uuid() }).strict(),
     routes: ["POST /api/web-projects/open"],
     run: (a, call) => call("POST /api/web-projects/open", a),
+  },
+  {
+    name: "web_project_sync",
+    description: "Two-way sync between folders opened from Crea con BitPull and the browser: without arguments, each linked folder with its state (on/off, last sync, a conflict). folder + on: turn \"Sync with the browser\" on or off for it. folder + now: sync it now. folder + conflictSeen: close a conflict notice (when both sides changed the same file, the computer's copy is kept as a version \"From the computer\" in the browser and in .bitpull/sync-conflicts/ here; the folder keeps the browser's files). Secret files (.env, .dev.vars, keys), dependencies and build output are never sent.",
+    level: "change",
+    input: z
+      .object({ folder: path.optional(), on: z.boolean().optional(), now: z.boolean().optional(), conflictSeen: z.boolean().optional() })
+      .strict(),
+    routes: ["POST /api/web-sync", "POST /api/web-sync/set", "POST /api/web-sync/now", "POST /api/web-sync/conflict-ok"],
+    run: (a, call) => {
+      if (a.folder && a.on !== undefined) return call("POST /api/web-sync/set", { folder: a.folder, on: a.on });
+      if (a.folder && a.conflictSeen) return call("POST /api/web-sync/conflict-ok", { folder: a.folder });
+      if (a.now) return call("POST /api/web-sync/now", a.folder ? { folder: a.folder } : {});
+      return call("POST /api/web-sync");
+    },
   },
   {
     name: "template_copy",
@@ -1021,6 +1059,14 @@ export const APP_ACTIONS: AppAction[] = [
 
 /** Routes no AI reaches, each with its reason. A new route must be an action or be listed here. */
 export const NOT_FOR_AI: Record<string, string> = {
+  "POST /api/connectors/account/save": "A service's keys are typed by the person in Connectors, never by an AI (it would see them).",
+  "POST /api/connectors/account/remove": "Only the person disconnects a service: it takes its keys away from every project and site using them.",
+  "GET /api/approvals": "The person's own approvals, shown in the app: an AI waits for them, it never sees or answers them.",
+  "POST /api/approvals/request": "Only the MCP server asks, for a step that needs the person's click; never an action of its own.",
+  "POST /api/approvals/wait": "Only the MCP server waits for the person's answer; never an action of its own.",
+  "POST /api/approvals/answer": "The person's click.",
+  "GET /api/remote/requests": "Browsers asking to use this computer: shown to the person, never to an AI.",
+  "POST /api/remote/requests/answer": "Only the person allows a browser to use this computer (an AI that could do it would open the computer to anyone).",
   "POST /api/skills/read": "The page's skill editor reads the files; the AI writes with skill_save.",
   "GET /api/skills/share": "The Skills page's switch: whether BitPull's skills are linked into Claude Code, Codex and other agents.",
   "POST /api/skills/share": "The person's own switch on the Skills page: it changes other programs' folders, so only the person turns it.",
@@ -1255,4 +1301,101 @@ export function decide(action: AppAction, args: unknown, source: Source, auto: b
   if (action.level === "read") return "run";
   if (action.level === "sensitive" || source === "community" || !auto || action.exposes?.(args)) return "propose";
   return "run";
+}
+
+/**
+ * What an AI client connected through MCP (Claude Desktop, ChatGPT, Cursor…) may not do on its own: anything
+ * sensitive, and anything that opens this computer or its files to others. Such a client may have been
+ * tricked by a page or a file it read, so the person approves the step in the BitPull app first.
+ */
+export function mcpNeedsApproval(action: AppAction, args: unknown): boolean {
+  if (action.level === "read") return false;
+  if (action.level === "sensitive") return true;
+  try {
+    return action.exposes?.(args) === true;
+  } catch {
+    return true;
+  }
+}
+
+export type ApprovalAnswer = "approve" | "deny" | "scripts";
+export type ApprovalState = ApprovalAnswer | "pending" | "expired";
+
+/** A step waiting for the person's click in the app, as the page shows it. */
+export interface Approval {
+  id: string;
+  /** mcp: a tool an AI client called. template: the first start of a community template's code. */
+  kind: "mcp" | "template";
+  /** The action (its label in the app is act.<action>). */
+  action?: string;
+  /** What it was asked with, secrets masked, short. */
+  args?: string;
+  /** The AI client that asked, as it calls itself. */
+  client?: string;
+  folder?: string;
+  title?: string;
+  author?: string;
+  created: number;
+  expires: number;
+}
+
+/** Steps waiting for the person: each answered once, by a click in the app, or left to expire. */
+export class ApprovalQueue {
+  private items = new Map<string, { a: Approval; answer?: ApprovalAnswer; waiters: Set<() => void> }>();
+  constructor(private now: () => number = Date.now) {}
+
+  request(a: Omit<Approval, "id" | "created" | "expires">, ttlMs = 5 * 60_000): Approval {
+    this.tidy();
+    const created = this.now();
+    const approval: Approval = { ...a, id: crypto.randomUUID(), created, expires: created + Math.max(1000, ttlMs) };
+    if (approval.args && approval.args.length > 1500) approval.args = `${approval.args.slice(0, 1500)}…`;
+    this.items.set(approval.id, { a: approval, waiters: new Set() });
+    return approval;
+  }
+
+  /** What waits for an answer now, oldest first. */
+  pending(): Approval[] {
+    this.tidy();
+    return [...this.items.values()].filter((x) => !x.answer && x.a.expires > this.now()).map((x) => x.a);
+  }
+
+  state(id: string): ApprovalState {
+    const x = this.items.get(id);
+    if (!x) return "expired";
+    if (x.answer) return x.answer;
+    return x.a.expires > this.now() ? "pending" : "expired";
+  }
+
+  /** The person's click. "scripts" is only for a template: run it, install scripts included. */
+  answer(id: string, answer: unknown): { ok: true; answer: ApprovalAnswer } {
+    const x = this.items.get(id);
+    if (!x || x.answer || x.a.expires <= this.now()) throw new Error("approval_not_found");
+    if (answer !== "approve" && answer !== "deny" && answer !== "scripts") throw new Error("invalid_request");
+    x.answer = answer === "scripts" && x.a.kind !== "template" ? "approve" : answer;
+    for (const w of x.waiters) w();
+    return { ok: true, answer: x.answer };
+  }
+
+  /** The answer, or "pending" after `ms` (at most until it expires). */
+  async wait(id: string, ms: number): Promise<ApprovalState> {
+    const x = this.items.get(id);
+    if (!x || this.state(id) !== "pending") return this.state(id);
+    const left = Math.max(0, Math.min(ms, x.a.expires - this.now()));
+    await new Promise<void>((done) => {
+      const timer = setTimeout(finish, left);
+      function finish() {
+        clearTimeout(timer);
+        x!.waiters.delete(finish);
+        done();
+      }
+      x.waiters.add(finish);
+    });
+    return this.state(id);
+  }
+
+  private tidy() {
+    const old = this.now() - 10 * 60_000;
+    for (const [id, x] of this.items) if (x.a.expires < old) this.items.delete(id);
+    while (this.items.size > 100) this.items.delete(this.items.keys().next().value!);
+  }
 }

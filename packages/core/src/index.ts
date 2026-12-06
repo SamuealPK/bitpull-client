@@ -12,3 +12,7 @@ export * from "./gpu.js";
 export * from "./domains.js";
 export * from "./siteversions.js";
 export * from "./secretscan.js";
+export * from "./appconnectors.js";
+export * from "./builderconnectors.js";
+export * from "./connectors.js";
+export * from "./securityscan.js";

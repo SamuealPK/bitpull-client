@@ -33,7 +33,8 @@ import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
 import { previewHub } from "./preview.js";
 import { backendLanguage, hasBackend, machineQuote, setStats, statsReport } from "./deploy.js";
-import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService } from "./deploy.js";
+import { connectorCards, disconnectCard } from "./accountconnectors.js";
+import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService, useConnector } from "./deploy.js";
 import { createSite, figmaUrl } from "./sitekit.js";
 import { cleanEnv } from "./projects.js";
 import { createReadStream } from "node:fs";
@@ -47,9 +48,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as netServer } from "node:net";
 import { createRequire } from "node:module";
 import { loadPty, ptyLoadError, terminalSocket, Terminals } from "./terminal.js";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GPU_CLASSES, GROUP_MODELS, MANIFEST_FILE } from "@bitpull/core";
+import { GPU_CLASSES, GROUP_MODELS, MANIFEST_FILE, maskSecrets } from "@bitpull/core";
 import { hubFiles, searchHub } from "./hub.js";
 import { localApi } from "./localapi.js";
 import { Assistant, type AssistantOptions } from "./assistant.js";
@@ -61,14 +62,16 @@ import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publish
 import { answering, chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
 import { z } from "zod";
 import { ApiError } from "./client.js";
-import { autoJob, startAuto } from "./siteauto.js";
+import { autoJob, setCodeGuard, startAuto } from "./siteauto.js";
+import { actionByName, ApprovalQueue, mcpNeedsApproval } from "./actions.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
 import { stats } from "./stats.js";
 import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
 import { securityCheck } from "./securitycheck.js";
 import { CollabGuest, CollabHost } from "./collab.js";
-import { copyTemplate, publishTemplate } from "./templates.js";
+import { copyTemplate, communityMarker, publishTemplate } from "./templates.js";
 import { downloadWebProject } from "./webprojects.js";
+import { WebSyncManager } from "./websync.js";
 import { addByAddress, addConnector, addIntegration, connectorList, finishLogin, integrations, login as integrationLogin, publicView, searchRegistry, setLoginReturn, testIntegration, updateIntegration } from "./mcpintegrations.js";
 import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
 import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
@@ -213,6 +216,11 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   const addFolder = async (path: string) => {
     const real = await realpath(path);
     if (!(await stat(real)).isDirectory()) throw new ToolError("not a folder");
+    // The whole disk, the home folder, or any folder holding BitPull's own keys: never (an AI tricked by a
+    // web page or a repository could otherwise authorise them and publish them).
+    const own = await realpath(ctx.home ?? bitpullHome()).catch(() => ctx.home ?? bitpullHome());
+    const home = await realpath(homedir()).catch(() => homedir());
+    if (real === home || own === real || own.startsWith(real.endsWith(sep) ? real : real + sep)) throw new ToolError("This folder is too wide: choose the folder of one project.");
     if (!ctx.config.folders.includes(real)) ctx.config.folders.push(real);
     await ctx.save();
     return { real, folders: ctx.config.folders };
@@ -247,6 +255,24 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     await shareSkills(ctx).catch(() => undefined);
     return r;
   };
+  // Steps an AI client (MCP) or a stranger's code asks for: the person answers them in the app.
+  const approvals = new ApprovalQueue();
+  /** Folders copied from a community template: strangers' code, started only after the person's click. */
+  type CommunityFolder = { id?: string; title?: string; author?: string; trusted?: boolean; scripts?: boolean };
+  const communityFolders = () => ((ctx.config as { communityFolders?: Record<string, CommunityFolder> }).communityFolders ??= {});
+  setCodeGuard(async (folder) => {
+    const real = await realpath(folder).catch(() => folder);
+    const known = communityFolders()[real];
+    const marked = known ?? (await communityMarker(real));
+    if (!marked) return "run";
+    if (known?.trusted) return known.scripts ? "run" : "safe";
+    const a = approvals.request({ kind: "template", folder: real, title: marked.title, author: marked.author }, 10 * 60_000);
+    const answer = await approvals.wait(a.id, 10 * 60_000);
+    if (answer !== "approve" && answer !== "scripts") return "deny";
+    communityFolders()[real] = { ...marked, trusted: true, scripts: answer === "scripts" };
+    await ctx.save();
+    return answer === "scripts" ? "run" : "safe";
+  });
   let collab: CollabHost | CollabGuest | null = null;
   const stopCollab = async () => {
     const c = collab;
@@ -339,6 +365,30 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/browser/sites/allow": async (b) => browser.allowSite(b),
     "POST /api/browser/sites/remove": async (b) => browser.removeSite(b),
     "POST /api/browser/command": async (b) => ({ result: await browser.command(b) }),
+    // ---- the person's approvals: what an AI client asked through MCP, a template's first start ----
+    "GET /api/approvals": async () => ({ approvals: approvals.pending() }),
+    "POST /api/approvals/request": async (b) => {
+      const action = actionByName(String(b.action ?? ""));
+      if (!action || action.mcp === false || !mcpNeedsApproval(action, b.args)) throw new ToolError("approval_not_needed");
+      let args = "";
+      try {
+        args = maskSecrets(JSON.stringify(b.args ?? {}));
+      } catch {
+        args = "";
+      }
+      const client = typeof b.client === "string" ? b.client.replace(/[\u0000-\u001f]/g, " ").slice(0, 60) : undefined;
+      const ttl = typeof b.ttlMs === "number" ? Math.min(Math.max(b.ttlMs, 1000), 15 * 60_000) : 5 * 60_000;
+      const a = approvals.request({ kind: "mcp", action: action.name, args, client }, ttl);
+      return { id: a.id, expires: a.expires };
+    },
+    "POST /api/approvals/wait": async (b) => ({ status: await approvals.wait(String(b.id ?? ""), Math.min(Math.max(Number(b.ms) || 25_000, 0), 25_000)) }),
+    "POST /api/approvals/answer": async (b) => {
+      try {
+        return approvals.answer(String(b.id ?? ""), b.answer);
+      } catch (err) {
+        throw new ToolError((err as Error).message);
+      }
+    },
     "POST /api/lending/window": async (b) => {
       const o = z.object({ hours: z.number().min(0.25).max(MAX_WINDOW_HOURS).optional(), until: z.string().max(40).optional(), stayAwake: z.boolean().optional() }).strict().parse(b);
       let w;
@@ -662,6 +712,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!enabled) terminal.forgetPhones();
       return remote.setEnabled(enabled);
     },
+    // A browser of the same account asking to use this computer: shown as a prompt here, answered only here.
+    "GET /api/remote/requests": async () => remote.pendingRequests(),
+    "POST /api/remote/requests/answer": async (b) => {
+      const o = z.object({ id: z.string().max(64), allow: z.boolean() }).parse(b);
+      return remote.answerRequest(o.id, o.allow);
+    },
     "POST /api/remote/pair": async (b) => remote.pair(z.object({ name: z.string().max(60).default("") }).parse(b ?? {}).name),
     "POST /api/remote/remove": async (b) => {
       const { id } = z.object({ id: z.string().max(64) }).parse(b);
@@ -934,6 +990,24 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (r.loginUrl) openInBrowser(r.loginUrl);
       return r;
     },
+    // The account's connectors (one list with the website's, 2026-12-05): the cards, keys typed by the person (sent
+    // once to the account, encrypted there, never shown again), disconnecting, and using one in a project's folder
+    // (its keys go to .env.local, which no AI reads; only names come back).
+    "GET /api/connectors/account": async () => connectorCards(ctx.client),
+    "POST /api/connectors/account/save": async (b) => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      const secrets = Object.fromEntries(Object.entries((b.secrets ?? {}) as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
+      if (!Object.keys(secrets).length) throw new ToolError("connector_no_secrets");
+      if (b.custom === true) await ctx.client.connectorCustom(String(b.name ?? ""), secrets);
+      else await ctx.client.connectorSave(String(b.connectorId ?? ""), secrets);
+      return connectorCards(ctx.client);
+    },
+    "POST /api/connectors/account/remove": async (b) => disconnectCard(ctx.client, String(b.id ?? "")),
+    "POST /api/connectors/use": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return useConnector(folder, String(b.service ?? ""));
+    },
     // Run and Debug: started only by the person, in an authorised folder, with the terminal turned on.
     "POST /api/debug/configs": async (b) => {
       const configs = await debugConfigurations(ctx.config, String(b.folder ?? ""));
@@ -1144,11 +1218,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     // ---- community templates: others' projects to copy, and publishing one's own ----
     "POST /api/templates/search": async (b) => ctx.client.templatesList(String(b.q ?? "").slice(0, 80)),
-    "POST /api/web-projects": async () => {
+    "POST /api/web-projects": async (b) => {
       if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      // Personal projects, or a shared workspace's (2026-12-05); the workspaces to choose from come with them.
+      const workspace = typeof b.workspace === "string" && /^[0-9a-f-]{36}$/.test(b.workspace) ? b.workspace : null;
+      const [r, ws] = await Promise.all([ctx.client.webProjects(workspace), ctx.client.webWorkspaces().catch(() => ({ workspaces: [] }))]);
       // Chats of the web app are not projects to bring here.
-      const r = await ctx.client.webProjects();
-      return { projects: r.projects.filter((p) => (p.kind as string) !== "chat") };
+      return { workspace, role: r.role ?? null, workspaces: ws.workspaces.map((w) => ({ id: w.id, name: w.name, role: w.role })), projects: r.projects.filter((p) => (p.kind as string) !== "chat") };
     },
     "POST /api/web-projects/open": async (b) => {
       if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
@@ -1156,10 +1232,35 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await addFolder(r.folder);
       return r;
     },
+    // Two-way sync of the folders opened from the browser (websync.ts, 2026-12-05).
+    "POST /api/web-sync": async () => ({ folders: await webSync.status() }),
+    "POST /api/web-sync/set": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return { folder: await webSync.setSync(folder, b.on !== false) };
+    },
+    "POST /api/web-sync/now": async (b) => {
+      if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
+      if (b.folder === undefined) {
+        await webSync.syncAll();
+        return { folders: await webSync.status() };
+      }
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return { result: await webSync.sync(folder), folders: await webSync.status() };
+    },
+    "POST /api/web-sync/conflict-ok": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return webSync.clearConflict(folder);
+    },
     "POST /api/templates/copy": async (b) => {
       if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
       const r = await copyTemplate(ctx.client, String(b.id ?? ""), String(b.name ?? ""));
-      await addFolder(r.folder);
+      const { real } = await addFolder(r.folder);
+      // Strangers' code: its first preview waits for the person's click (see setCodeGuard above).
+      communityFolders()[real] = { id: r.id, title: r.title, author: r.author };
+      await ctx.save();
       return r;
     },
     "POST /api/templates/publish": async (b) => {
@@ -1353,6 +1454,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   // The Projects agent may use the person's browser too, with the same rules as the chat.
   projects.useBrowser(browser as never);
   const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort() });
+  // Projects opened from the browser stay in step with it while this runs (websync.ts): every 30 s and after a change.
+  const webSync = new WebSyncManager({ folders: () => ctx.config.folders, client: () => (ctx.client.loggedIn ? ctx.client : null) });
+  if (!process.env.VITEST) webSync.start();
   // While this computer is online its cloud copies stay in step: now and then, and soon after it starts.
   const cloudTimer = setInterval(() => { if (ctx.client.loggedIn) void cloud.syncAll(); }, 120_000);
   cloudTimer.unref?.();
@@ -1625,13 +1729,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     browser.close();
     preview.close();
     remote.stop();
+    remote.stopWatching();
     clearInterval(cloudTimer);
+    webSync.stop();
   });
   return new Promise((resolve) =>
     server.listen(port, "127.0.0.1", () => {
       boundPort = (server.address() as { port: number }).port;
       setLoginReturn(`http://127.0.0.1:${boundPort}`);
       remote.start();
+      // Tests start many dashboards with made-up accounts: they do not wait on a real server.
+      if (!process.env.VITEST) remote.watchRequests();
       resolve(server);
     }),
   );
