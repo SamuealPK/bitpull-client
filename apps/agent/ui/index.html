@@ -622,6 +622,14 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div class="stat" id="worker-state">–</div>
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
+    <div class="status missing" id="lend-linux" hidden>
+      <p><strong data-i18n="lend.linux.title"></strong></p>
+      <p data-i18n="lend.linux.what"></p>
+      <p data-i18n="lend.linux.why"></p>
+      <p data-i18n="lend.linux.how"></p>
+      <pre class="hint" id="lend-linux-cmds"></pre>
+      <p class="hint" data-i18n="lend.linux.after"></p>
+    </div>
     <div class="row"><button id="pause" class="danger"></button></div>
     <p class="hint grant-line" id="lend-window" hidden><span id="lend-window-text"></span> <button class="link" id="lend-window-stop" data-tip="tip.lend.window.stop"></button></p>
     <div class="msg" id="pause-msg"></div>
@@ -675,7 +683,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="field"><label><span data-i18n="rules.enabled"></span> <input type="checkbox" name="enabled"></label><p class="help" data-i18n="rules.enabled.help"></p></div>
       <div class="field"><label><span data-i18n="rules.cpus"></span> <input type="number" name="maxCpus" min="0.25" step="0.25"></label><p class="help" data-i18n="rules.cpus.help"></p><p class="help" id="rules-cpus-max"></p></div>
       <div class="field"><label><span data-i18n="rules.memory"></span> <input type="number" name="maxMemoryMb" min="256" step="256"></label><p class="help" data-i18n="rules.memory.help"></p><p class="help" id="rules-memory-max"></p></div>
-      <div class="field"><label><span data-i18n="rules.disk"></span> <input type="number" name="maxDiskGb" min="1" step="1"></label><p class="help" data-i18n="rules.disk.help"></p><p class="help" id="rules-disk-max"></p></div>
+      <div class="field"><label><span data-i18n="rules.disk"></span> <input type="number" name="maxDiskGb" min="1" step="1" data-i18n-placeholder="rules.disk.none"></label><p class="help" data-i18n="rules.disk.help"></p><p class="help" id="rules-disk-max"></p></div>
       <div class="field"><label><span data-i18n="rules.gpu"></span> <select name="gpu"><option value="none" data-i18n="rules.gpu.none"></option><option value="consumer" data-i18n="rules.gpu.consumer"></option><option value="high" data-i18n="rules.gpu.high"></option><option value="power" data-i18n="rules.gpu.power"></option><option value="ultra" data-i18n="rules.gpu.ultra"></option><option value="datacenter" data-i18n="rules.gpu.datacenter"></option><option value="a100" data-i18n="rules.gpu.a100"></option><option value="h100" data-i18n="rules.gpu.h100"></option><option value="h200" data-i18n="rules.gpu.h200"></option><option value="b200" data-i18n="rules.gpu.b200"></option></select></label><p class="help" data-i18n="rules.gpu.help"></p><p class="help" id="rules-gpu-found"></p></div>
       <div class="field"><label><span data-i18n="rules.containers"></span> <input type="checkbox" name="containers"></label><p class="help" data-i18n="rules.containers.help"></p></div>
       <div class="field"><label><span data-i18n="rules.models"></span> <input type="checkbox" name="serveModels"></label><p class="help" data-i18n="rules.models.help"></p></div>
@@ -704,6 +712,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <h2 data-i18n="mynet.title"></h2>
     <p class="hint" data-i18n="mynet.hint"></p>
     <ul class="list" id="mynet"></ul>
+    <p class="hint" id="mynet-key"></p>
     <div class="msg" id="mynet-msg"></div>
     <h3 data-i18n="mygroup.title"></h3>
     <p class="hint" data-i18n="mygroup.hint"></p>
@@ -949,6 +958,14 @@ function renderMachine(m) {
   const gpuText = !m.gpuKnown ? t("rules.machine.gpu_unknown") : m.gpus.length ? m.gpus.map((g) => g.name + (g.memoryMb ? ` ${gb(g.memoryMb)} GB` : "") + (g.cores ? ` · ${t("rules.machine.cores", { n: g.cores })}` : "")).join(", ") : t("rules.machine.gpu_none");
   const disk = m.freeDiskBytes == null ? "?" : fmt(Math.floor(m.freeDiskBytes / 1024 ** 3));
   $("rules-machine").textContent = t("rules.machine", { cpus: m.cpus, cpu: m.cpuModel || "CPU", ram: gb(m.memoryMb), gpu: gpuText, disk });
+  // A rule this computer cannot check is said plainly next to it (2026-12-07: idle time used to work on macOS only).
+  for (const [name, ok, key] of [["idleMinutes", m.rules?.idle, "rules.idle.unknown"], ["onlyOnAc", m.rules?.ac, "rules.ac.unknown"]]) {
+    const help = $("rules").elements[name]?.closest(".field")?.querySelector(".help");
+    if (!help || ok === undefined) continue;
+    let note = help.parentElement.querySelector(".rule-unknown");
+    if (!ok && !note) help.after(note = Object.assign(document.createElement("p"), { className: "help warn rule-unknown" }));
+    if (note) { note.hidden = !!ok; note.textContent = t(key); }
+  }
   const f = $("rules").elements;
   f.maxCpus.max = m.cpus;
   f.maxMemoryMb.max = m.lendableMemoryMb;
@@ -1032,7 +1049,7 @@ function renderRemote(r) {
   $("remote-enabled").checked = !!r.enabled;
   $("remote-add").disabled = !r.enabled;
   $("remote-phones").innerHTML = r.phones.length
-    ? r.phones.map((p) => `<li><span>${esc(p.name)} <span class="hint">· ${esc(t("remote.added", { date: new Date(p.added).toLocaleDateString(lang) }))}${r.connected === p.id ? ` · ${esc(t("remote.connected"))}` : ""}</span></span><button class="secondary" data-unphone="${esc(p.id)}" data-tip="tip.remote.remove">${esc(t("remote.remove"))}</button></li>`).join("")
+    ? r.phones.map((p) => `<li><span>${esc(p.name)} <span class="hint">· ${esc(t("remote.added", { date: new Date(p.added).toLocaleDateString(lang) }))}${p.code ? ` · ${esc(t("remote.code", { code: p.code }))}` : ""}${r.connected === p.id ? ` · ${esc(t("remote.connected"))}` : ""}</span></span><button class="secondary" data-unphone="${esc(p.id)}" data-tip="tip.remote.remove">${esc(t("remote.remove"))}</button></li>`).join("")
     : `<li class="hint">${esc(t("remote.none"))}</li>`;
   // A phone working on this computer right now: said at the top, with a way to watch it.
   const shells = r.shells || [];
@@ -1170,6 +1187,10 @@ function render() {
     : !usable ? t("lend.unusable", { reason: s.lending.containers ? (sbProblem || t("lend.unusable.docker")) : t("lend.unusable.off") })
     : seen && seen.online && seen.capacity ? t("lend.visible", { cpus: seen.capacity.cpus, ram: fmt(seen.capacity.memoryMb / 1024) })
     : t("lend.invisible");
+  // Linux with plain Docker (2026-12-07): only the person's own container jobs; say what, why and how, in full.
+  const linuxPlain = !!(s.lending.enabled && s.capacity.containers && s.capacity.communityContainers === false);
+  $("lend-linux").hidden = !linuxPlain;
+  if (linuxPlain) $("lend-linux-cmds").textContent = "bitpull install gvisor\n# or\nbitpull install docker   (rootless Docker)\nbitpull doctor";
   // A lending window ("for the next 24 hours"): until when, and stop it now.
   const win = s.lending.window;
   $("lend-window").hidden = !win;
@@ -1213,6 +1234,9 @@ function explain(err) {
   if (/unauthorized/.test(m)) return t("err.session");
   if (/billing_not_configured/.test(m)) return t("err.billing");
   if (/no_network_computer/.test(m)) return t("mynet.none_ready");
+  if (/daily_spend_cap/.test(m)) return t("err.daily_spend_cap");
+  if (/browser_pair_wrong_code/.test(m)) return t("br.pair.wrong");
+  if (/browser_pair_gone/.test(m)) return t("br.pair.gone");
   if (/no_shared_group/.test(m)) return t("chat.err.noshared");
   if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
@@ -1280,12 +1304,15 @@ function renderMyNetwork(s) {
   const html = nodes.length ? nodes.map((n) => {
     const name = n.name || n.id.slice(0, 8);
     const usable = n.capacity && (n.capacity.containers || (n.capacity.models || []).length > 0);
-    const facts = [n.id === s.nodeId ? t("mynet.this") : "", t(n.online ? "mynet.online" : "mynet.offline"), n.inNetwork ? t("mynet.member") : "", usable ? "" : t("mynet.cannot")].filter(Boolean).join(" · ");
+    const facts = [n.id === s.nodeId ? t("mynet.this") : "", t(n.online ? "mynet.online" : "mynet.offline"), n.inNetwork ? t("mynet.member") : "", usable ? "" : t("mynet.cannot"), n.keyPrint ? t("mynet.key", { key: n.keyPrint }) : ""].filter(Boolean).join(" · ");
+    // The server hands out a key for this computer that is not its own: say it plainly (2026-12-07).
+    if (n.keyMismatch) return `<li><span><strong>${esc(name)}</strong><br><span class="status missing">${esc(t("mynet.key.mismatch"))}</span></span></li>`;
     const tip = n.inNetwork ? "tip.mynet.remove" : "tip.mynet.add";
     return `<li><span><strong>${esc(name)}</strong><br><span class="hint">${esc(facts)}</span></span><button class="secondary" data-net="${esc(n.id)}" data-net-on="${n.inNetwork ? "" : "1"}" data-tip="${tip}">${esc(t(n.inNetwork ? "mynet.remove" : "mynet.add"))}</button></li>`;
   }).join("") : `<li><span class="hint">${esc(t("mynet.none"))}</span></li>`;
   // Rewritten only when something changed: the refresh must not swallow a click.
   if (html !== myNetHtml) { myNetHtml = html; $("mynet").innerHTML = html; }
+  $("mynet-key").textContent = s.ownKeyPrint ? t("mynet.key.own", { key: s.ownKeyPrint }) : "";
 }
 /** A model run by several of the person's computers together. */
 let myGroup = null, groupModels = [], teamCopies = [];
@@ -1422,7 +1449,7 @@ $("rules").addEventListener("submit", (e) => {
   if ((f.hourFrom.value === "") !== (f.hourTo.value === "")) { $("rules-msg").className = "msg error"; $("rules-msg").textContent = t("rules.hours_both"); return; }
   const hours = f.hourFrom.value !== "" ? [Number(f.hourFrom.value), Number(f.hourTo.value)] : null;
   act(e.submitter || e.target.querySelector("button"), $("rules-msg"), async () => {
-    await api("/api/settings", { cacheMax: Number(f.cacheMax.value), lending: { enabled: f.enabled.checked, maxCpus: Number(f.maxCpus.value), maxMemoryMb: Number(f.maxMemoryMb.value), maxDiskGb: Number(f.maxDiskGb.value),
+    await api("/api/settings", { cacheMax: Number(f.cacheMax.value), lending: { enabled: f.enabled.checked, maxCpus: Number(f.maxCpus.value), maxMemoryMb: Number(f.maxMemoryMb.value), maxDiskGb: f.maxDiskGb.value.trim() === "" ? null : Number(f.maxDiskGb.value),
       gpu: f.gpu.value, containers: f.containers.checked, serveModels: f.serveModels.checked, idleMinutes: Number(f.idleMinutes.value), onlyOnAc: f.onlyOnAc.checked, keepAwake: f.keepAwake.checked, hours } });
     rulesDirty = false;
     refresh();
@@ -3171,7 +3198,7 @@ async function refreshBrowser() {
   if (!b) return;
   // A browser asking to be joined: the person compares the code with the extension's, then decides.
   const p = b.pending[0];
-  const pairHtml = p ? `<div><strong>${esc(t("br.pair.title", { name: p.name }))}</strong><div>${esc(t("br.pair.code"))} <code class="br-code">${esc(p.code)}</code></div><div class="hint">${esc(t("br.pair.check"))}</div></div><div class="row"><button data-br-approve="${esc(p.pair)}">${esc(t("br.pair.yes"))}</button><button class="secondary" data-br-deny="${esc(p.pair)}">${esc(t("br.pair.no"))}</button></div>` : "";
+  const pairHtml = p ? `<div><strong>${esc(t("br.pair.title", { name: p.name }))}</strong><label>${esc(t("br.pair.type"))} <input class="br-code-input" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="123-456" data-br-code="${esc(p.pair)}"></label><div class="hint">${esc(t("br.pair.check"))}</div></div><div class="row"><button data-br-approve="${esc(p.pair)}" data-tip="tip.br.pair.yes">${esc(t("br.pair.yes"))}</button><button class="secondary" data-br-deny="${esc(p.pair)}">${esc(t("br.pair.no"))}</button></div>` : "";
   if (pairHtml !== brPairHtml) { brPairHtml = pairHtml; $("br-pair").innerHTML = pairHtml; $("br-pair").hidden = !p; }
   const state = b.linked
     ? `<p>${esc(t(b.connected ? "br.on" : "br.off", { name: b.name || "" }))}</p><div class="row"><button class="secondary" id="br-unlink">${esc(t("br.unlink"))}</button></div>`
@@ -3185,7 +3212,11 @@ async function refreshBrowser() {
 }
 $("br-pair").addEventListener("click", async (e) => {
   const yes = e.target.closest("[data-br-approve]"), no = e.target.closest("[data-br-deny]");
-  if (yes) await api("/api/browser/approve", { pair: yes.dataset.brApprove }).catch((err) => alertMsg(explain(err)));
+  if (yes) {
+    const code = $("br-pair").querySelector(`[data-br-code="${CSS.escape(yes.dataset.brApprove)}"]`)?.value || "";
+    const ok = await api("/api/browser/approve", { pair: yes.dataset.brApprove, code }).then(() => true, (err) => (alertMsg(explain(err)), false));
+    if (!ok) return;
+  }
   if (no) await api("/api/browser/deny", { pair: no.dataset.brDeny }).catch(() => null);
   if (yes || no) refreshBrowser();
 });

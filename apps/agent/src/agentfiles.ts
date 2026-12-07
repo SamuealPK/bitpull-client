@@ -9,6 +9,7 @@
  * ---
  * Read the issue in the event, find the code involved, and write a short plan in notes/issues.md.
  */
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { frontmatter } from "./quick.js";
@@ -19,7 +20,12 @@ export interface AgentFile {
   description: string;
   mode: "ask" | "edits" | "auto";
   instructions: string;
+  /** SHA-256 of the file as read: a webhook runs it only while it is the content the person approved. */
+  hash?: string;
 }
+
+/** What an agent started by a webhook may do by itself: never more than edits (every command asks). */
+export const webhookMode = (mode: AgentFile["mode"]): AgentFile["mode"] => (mode === "auto" ? "edits" : mode);
 
 export const agentsDir = (folder: string) => join(folder, ".bitpull", "agents");
 const NAME = /^[a-z0-9][a-z0-9._-]{0,59}$/i;
@@ -46,7 +52,7 @@ export async function readAgentFile(folder: string, name: string): Promise<Agent
   if (!NAME.test(name)) throw new ToolError("agent_file_not_found");
   const text = await readFile(join(agentsDir(folder), `${name}.md`), "utf8").catch(() => null);
   if (text === null) throw new ToolError("agent_file_not_found");
-  return parseAgentFile(name, text);
+  return { ...parseAgentFile(name, text), hash: createHash("sha256").update(text).digest("hex") };
 }
 
 /** A first agent file to change: what the person reads and edits. */

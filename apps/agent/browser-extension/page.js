@@ -3,7 +3,7 @@
 // source text, so nothing is fetched from anywhere. Every check that protects the person lives here too.
 
 /** Words of buttons whose click could send, buy, publish, sign or delete: such a click waits for the person. */
-export const RISKY_WORDS = /(?:^|[^\p{L}])(?:buy|order|pay|checkout|purchase|subscribe|donate|send|submit|publish|post|tweet|share|delete|remove|confirm|sign|transfer|book|reserve|apply|place order|acquista|acquistare|compra|paga|pagare|ordina|ordinare|invia|inviare|pubblicare|eliminare|confermare|pubblica|elimina|conferma|firma|prenota|iscriviti|comprar|pagar|enviar|publicar|eliminar|confirmar|acheter|payer|envoyer|publier|supprimer|confirmer|kaufen|bezahlen|senden|veröffentlichen|löschen|bestätigen|bestellen|excluir|beli|bayar|kirim|hapus|terbitkan|konfirmasi)(?![\p{L}])|купить|оплатить|отправить|удалить|опубликовать|подтвердить|заказать|购买|支付|付款|发送|提交|发布|删除|确认|下单|खरीदें|भुगतान|भेजें|हटाएँ|पुष्टि|شراء|ادفع|دفع|إرسال|ارسال|نشر|حذف|تأكيد|কিনুন|পরিশোধ|পাঠান|মুছুন|নিশ্চিত/iu;
+export const RISKY_WORDS = /(?:^|[^\p{L}])(?:buy|order|pay|checkout|purchase|subscribe|donate|send|submit|publish|post|tweet|share|delete|remove|confirm|sign|transfer|book|reserve|apply|place order|save|continue|ok|accept|agree|allow|approve|authori[sz]e|finish|salva|salvare|continua|accetta|consenti|autorizza|guardar|continuar|aceptar|permitir|enregistrer|continuer|accepter|autoriser|speichern|weiter|akzeptieren|zulassen|genehmigen|salvar|aceitar|simpan|lanjutkan|terima|setuju|acquista|acquistare|compra|paga|pagare|ordina|ordinare|invia|inviare|pubblicare|eliminare|confermare|pubblica|elimina|conferma|firma|prenota|iscriviti|comprar|pagar|enviar|publicar|eliminar|confirmar|acheter|payer|envoyer|publier|supprimer|confirmer|kaufen|bezahlen|senden|veröffentlichen|löschen|bestätigen|bestellen|excluir|beli|bayar|kirim|hapus|terbitkan|konfirmasi)(?![\p{L}])|купить|оплатить|отправить|удалить|опубликовать|подтвердить|заказать|购买|支付|付款|发送|提交|发布|删除|确认|下单|खरीदें|भुगतान|भेजें|हटाएँ|पुष्टि|شراء|ادفع|دفع|إرسال|ارسال|نشر|حذف|تأكيد|কিনুন|পরিশোধ|পাঠান|মুছুন|নিশ্চিত|সংরক্ষণ|চালিয়ে যান|сохранить|продолжить|принять|разрешить|保存|继续|接受|同意|允许|購入|注文|支払|送信|削除|確定|確認|投稿|公開|予約|続行|許可|구매|결제|주문|전송|보내기|삭제|확인|저장|게시|예약|동의|계속|허용|सहेजें|जारी रखें|स्वीकार|حفظ|متابعة|موافق|قبول|السماح/iu;
 
 /** Reads the page: its text, and its controls with a ref each (data-bitpull-ref). Runs in the page. */
 export function readPage() {
@@ -56,7 +56,10 @@ export function target(ref, kind, key, riskySource) {
   const secret = type === "password" || /^cc-|one-time-code/.test(el.getAttribute("autocomplete") || "") || /card.?number|cvc|cvv|iban/i.test(`${el.name || ""} ${el.id || ""}`);
   const form = el.closest("form");
   let needsPerson = false;
-  if (kind === "click") needsPerson = type === "submit" || (tag === "button" && form && (el.getAttribute("type") || "submit") === "submit") || risky.test(text);
+  // A button with no words on it (only an icon) may do anything: the person looks at it first.
+  const buttonLike = tag === "button" || el.getAttribute("role") === "button" || (tag === "input" && /^(button|image|submit)$/.test(type));
+  const wordless = buttonLike && !text.replace(/[^\p{L}\p{N}]/gu, "");
+  if (kind === "click") needsPerson = type === "submit" || (tag === "button" && form && (el.getAttribute("type") || "submit") === "submit") || wordless || risky.test(text);
   if (kind === "key" && key === "Enter") needsPerson = !!form || risky.test(text);
   return { found: true, x: r.left + r.width / 2, y: r.top + r.height / 2, what, secret, needsPerson, editable: tag === "input" || tag === "textarea" || el.isContentEditable };
 }

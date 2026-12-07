@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { MANIFEST_FILE, normalizeRepoPath, verifyRelease } from "@bitpull/core";
 import { isGitHubRepo } from "./client.js";
 import type { PublishedRepo } from "./config.js";
-import { downloadFile, type AgentContext } from "./tools.js";
+import { checkRepoAuthor, downloadFile, type AgentContext } from "./tools.js";
 
 const VERSION_FILE = ".bitpull-version";
 /** Repos larger than this are not cached. */
@@ -54,6 +54,7 @@ async function copyRepo(ctx: AgentContext, dir: string, repoId: string) {
   if (isGitHubRepo(found)) return;
   const repo = found;
   if (!verifyRelease(repo.release)) throw new Error("invalid signature");
+  await checkRepoAuthor(repoId, repo.release.publicKey);
   const total = repo.release.files.reduce((s, f) => s + f.size, 0);
   if (total > MAX_CACHED_REPO_BYTES) throw new Error("repo too large to cache");
   const hosts = repo.hosts.filter((h) => h.nodeId !== ctx.config.nodeId);

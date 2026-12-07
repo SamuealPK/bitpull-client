@@ -89,6 +89,13 @@ const extFiles = [];
     else extFiles.push([rel ? `${rel}/${n}` : n, p]);
   }
 })(extDir, "");
+/** The extension's manifest with this release's version (Chrome takes only numbers: "0.1.61"). */
+function extManifest(v) {
+  const m = JSON.parse(readFileSync(join(extDir, "manifest.json"), "utf8"));
+  const clean = String(v).replace(/[^0-9.].*$/, "");
+  if (/^\d+(\.\d+){0,3}$/.test(clean)) m.version = clean;
+  return JSON.stringify(m, null, 2) + "\n";
+}
 console.log(`Dashboard files: ${files.length}, ${(files.reduce((n, [, p]) => n + statSync(p).size, 0) / 1e6).toFixed(1)} MB`);
 const require = createRequire(import.meta.url);
 // The app version (set from the release tag in CI) is shown in the dashboard.
@@ -157,6 +164,7 @@ if (process.argv.includes("--npm")) {
   }
   rmSync(join(out, "browser-extension"), { recursive: true, force: true });
   cpSync(extDir, join(out, "browser-extension"), { recursive: true });
+  writeFileSync(join(out, "browser-extension", "manifest.json"), extManifest(npmVersion));
   console.log(`npm package ready in ${out} (version ${npmVersion}). Publish with: cd ${out} && npm publish`);
   process.exit(0);
 }
@@ -170,6 +178,9 @@ const exe = join(dist, `bitpull-agent-${triple}${process.platform === "win32" ? 
 // The dashboard's files travel inside the executable (Node 20.12 or newer reads them with node:sea).
 const assets = Object.fromEntries(files.map(([rel, src]) => [`ui/${rel}`, src]));
 for (const [rel, src] of extFiles) assets[`browser-extension/${rel}`] = src;
+// The extension carries the app's version, so the person (and the app) can tell an old copy.
+writeFileSync(join(dist, "browser-extension-manifest.json"), extManifest(version));
+assets["browser-extension/manifest.json"] = join(dist, "browser-extension-manifest.json");
 writeFileSync(join(dist, "browser-extension-files.json"), JSON.stringify({ version, files: extFiles.map(([rel]) => rel) }));
 assets["browser-extension/.files"] = join(dist, "browser-extension-files.json");
 writeFileSync(join(dist, "sea-config.json"), JSON.stringify({ main: join(dist, "bitpull-agent.cjs"), output: join(dist, "sea-prep.blob"), disableExperimentalSEAWarning: true, assets }));

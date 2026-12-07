@@ -7,7 +7,7 @@
 export type Os = "darwin" | "win32" | "linux";
 
 export interface Requirement {
-  id: "bitpull" | "account" | "docker" | "apple-container" | "ollama" | "lemonade" | "nvidia-driver" | "ai-tool";
+  id: "bitpull" | "account" | "docker" | "apple-container" | "gvisor" | "ollama" | "lemonade" | "nvidia-driver" | "ai-tool";
   name: string;
   /** required: BitPull does not work without it. optional: unlocks the feature in `enables`. */
   level: "required" | "optional";
@@ -77,14 +77,22 @@ export function requirementsFor(os: Os, arch: "arm64" | "x64"): Requirement[] {
               "sudo hdiutil detach /Volumes/Docker",
               "open -a Docker",
             ]
-          : ["curl -fsSL https://get.docker.com | sudo sh", "sudo usermod -aG docker $USER"],
+          : // Rootless Docker (2026-12-07): other people's jobs run only in a sandbox that does not share the
+            // kernel with root's power, and the docker group would be worth root for every program of the person.
+            [
+              "curl -fsSL https://get.docker.com | sudo sh",
+              "sudo apt-get install -y uidmap || sudo dnf install -y shadow-utils",
+              "dockerd-rootless-setuptool.sh install",
+              "docker context use rootless",
+              "sudo loginctl enable-linger $USER",
+            ],
     check: "docker info --format {{.ServerVersion}}",
     docs: os === "win32" ? "https://docs.docker.com/desktop/setup/install/windows-install/" : os === "darwin" ? "https://docs.docker.com/desktop/setup/install/mac-install/" : "https://docs.docker.com/engine/install/",
     notes:
       os === "win32"
         ? "Needs WSL 2 (installed by Docker Desktop; may require a restart). The Windows user must be in the docker-users group. Then run `bitpull doctor` again."
         : os === "linux"
-          ? "Log out and in again after usermod so the user can use docker without sudo."
+          ? "Rootless Docker: BitPull lends container jobs to other people on Linux only with rootless Docker, gVisor or Kata (plain Docker shares the computer's kernel with root's power, so it runs only your own jobs). Do not add your user to the docker group. GPU jobs with rootless Docker need NVIDIA's container toolkit with no-cgroups = true."
           : undefined,
   };
   list.push(docker);
@@ -100,6 +108,26 @@ export function requirementsFor(os: Os, arch: "arm64" | "x64"): Requirement[] {
       install: ["open https://github.com/apple/container/releases/latest", "# install the signed .pkg, then: container system start"],
       check: "container --version",
       docs: "https://github.com/apple/container",
+    });
+  }
+
+  if (os === "linux") {
+    list.push({
+      id: "gvisor",
+      name: "gVisor (runsc)",
+      level: "optional",
+      enables: "lending container jobs to other people with Docker as it is (not rootless): gVisor gives each job its own kernel, so it does not share yours",
+      terms: "Free, open source (Apache-2.0), by Google.",
+      needsAdmin: true,
+      install: [
+        "curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg",
+        'echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list',
+        "sudo apt-get update && sudo apt-get install -y runsc",
+        "sudo runsc install && sudo systemctl reload docker",
+      ],
+      check: "runsc --version",
+      docs: "https://gvisor.dev/docs/user_guide/install/",
+      notes: "Debian and Ubuntu commands; other systems: see the docs. BitPull uses it by itself once Docker lists it (docker info).",
     });
   }
 

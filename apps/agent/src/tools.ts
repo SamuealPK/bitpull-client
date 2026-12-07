@@ -1,3 +1,4 @@
+import { checkKey, fingerprint } from "./knownkeys.js";
 import type { GpuClass } from "@bitpull/core";
 import type { ToolCall, ToolDef } from "./aitasks.js";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
@@ -311,6 +312,7 @@ export async function fetchFiles(ctx: AgentContext, repoId: string, paths: strin
   }
   const repo = found;
   if (!verifyRelease(repo.release) || repo.release.version !== repo.version) throw new ToolError("The repo's signature is not valid.");
+  await checkRepoAuthor(repoId, repo.release.publicKey);
   const hosts = repo.hosts.filter((h) => h.nodeId !== ctx.config.nodeId);
   if (!hosts.length) throw new ToolError("No node hosting this repo is online right now.");
 
@@ -406,11 +408,42 @@ async function loadJobKey(ctx: AgentContext, jobId: string): Promise<Buffer | nu
   }
 }
 
-/** Seals the job key to every node waiting for it. */
+/**
+ * Most computers that ever receive one job's key (2026-12-07): BitPull runs a job on at most 3 computers at once and
+ * tries again at most 3 times, so 6 is never reached by an honest server. More requests are refused here, so not even
+ * a compromised server can hand the key to as many computers as it likes.
+ */
+export const MAX_KEY_HOLDERS = 6;
+const holdersFile = (ctx: AgentContext, jobId: string) => `${keyFile(ctx, jobId)}.holders`;
+
+/** Seals the job key to every node waiting for it, up to MAX_KEY_HOLDERS different computers per job. */
 export async function answerKeyRequests(ctx: AgentContext, job: JobView, key: Buffer) {
-  for (const r of job.keyRequests ?? []) {
+  if (!job.keyRequests?.length) return;
+  const holders = new Set<string>(await readFile(holdersFile(ctx, job.id), "utf8").then((t) => JSON.parse(t) as string[], () => []));
+  for (const r of job.keyRequests) {
+    // A computer's sealing key is remembered the first time; a different one later is never given the key (2026-12-07).
+    const own = r.nodeId === ctx.config.nodeId ? (r.boxKey === ctx.config.boxKeys.publicKey ? "same" : "changed") : await checkKey("node", r.nodeId, r.boxKey, ctx.home ?? bitpullHome()).catch(() => "same" as const);
+    if (own === "changed") {
+      console.error(`job ${job.id}: computer ${r.nodeId} asked with a key different from the one it had: the job's key was not given`);
+      continue;
+    }
+    if (!holders.has(r.nodeId)) {
+      if (holders.size >= MAX_KEY_HOLDERS) continue;
+      holders.add(r.nodeId);
+      await mkdir(join(ctx.home ?? bitpullHome(), "jobkeys"), { recursive: true, mode: 0o700 });
+      await writeFile(holdersFile(ctx, job.id), JSON.stringify([...holders]), { mode: 0o600 });
+    }
     await ctx.client.deliverJobKey(job.id, r.nodeId, sealJobKey(key, r.boxKey)).catch(() => {});
   }
+}
+
+/**
+ * The key a repo is signed with is remembered the first time (2026-12-07): a later version signed with another key
+ * is refused, since the server could otherwise hand out anyone's files as the author's.
+ */
+export async function checkRepoAuthor(repoId: string, publicKey: string, home = bitpullHome()) {
+  if ((await checkKey("repo", repoId, publicKey, home)) === "changed")
+    throw new ToolError(`This repo is now signed with a different key (${fingerprint(publicKey)}) than the one this computer saw before: its files were not used. If its author says they moved to another computer, accept the new key with "bitpull trust-repo ${repoId}".`);
 }
 
 /** Decrypts a finished job's result with the locally kept key. */

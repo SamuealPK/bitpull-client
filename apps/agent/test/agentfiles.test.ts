@@ -54,7 +54,7 @@ describe("agents written as files", () => {
     expect((await api("/api/projects/agents", { folder: root })).agents.map((a: any) => a.name)).toEqual(["triage"]);
     const made = await api("/api/hooks/new", { folder: root, agent: "triage", name: "GitHub issues", model: "m", placement: "mine" });
     expect(made).toEqual({ id: "h1", url: "https://bitpull.cloud/hooks/secret" });
-    expect(config.hooks).toEqual([{ id: "h1", name: "GitHub issues", folder: root, agent: "triage", model: "m", placement: "mine" }]);
+    expect(config.hooks).toEqual([{ id: "h1", name: "GitHub issues", folder: root, agent: "triage", model: "m", placement: "mine", agentHash: expect.stringMatching(/^[0-9a-f]{64}$/) }]);
     vi.advanceTimersByTime(30_000);
     for (let i = 0; i < 200 && !seen.length; i++) await new Promise((r) => setTimeout(r, 10));
     const first = seen[0]!.at(-1)!.content;
@@ -62,7 +62,20 @@ describe("agents written as files", () => {
     expect(first).toContain('<event source="github:issues"');
     expect(first).toContain("Crash on save");
     const list = (await api("/api/projects")).sessions;
-    expect(list[0]).toMatchObject({ title: "triage · GitHub issues", background: true, mode: "auto" });
+    // The file says auto, but anyone can write an issue: a webhook's agent never goes beyond edits.
+    expect(list[0]).toMatchObject({ title: "triage · GitHub issues", background: true, mode: "edits" });
+    // A pull changes the agent file: the next call does not run until the person approves it again.
+    writeFileSync(join(root, ".bitpull", "agents", "triage.md"), TRIAGE.replace("write a plan", "delete everything"));
+    events = [{ id: "e2", hookId: "h1", payload: JSON.stringify({ source: "github:issues", body: "{}" }), at: "2026-12-01T10:01:00.000Z" }];
+    vi.advanceTimersByTime(30_000);
+    for (let i = 0; i < 200 && !config.hooks[0].stale; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(config.hooks[0].stale).toBe(true);
+    expect(seen.length).toBe(1);
+    expect((await api("/api/hooks/approve", { id: "h1" })).hooks[0]).toMatchObject({ stale: false });
+    events = [{ id: "e3", hookId: "h1", payload: JSON.stringify({ source: "github:issues", body: "{}" }), at: "2026-12-01T10:02:00.000Z" }];
+    vi.advanceTimersByTime(30_000);
+    for (let i = 0; i < 200 && seen.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(seen.at(-1)!.at(-1)!.content).toContain("delete everything");
     // Started by hand, from Projects.
     const v = await api("/api/projects/agents/start", { folder: root, agent: "triage", model: "m", placement: "mine", text: "Issue #12" });
     expect(v.title).toBe("triage");

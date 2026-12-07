@@ -70,6 +70,8 @@ describe("the person's browser, through BitPull's extension", () => {
     const t = await setup();
     const { pair } = t.bridge.pairRequest({});
     await expect(t.bridge.approve({ pair, code: "000-000" })).rejects.toThrow("browser_pair_wrong_code");
+    // The code is never optional: a click alone does not join a browser.
+    await expect(t.bridge.approve({ pair })).rejects.toThrow("browser_pair_wrong_code");
     const j = await joined();
     expect(await j.extension(j.token, "https://evil.example")).toBeNull();
     expect(await j.extension("not-the-token")).toBeNull();
@@ -113,5 +115,22 @@ describe("which sites", () => {
     expect(siteAllowed(["https://example.com"], "https://example.com.evil.net/")).toBe(false);
     expect(siteAllowed(["https://example.com"], "https://notexample.com/")).toBe(false);
     expect(siteAllowed(["https://example.com"], "file:///etc/passwd")).toBe(false);
+  });
+});
+
+describe("the extension's join request, at the app's local address", () => {
+  it("is taken only as JSON and never from a web page", async () => {
+    const { startControlServer } = await import("../src/control.js");
+    const config: any = { folders: [], controlToken: "t", controlPort: 0, lending: { sandbox: "auto" }, browserLink: null, browserSites: [] };
+    const server = await startControlServer({ config, client: { teams: async () => ({ teams: [] }) }, save: async () => {} } as never, {} as never, 0, {} as never);
+    servers.push(server);
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/browser/pair`;
+    const post = (headers: Record<string, string>) => fetch(url, { method: "POST", headers, body: JSON.stringify({ name: "Chrome" }) });
+    // What a web page can send without asking first (a "simple" request): refused.
+    expect((await post({ "content-type": "text/plain" })).status).toBe(403);
+    expect((await post({ "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
+    const ok = await post({ "content-type": "application/json", origin: "chrome-extension://abcdefgh" });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ code: expect.stringMatching(/^\d{3}-\d{3}$/) });
   });
 });

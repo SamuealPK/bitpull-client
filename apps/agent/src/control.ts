@@ -1,10 +1,11 @@
+import { fingerprint } from "./knownkeys.js";
 import { newerVersion, UPDATE_MANIFEST } from "./updatenote.js";
 import { findEditors, importPreview, vscodeImport, type EditorId } from "./importide.js";
 import { LSP_SERVERS, lspSocket } from "./lsp.js";
 import { installVscodium, vscodiumInstalled, VscodiumServer, vscodiumTarget } from "./vscodium.js";
 import { VscodeBridge, type BridgeCommand } from "./vscodebridge.js";
 import { addDocs, docsEmbed, docsName, listDocs, removeDocs } from "./agentcontext.js";
-import { agentMessage, listAgentFiles, newAgentFile, readAgentFile } from "./agentfiles.js";
+import { agentMessage, listAgentFiles, newAgentFile, readAgentFile, webhookMode } from "./agentfiles.js";
 import { isOwnReply, replyTarget, sendReply } from "./hookreply.js";
 
 let docsAdding: { name: string; pages: number } | null = null;
@@ -58,7 +59,7 @@ import { ProjectManager, type ProjectOptions } from "./projects.js";
 import { assetType, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
 import { Workspace } from "./workspace.js";
 import { PcFiles } from "./pcfiles.js";
-import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, uninstallSkill, useSkill } from "./skillstore.js";
+import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, skillUpdatePreview, uninstallSkill, useSkill } from "./skillstore.js";
 import { answering, chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
 import { z } from "zod";
 import { ApiError } from "./client.js";
@@ -88,8 +89,8 @@ import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
-const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional() }).strict();
-import { detectCapacity, lendingAllowed } from "./worker.js";
+const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional() }).strict();
+import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
 declare const __BITPULL_UI__: string | undefined;
@@ -130,7 +131,7 @@ const Settings = z.object({
       enabled: z.boolean(),
       maxCpus: z.number().min(0.25).max(256),
       maxMemoryMb: z.number().int().min(256).max(4_194_304),
-      maxDiskGb: z.number().int().min(1).max(1_000_000),
+      maxDiskGb: z.number().int().min(1).max(1_000_000).nullable(),
       gpu: z.enum(GPU_CLASSES),
       containers: z.boolean(),
       sandbox: z.enum(["auto", "apple", "kata", "gvisor", "docker"]),
@@ -297,10 +298,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
           const sandbox = ctx.config.lending.containers ? await selectSandbox(ctx.config.lending.sandbox) : { sandbox: null, tried: [] };
           return { sandbox, capacity: await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, sandbox.sandbox) };
         })(),
-        machineInfo(),
+        machineInfo().then(async (m) => ({ ...m, rules: await ruleSupport() })),
       ]);
+      // Each computer's key as BitPull's server hands it out, with its fingerprint to compare with what that computer
+      // shows of itself; this computer's own is checked here at once (2026-12-07).
+      const ownKey = ctx.config.boxKeys?.publicKey;
+      const ownPrint = ownKey ? fingerprint(ownKey) : null;
+      const meShown = me && Array.isArray(me.nodes) ? { ...me, nodes: me.nodes.map((n) => ({ ...n, keyPrint: n.boxKey ? fingerprint(n.boxKey) : null, ...(n.id === ctx.config.nodeId && ownKey && n.boxKey && n.boxKey !== ownKey ? { keyMismatch: true } : {}) })) } : me;
       return {
-        me,
+        me: meShown,
+        ownKeyPrint: ownPrint,
         network,
         node: node.status,
         nodeId: ctx.config.nodeId,
@@ -583,7 +590,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // ---- Blender renders on BitPull (render.ts, 2026-12-06) ----
     "POST /api/render/plan": async (b) => {
       const plan = await planRender(ctx, RenderInput.parse(b));
-      return { text: planText(plan), plan: { file: plan.file, frames: plan.frames, parts: plan.parts.length, gpu: plan.gpu, where: plan.where, computers: plan.computers, price: plan.price, maxCredits: plan.maxCredits, outputDir: plan.outputDir, warnings: plan.warnings } };
+      return { text: planText(plan), plan: { file: plan.file, frames: plan.frames, parts: plan.parts.length, gpu: plan.gpu, where: plan.where, computers: plan.computers, price: plan.price, maxCredits: plan.maxCredits, secondsPerFrame: plan.secondsPerFrame, outputDir: plan.outputDir, warnings: plan.warnings } };
     },
     "POST /api/render/start": async (b) => {
       const plan = await planRender(ctx, RenderInput.parse(b));
@@ -644,6 +651,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/skills/unpublish": async (b) => ctx.client.skillUnpublish(String(b.name ?? "")),
     "GET /api/skills/mine": async () => ctx.client.skillMine(),
     "POST /api/skills/update": async (b) => shared(checkSkillUpdates(ctx, { apply: String(b.name ?? "") })),
+    "POST /api/skills/update-preview": async (b) => skillUpdatePreview(ctx, b),
     "GET /api/skills/share": async () => shareSkills(ctx),
     "POST /api/skills/share": async (b) => setShareSkills(ctx, b),
     "POST /api/skills/check-updates": async () => checkSkillUpdates(ctx),
@@ -807,12 +815,28 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), name: z.string().trim().min(1).max(80), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine") }).parse(b);
       const folder = await authorisedFolder(ctx.config, o.folder);
       if (!folder) throw new ToolError("project_folder_not_authorised");
-      await readAgentFile(folder, o.agent);
+      const file = await readAgentFile(folder, o.agent);
       if (!ctx.config.nodeId) throw new ToolError("not_logged_in");
       const h = await ctx.client.createHook(ctx.config.nodeId, o.name);
-      ctx.config.hooks = [...(ctx.config.hooks ?? []), { id: h.id, name: o.name, folder, agent: o.agent, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement }];
+      ctx.config.hooks = [...(ctx.config.hooks ?? []), { id: h.id, name: o.name, folder, agent: o.agent, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement, agentHash: file.hash }];
       await ctx.save();
-      return { id: h.id, url: h.url };
+      return { id: h.id, url: h.url, signingSecret: h.signingSecret };
+    },
+    // Slack and Linear sign calls with a secret of their own: the person pastes it here once.
+    "POST /api/hooks/service-secret": async (b) => {
+      const o = z.object({ id: z.string().min(1).max(100), secret: z.string().trim().min(8).max(200) }).parse(b);
+      if (!(ctx.config.hooks ?? []).some((h) => h.id === o.id)) throw new ToolError("hook_not_found");
+      return ctx.client.setHookServiceSecret(o.id, o.secret);
+    },
+    // The person read the agent file again and says yes to its content as it is now.
+    "POST /api/hooks/approve": async (b) => {
+      const h = (ctx.config.hooks ?? []).find((x) => x.id === String(b.id ?? ""));
+      if (!h) throw new ToolError("hook_not_found");
+      const file = await readAgentFile(h.folder, h.agent);
+      h.agentHash = file.hash;
+      h.stale = false;
+      await ctx.save();
+      return { hooks: ctx.config.hooks };
     },
     "POST /api/hooks/remove": async (b) => {
       const id = String(b.id ?? "");
@@ -1382,10 +1406,20 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         if (!h) continue;
         try {
           const a = await readAgentFile(h.folder, h.agent);
+          // The agent file is part of the project: a pull, a branch or a collaborator can change it. It runs
+          // only as the person approved it; a changed file waits for a new yes in Projects › Agents.
+          if (!h.agentHash || h.agentHash !== a.hash) {
+            if (!h.stale) {
+              h.stale = true;
+              await ctx.save();
+            }
+            continue;
+          }
           const ev = JSON.parse(e.payload) as { source?: string; body?: string };
           // A comment BitPull wrote itself does not start the agent again.
           if (isOwnReply(String(ev.source ?? ""), String(ev.body ?? ""))) continue;
-          const v = (await projects.open({ folder: h.folder, model: h.model, modelName: h.modelName, paid: h.paid, rented: h.rented, placement: h.placement, mode: a.mode, remoteConfirmed: true, background: true })) as { id: string };
+          // Anyone can write the issue or the message that arrives: never more than edits, every command asks.
+          const v = (await projects.open({ folder: h.folder, model: h.model, modelName: h.modelName, paid: h.paid, rented: h.rented, placement: h.placement, mode: webhookMode(a.mode), remoteConfirmed: true, background: true })) as { id: string };
           projects.setTitle(v.id, `${a.name} · ${h.name}`);
           await projects.send({ id: v.id, text: agentMessage(a, { event: { source: String(ev.source ?? "webhook"), body: String(ev.body ?? ""), at: e.at } }) });
           // Its answer goes back to the issue, the pull request or the Slack channel, when it ends.
@@ -1596,8 +1630,14 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         return res.end(`<!doctype html><meta charset="utf-8"><title>BitPull</title><body style="font:16px system-ui;background:#0b1220;color:#e6edf7;display:grid;place-items:center;height:100vh;margin:0"><p>${esc}</p></body>`);
       }
       // The browser extension asking to be joined: a code that the person confirms in the app (no token yet).
-      if (req.method === "POST" && url.pathname === "/api/browser/pair") return send(res, 200, browser.pairRequest((await readJson(req)) as never));
-      if (req.method === "POST" && url.pathname === "/api/browser/pair/status") return send(res, 200, browser.pairStatus((await readJson(req)) as never));
+      // Only JSON and never from a web page: a site cannot send JSON here without the browser asking first (a
+      // preflight this server never allows), and a page's own requests carry its web origin.
+      if (req.method === "POST" && (url.pathname === "/api/browser/pair" || url.pathname === "/api/browser/pair/status")) {
+        const origin = String(req.headers.origin ?? "");
+        if (!/^application\/json\b/i.test(String(req.headers["content-type"] ?? "")) || /^https?:/i.test(origin)) return send(res, 403, { error: "browser_pair_refused" });
+        const body = (await readJson(req, 10_000)) as never;
+        return send(res, 200, url.pathname.endsWith("/status") ? browser.pairStatus(body) : browser.pairRequest(body));
+      }
       // BitPull's extension inside VSCodium: its own token, only these addresses, only from this computer.
       if (url.pathname.startsWith("/bridge/")) {
         const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");

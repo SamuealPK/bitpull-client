@@ -51,7 +51,7 @@ Set up this computer (works with or without the app open; add --json for machine
   bitpull doctor                  what is installed, required vs optional, and the next commands to run
   bitpull status                  login, lending state and what this computer offers now
   bitpull install <component>     lemonade (images/speech/music engine, installed inside BitPull);
-                                  docker, ollama, apple-container: prints the official commands, --run runs them
+                                  docker, ollama, apple-container, gvisor: prints the official commands, --run runs them
   bitpull pull <model>            download an open model to lend (see "bitpull doctor" for the catalogue)
   bitpull set <rule>=<value>…     lending rules: enabled, maxCpus, maxMemoryMb, gpu, containers, serveModels,
                                   idleMinutes, onlyOnAc, hours (e.g. hours=22-8 or hours=any), keepAwake, cacheMax,
@@ -108,7 +108,8 @@ Made in the browser (Crea con BitPull, app.bitpull.cloud)
 
 Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
-  bitpull render <scene.blend>    render a Blender scene on other computers' graphics cards [--frames 1-250] [--yes]
+  bitpull trust-repo <id>        accept a repo's new signing key (its author moved to another computer)
+  bitpull render <scene.blend>    render a Blender scene on other computers' graphics cards [--frames 1-250] [--max-credits N] [--yes]
                                   (--mine: only on the computers of your network)
   bitpull network                 your computers; add/remove <computer> changes your network
   bitpull ask "<prompt>"          ask an open model on the network
@@ -355,7 +356,7 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       const req = requirementsFor(platform() as Os, arch() === "arm64" ? "arm64" : "x64").find((r) => r.id === what);
-      if (!req || !["docker", "ollama", "apple-container", "nvidia-driver"].includes(req.id)) throw new Error("Usage: bitpull install lemonade|docker|ollama|apple-container|nvidia-driver");
+      if (!req || !["docker", "ollama", "apple-container", "gvisor", "nvidia-driver"].includes(req.id)) throw new Error("Usage: bitpull install lemonade|docker|ollama|apple-container|gvisor|nvidia-driver");
       console.log(`${req.name} (${req.level}): ${req.enables}\nTerms: ${req.terms}${req.needsAdmin ? "\nNeeds administrator rights: the system will ask for confirmation." : ""}${req.notes ? `\nNote: ${req.notes}` : ""}\nOfficial guide: ${req.docs}\n`);
       for (const c of req.install) console.log(`$ ${c}`);
       if (flag(argv, "--run")) {
@@ -751,14 +752,26 @@ async function main(argv: string[]): Promise<void> {
       process.exitCode = job.status === "done" ? (result?.exitCode ?? 0) : 1;
       return;
     }
+    case "trust-repo": {
+      // The person accepts a repo's new signing key (its author moved to another computer, 2026-12-07).
+      if (!arg) throw new Error("Usage: bitpull trust-repo <repo id>");
+      const { forgetKey } = await import("./knownkeys.js");
+      console.log((await forgetKey("repo", arg)) ? `The next key of ${arg} will be remembered.` : `No key remembered for ${arg}.`);
+      return;
+    }
     case "render": {
+      const positiveNumber = (v: string, name: string) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} needs a number of credits greater than 0.`);
+        return n;
+      };
       // A Blender scene rendered on other computers' graphics cards (render.ts, 2026-12-06).
       requireLogin(cfg);
-      if (!arg) throw new Error("Usage: bitpull render <scene.blend> [--frames 1-250] [--gpu high] [--yes]");
+      if (!arg) throw new Error("Usage: bitpull render <scene.blend> [--frames 1-250] [--gpu high] [--max-credits 50] [--yes]");
       const opt = (n: string) => ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf(n));
       const { planRender, planText, startRender } = await import("./render.js");
       console.error("Reading the scene…");
-      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}) }, { typedByPerson: true });
+      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}), ...(opt("--max-credits") ? { maxCredits: positiveNumber(opt("--max-credits")!, "--max-credits") } : {}) }, { typedByPerson: true });
       console.error(planText(plan));
       if (!flag(rest, "--yes")) {
         const rl = createInterface({ input: process.stdin, output: process.stderr });

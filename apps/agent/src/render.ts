@@ -32,8 +32,12 @@ const exec = promisify(execFile);
 /** The Blender version of BitPull's image: a scene saved by a newer Blender may not open there. */
 export const RENDER_BLENDER = "5.1.2";
 export const RENDER_IMAGE = `${BLENDER_IMAGE_REPO}:${RENDER_BLENDER}`;
-/** What a frame is assumed to take at most when the person approves (the approved budget); measured after the first part. */
+/** What a frame may take by default (the approved budget); a higher limit (maxCredits) gives every frame more time. */
 const ASSUMED_SECONDS_PER_FRAME = 60;
+/** Time each part gets on top of its frames: downloading the image and the scene, starting Blender. */
+const PART_START_SECONDS = 900;
+/** Below this a frame cannot render: a limit that leaves less is refused before anything starts. */
+const MIN_SECONDS_PER_FRAME = 10;
 const MAX_PARTS = 20;
 
 export interface SceneInfo {
@@ -168,8 +172,13 @@ export interface RenderPlan {
   where: "community" | "waiting";
   computers: number;
   price: { creditsPerGpuHour?: number };
-  /** The most it may cost (approved budget): every frame assumed to take ASSUMED_SECONDS_PER_FRAME. */
+  /**
+   * The most it may cost (approved budget). Each part's time limit is cut to its share, and BitPull reserves a
+   * part's credits for its whole time limit when it starts: the sum can never be passed.
+   */
   maxCredits: number;
+  /** Time a frame may take inside that budget. */
+  secondsPerFrame: number;
   outputDir: string;
   warnings: string[];
 }
@@ -177,7 +186,7 @@ export interface RenderPlan {
 const GPU_ORDER: GpuClass[] = ["consumer", "high", "power", "ultra", "datacenter", "a100", "h100", "h200", "b200"];
 
 /** Plans a render: reads the scene, chooses the parts and the card, and says what it may cost. Spends nothing. */
-export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
+export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
   const file = input.file;
   if (!/\.blend$/i.test(file)) throw new ToolError("Give a Blender scene (a .blend file).");
   // A file the person typed in a terminal is theirs to send; an AI may use only authorised folders.
@@ -186,6 +195,8 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   // The plan decides the cards: none on the free plan (credits only), consumer on Base, every card on Pro and Max.
   // Checked here, before anything is read or sent, so the person never approves a render that will be refused.
   const [me, plans] = await Promise.all([ctx.client.me().catch(() => null), ctx.client.plans().catch(() => null)]);
+  // Without the account or the price list the limit and the plan cannot be checked: never start blind.
+  if (!me || !plans) throw new ToolError("BitPull did not answer with your plan and the GPU prices, so the render cannot be priced: nothing was sent or spent. Try again in a minute.");
   const myPlan = (plans as { plans?: { id: string; maxGpu: string }[] } | null)?.plans?.find((p) => p.id === me?.plan);
   const maxGpu = myPlan?.maxGpu as GpuClass | "none" | undefined;
   if (maxGpu === "none") throw new ToolError("Renders run on GPUs, and your plan does not include them (credits bought without a plan do not either). With Base you can render on consumer cards, with Pro or Max on every card: https://bitpull.cloud/#prices");
@@ -215,14 +226,31 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const net = await ctx.client.network().catch(() => null);
   const counts = (net as { gpus?: Record<string, number> } | null)?.gpus ?? {};
   const computers = GPU_ORDER.filter((g) => GPU_ORDER.indexOf(g) >= GPU_ORDER.indexOf(gpu)).reduce((n, g) => n + Number(counts[g] ?? 0), 0);
-  const rate = Number((plans as { rates?: { gpuHour?: Record<string, number> } } | null)?.rates?.gpuHour?.[gpu] ?? 0);
+  const rate = Number((plans as { rates?: { gpuHour?: Record<string, number> } } | null)?.rates?.gpuHour?.[gpu]);
+  if (!Number.isFinite(rate) || rate <= 0) throw new ToolError(`BitPull's price list has no price for "${gpu}" graphics cards now, so the render cannot be priced: nothing was sent or spent. Try again in a minute, or choose another card.`);
   const where: RenderPlan["where"] = computers > 0 ? "community" : "waiting";
   const price: RenderPlan["price"] = { creditsPerGpuHour: rate };
-  const maxCredits = round2(((frames.length * ASSUMED_SECONDS_PER_FRAME) / 3600) * rate);
   // Parts: one per computer that can take one (at most 20); while none is online, a few that wait for the first ones.
   const parts = splitFrames(frames, where === "community" ? Math.min(MAX_PARTS, Math.max(2, computers)) : Math.min(4, frames.length));
+  const { maxCredits, secondsPerFrame } = renderBudget(frames.length, parts.length, rate, input.maxCredits);
   const outputDir = join(dirname(real), `${basename(real, extname(real))}-render`);
-  return { file: real, scene, frames: frames.length, parts, gpu, where, computers, price, maxCredits, outputDir, warnings };
+  return { file: real, scene, frames: frames.length, parts, gpu, where, computers, price, maxCredits, secondsPerFrame, outputDir, warnings };
+}
+
+/**
+ * The budget of a render. By default every frame may take ASSUMED_SECONDS_PER_FRAME; with a limit chosen by the
+ * person, the time a frame may take is what that limit pays for. Either way the parts' time limits, which BitPull
+ * reserves in credits when each part starts, add up to at most the budget.
+ */
+export function renderBudget(frames: number, parts: number, rate: number, limit?: number): { maxCredits: number; secondsPerFrame: number } {
+  const startSeconds = parts * PART_START_SECONDS;
+  if (limit === undefined) return { maxCredits: round2((((frames * ASSUMED_SECONDS_PER_FRAME + startSeconds) / 3600) * rate)), secondsPerFrame: ASSUMED_SECONDS_PER_FRAME };
+  const secondsPerFrame = Math.floor(((limit * 3600) / rate - startSeconds) / frames);
+  if (secondsPerFrame < MIN_SECONDS_PER_FRAME) {
+    const least = round2(((frames * MIN_SECONDS_PER_FRAME + startSeconds) / 3600) * rate + 0.005);
+    throw new ToolError(`A limit of ${limit} credits leaves less than ${MIN_SECONDS_PER_FRAME} seconds a frame for ${frames} frames in ${parts} parts: give at least ${least} credits, or fewer frames.`);
+  }
+  return { maxCredits: round2(limit), secondsPerFrame };
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -309,7 +337,8 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
       for (const p of state.parts) {
         if (stopped) break;
         const frames = p.range[1] - p.range[0] + 1;
-        const timeoutSec = Math.min(24 * 3600, Math.ceil(frames * ASSUMED_SECONDS_PER_FRAME * 2 + 900));
+        // The part's share of the budget: BitPull reserves its credits for this time, and stops it there.
+        const timeoutSec = Math.min(24 * 3600, partSeconds(frames, plan.secondsPerFrame));
         const job = await submitEncrypted(
           ctx,
           "container",
@@ -359,7 +388,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
             const doneFrames = doneParts.reduce((n, x) => n + x.range[1] - x.range[0] + 1, 0);
             if (doneFrames && state.spent / doneFrames * state.frames > state.maxCredits * 1.05) {
               stopped = true;
-              state.error = `The first parts show the whole render would cost about ${round2((state.spent / doneFrames) * state.frames)} credits, more than the ${state.maxCredits} approved: stopped. Ask again with a higher limit, fewer frames or fewer samples.`;
+              state.error = `The first parts show the whole render would cost about ${round2((state.spent / doneFrames) * state.frames)} credits, more than the ${state.maxCredits} approved: stopped. Ask again with a higher limit (maxCredits, or --max-credits in the terminal), fewer frames or fewer samples.`;
             }
           } else if (job.status === "failed" || job.status === "canceled") {
             p.error = job.error ?? job.status;
@@ -394,6 +423,9 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
   void done;
   return state;
 }
+
+/** A part's time limit: its frames at the budget's pace, and the time to start. */
+const partSeconds = (frames: number, secondsPerFrame: number) => Math.ceil(frames * secondsPerFrame + PART_START_SECONDS);
 
 /** Saves a part's frames (small ones come inline, big ones as encrypted files); returns how many frames arrived. */
 async function saveFrames(ctx: AgentContext, outputDir: string, key: Buffer, r: { outputs?: Record<string, string>; files?: { path: string; id: string; bytes: number; partBytes: number; sha256?: string }[] } | null): Promise<number> {
@@ -494,7 +526,7 @@ export function planText(p: RenderPlan): string {
       : "when a lending computer with such a card comes online (none now: the parts wait, and you pay only when they run)";
   return [
     `${basename(p.file)}: ${p.frames} frames${p.scene.width ? ` at ${p.scene.width}×${p.scene.height}` : ""}, ${p.parts.length} parts, ${where}.`,
-    `At most about ${p.maxCredits} credits (assuming up to ${ASSUMED_SECONDS_PER_FRAME} s a frame; it stops if the first parts show more).`,
+    `At most ${p.maxCredits} credits: each frame may take up to ${p.secondsPerFrame} s (plus ${PART_START_SECONDS / 60} minutes per part to start); you pay only the time used, and it stops early if the first parts show the total would pass the limit. For heavy scenes, ask with a higher limit (maxCredits, or --max-credits).`,
     `Frames and video go to ${p.outputDir}.`,
     ...p.warnings.map((w) => `⚠ ${w}`),
   ].join("\n");

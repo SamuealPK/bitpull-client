@@ -33,6 +33,27 @@
     return d;
   }
 
+  /** An update's differences, line by line: what goes (−) and what comes (+). Resolves true to take it. */
+  function reviewUpdate(p, t) {
+    const was = new Set(p.current.split("\n")), now = new Set(p.next.split("\n"));
+    const gone = p.current.split("\n").filter((l) => !now.has(l) && l.trim());
+    const added = p.next.split("\n").filter((l) => !was.has(l) && l.trim());
+    const lines = [...gone.map((l) => `− ${l}`), ...added.map((l) => `+ ${l}`)].join("\n") || t("sk.diff.none");
+    return new Promise((resolve) => {
+      const d = sheet(`<h3>${esc(t("sk.diff.title", { name: p.name, version: p.version }))}</h3>
+        <p class="hint">${esc(t(p.official ? "sk.diff.official" : "sk.diff.by", { by: p.by || "" }))}</p>
+        ${p.addsCommands ? `<p class="sk-warn">${esc(t("sk.diff.commands"))}</p>` : ""}
+        ${p.otherFiles && p.otherFiles.length ? `<p class="hint">${esc(t("sk.diff.files", { list: p.otherFiles.join(", ") }))}</p>` : ""}
+        <textarea readonly rows="14"></textarea>
+        <div class="row"><button class="secondary" data-no data-tip="sk.tip.diff.keep">${esc(t("sk.keep.mine"))}</button><button data-yes data-tip="sk.tip.diff.take">${esc(t("sk.update"))}</button></div>`);
+      d.querySelector("textarea").value = lines;
+      const end = (v) => { d.remove(); resolve(v); };
+      d.querySelector("[data-yes]").onclick = () => end(true);
+      d.querySelector("[data-no]").onclick = () => end(false);
+      d.addEventListener("click", (e) => { if (e.target === d) resolve(false); });
+    });
+  }
+
   const REASONS = ["malicious", "broken", "copyright", "spam", "other"];
 
   function mount(box, host) {
@@ -309,7 +330,12 @@
           say(t("sk.installed.ok", { name: r.name }));
           return load();
         }
-        if (b.dataset.skUpdate) { await api("/api/skills/update", { name: b.dataset.skUpdate }); say(t("sk.updated", { name: b.dataset.skUpdate })); return load(); }
+        if (b.dataset.skUpdate) {
+          // The person reads what changes first (2026-12-07): lines that go and lines that come, and any new command.
+          const p = await api("/api/skills/update-preview", { name: b.dataset.skUpdate });
+          if (!(await reviewUpdate(p, t))) return;
+          await api("/api/skills/update", { name: b.dataset.skUpdate }); say(t("sk.updated", { name: b.dataset.skUpdate })); return load();
+        }
         if (b.dataset.skDel) {
           if (!(await host.confirm(t("sk.remove.confirm", { name: b.dataset.skDel })))) return;
           await api("/api/skills/uninstall", { name: b.dataset.skDel });

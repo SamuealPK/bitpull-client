@@ -14,7 +14,7 @@ const exec = promisify(execFile);
  * - gvisor: gVisor on Docker (Linux) — user-space kernel between the job and the host.
  * - docker: plain Docker — on macOS and Windows it already runs inside a VM shared by all jobs.
  */
-export type Runtime = "apple" | "kata" | "gvisor" | "docker" | "direct";
+export type Runtime = "apple" | "kata" | "gvisor" | "docker";
 export type Isolation = "vm" | "container";
 
 export interface Sandbox {
@@ -23,7 +23,18 @@ export interface Sandbox {
   isolation: Isolation;
   /** Program to run. */
   cli: string;
+  /**
+   * Docker on Linux, neither rootless nor inside a virtual machine (Docker Desktop): jobs share this computer's
+   * kernel, and the docker group is worth root. Then only the owner's own jobs run (2026-12-07).
+   */
+  sharedKernel?: boolean;
 }
+
+/**
+ * Whether other people's container jobs may run in this sandbox: always on macOS and Windows (Docker runs inside a
+ * virtual machine there), and on Linux with gVisor, Kata, rootless Docker or Docker Desktop's virtual machine.
+ */
+export const communitySafe = (sb: Sandbox | null): boolean => !!sb && !sb.sharedKernel;
 
 export interface SandboxSpec {
   image: string;
@@ -37,18 +48,6 @@ export const PROBE_IMAGE = "busybox:1.36";
 
 /** BitPull's Blender image (Dockerfile.blender): the only one a render job uses, on lending computers. */
 export const BLENDER_IMAGE_REPO = "ghcr.io/samuealpk/bitpull-blender";
-/**
- * Render parts run "directly" (no container) only in the tests, with a stand-in Blender. Renders never go to rented
- * GPUs (owner, 2026-12-06), and on a lending computer a job without its container could run any code the requester
- * puts in Blender's arguments: nothing outside the tests can turn this on (no setting, no environment variable).
- */
-let directForTests = false;
-export const runDirectJobsInTests = (on: boolean) => {
-  directForTests = on;
-};
-export const directJobs = () => directForTests;
-export const DIRECT_SANDBOX: Sandbox = { runtime: "direct", isolation: "vm", cli: "direct" };
-
 let gpuCheck: { at: number; key: string; ok: boolean } | null = null;
 /**
  * Whether the graphics card really reaches a job's container (2026-12-06): Docker needs NVIDIA's container toolkit
@@ -58,7 +57,6 @@ let gpuCheck: { at: number; key: string; ok: boolean } | null = null;
  */
 export async function containerGpuWorks(sb: Sandbox | null, gpu: string, run: (args: string[]) => Promise<unknown> = (args) => promisify(execFile)("docker", args, { timeout: 120_000, windowsHide: true })): Promise<boolean> {
   if (!sb || gpu === "none") return false;
-  if (sb.runtime === "direct") return true;
   if (sb.cli !== "docker" || sb.runtime === "kata") return false;
   const key = `${sb.runtime}:${gpu}`;
   if (gpuCheck && gpuCheck.key === key && Date.now() - gpuCheck.at < (gpuCheck.ok ? 3600_000 : 600_000)) return gpuCheck.ok;
@@ -200,6 +198,14 @@ async function ok(cmd: string, args: string[], timeout = 5000): Promise<string |
   }
 }
 
+/** On Linux: whether plain Docker runs jobs on this computer's own kernel with root's power (not rootless, no VM). */
+export async function linuxSharedKernel(os = platform(), read = (args: string[]) => ok("docker", args)): Promise<{ sharedKernel?: true }> {
+  if (os !== "linux") return {};
+  const info = (await read(["info", "--format", "{{json .SecurityOptions}} {{.OperatingSystem}}"])) ?? "";
+  if (/rootless/i.test(info) || /Docker Desktop/i.test(info)) return {};
+  return { sharedKernel: true };
+}
+
 /** Runtimes installed on this computer, strongest first. */
 export async function availableRuntimes(): Promise<Sandbox[]> {
   const out: Sandbox[] = [];
@@ -208,7 +214,7 @@ export async function availableRuntimes(): Promise<Sandbox[]> {
   if (info !== null) {
     if (/kata/.test(info)) out.push({ runtime: "kata", isolation: "vm", cli: "docker" });
     if (/runsc/.test(info)) out.push({ runtime: "gvisor", isolation: "container", cli: "docker" });
-    out.push({ runtime: "docker", isolation: "container", cli: "docker" });
+    out.push({ runtime: "docker", isolation: "container", cli: "docker", ...(await linuxSharedKernel()) });
   }
   return out;
 }

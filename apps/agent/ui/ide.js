@@ -139,6 +139,7 @@
     const code = m.split(":")[0];
     if (code !== m && (dict[`ide.err.${code}`] !== undefined || fallback[`ide.err.${code}`] !== undefined)) return `${t(`ide.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;
     if (code !== m && (dict[`ver.err.${code}`] !== undefined || fallback[`ver.err.${code}`] !== undefined)) return `${t(`ver.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;
+    if (/daily_spend_cap/.test(m)) return t("err.daily_spend_cap");
     if (/Failed to fetch|NetworkError|Load failed/.test(m)) return t("ide.err.app_down");
     const pc = /^pcfiles_([a-z_]+)$/.exec(m);
     if (pc && (dict[`pc.err.${pc[1]}`] !== undefined || fallback[`pc.err.${pc[1]}`] !== undefined)) return t(`pc.err.${pc[1]}`);
@@ -1588,6 +1589,8 @@
     active = tab;
     if (review) closeReview();
     if (ed.getModel() !== tab.model) ed.setModel(tab.model);
+    // A host's file that runs on its computer (scripts, AI instructions, CI): a guest only reads it.
+    ed.updateOptions({ readOnly: !!tab.readOnly });
     if (tab.view) ed.restoreViewState(tab.view);
     renderTabs();
     renderCrumbs();
@@ -3105,21 +3108,22 @@
     collabDo({ t: "op", path, base: d.version, op: d.inflight }).catch((err) => output(explain(err)));
   }
   async function collabBind(path, model) {
-    if (collabDocs.has(path)) return;
+    if (collabDocs.has(path)) return collabDocs.get(path).readOnly ? "readOnly" : "";
     const r = await collabDo({ t: "open", path });
-    const d = { model, version: r.version, inflight: null, waiting: null, applying: false, cursors: [], length: r.text.length };
+    const d = { model, version: r.version, inflight: null, waiting: null, applying: false, cursors: [], length: r.text.length, readOnly: !!r.readOnly };
     collabDocs.set(path, d);
     if (model.getValue() !== r.text) { d.applying = true; model.setValue(r.text); d.applying = false; }
     d.length = model.getValueLength();
     model.onDidChangeContent((e) => {
       const before = d.length;
       d.length = model.getValueLength();
-      if (d.applying) return;
+      if (d.applying || d.readOnly) return;
       const op = changeOf(model, e, before);
       if (!op) return;
       if (!d.inflight) { d.inflight = op; sendOp(path, d); } else d.waiting = d.waiting ? OT.compose(d.waiting, op) : op;
     });
     collabEvents();
+    return d.readOnly ? "readOnly" : "";
   }
   /** The others' changes, confirmations of ours and their cursors (long poll). */
   async function collabEvents() {
@@ -3170,7 +3174,8 @@
       const model = monaco.editor.getModel(uri) || monaco.editor.createModel("", undefined, uri);
       tab = { path: `⇄ ${path}`, collabPath: path, model, saved: -1, collab: true };
       tabs.push(tab);
-      try { await collabBind(path, model); } catch (err) { output(explain(err)); }
+      try { tab.readOnly = (await collabBind(path, model)) === "readOnly"; } catch (err) { output(explain(err)); }
+      if (tab.readOnly) output(t("collab.readonly"));
     }
     activate(tab);
   }
@@ -3513,8 +3518,16 @@
       if (!name) return;
       try {
         const r = await api("/api/hooks/new", { folder, agent: a.name, name, ...m });
+        // Each call must be signed (2026-12-07): GitHub and Jira with this secret, Slack and Linear with their own.
+        const service = el("input", { type: "text", class: "grow", placeholder: t("ide.hook.service.ph"), autocomplete: "off" });
         await modal(t("ide.hook.ready"), [el("p", { text: t("ide.hook.ready.text") }), el("pre", { class: "qc-pre small", text: r.url }),
           el("button", { type: "button", class: "primary", text: t("ide.hook.copy"), "data-tip": "tip.ide.hook.copy", onclick: () => navigator.clipboard.writeText(r.url).then(() => output(t("ide.hook.copied")), () => {}) }),
+          ...(r.signingSecret ? [el("p", { text: t("ide.hook.signing") }), el("pre", { class: "qc-pre small", text: r.signingSecret }),
+            el("button", { type: "button", class: "ghost small", text: t("ide.hook.signing.copy"), "data-tip": "tip.ide.hook.signing.copy", onclick: () => navigator.clipboard.writeText(r.signingSecret).then(() => output(t("ide.hook.copied")), () => {}) }),
+            el("p", { class: "muted small", text: t("ide.hook.service") }),
+            el("div", { class: "row" }, service, el("button", { type: "button", class: "ghost small", text: t("ide.hook.service.save"), "data-tip": "tip.ide.hook.service.save", onclick: async () => {
+              try { await api("/api/hooks/service-secret", { id: r.id, secret: service.value }); output(t("ide.hook.service.saved")); } catch (err) { output(explain(err)); }
+            } }))] : []),
           el("p", { class: "muted small", text: t("ide.hook.github") }), el("p", { class: "muted small", text: t("ide.hook.slack") }), el("p", { class: "muted small", text: t("ide.hook.tickets") }), el("p", { class: "muted small", text: t("ide.hook.reply") }), el("p", { class: "muted small", text: t("ide.hook.safety") })],
           [{ label: t("ide.ok"), value: null }]);
       } catch (err) { output(explain(err)); }
@@ -3526,6 +3539,13 @@
       el("button", { type: "button", class: "primary small", text: t("ide.agents.start"), "data-tip": "tip.ide.agents.start", onclick: () => start(a) })));
     const hookRows = hooks.map((h) => el("div", { class: "row" },
       el("span", { class: "grow small", text: `${h.name} → ${h.agent} · ${h.modelName || h.model}` }),
+      // The agent file changed after it was approved (or was never approved): calls wait for a new yes.
+      ...(h.stale || !h.agentHash ? [el("span", { class: "small warn", text: t("ide.hook.stale") }),
+        el("button", { type: "button", class: "ghost small", text: t("ide.hook.approve"), "data-tip": "tip.ide.hook.approve", onclick: async (e) => {
+          closeModal(); openFile(`.bitpull/agents/${h.agent}.md`);
+          if (!(await modal(t("ide.hook.approve"), [el("p", { text: t("ide.hook.approve.text") })], [{ label: t("ide.close"), ghost: true, value: false }, { label: t("ide.hook.approve"), value: true }]))) return;
+          try { await api("/api/hooks/approve", { id: h.id }); output(t("ide.hook.approved")); } catch (err) { output(explain(err)); }
+        } })] : []),
       el("button", { type: "button", class: "ghost small", text: t("ide.hook.remove"), "data-tip": "tip.ide.hook.remove", onclick: async (e) => { try { await api("/api/hooks/remove", { id: h.id }); e.currentTarget.closest(".row").remove(); } catch (err) { output(explain(err)); } } })));
     const make = await modal(t("ide.agents.files"), [
       el("p", { class: "muted small", text: t("ide.agents.about") }),

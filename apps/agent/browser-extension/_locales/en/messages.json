@@ -12,7 +12,7 @@
     "message": "Join to BitPull"
   },
   "confirmInApp": {
-    "message": "Confirm in the BitPull app that the code is the same:"
+    "message": "Type this code in the BitPull app to join this browser:"
   },
   "waiting": {
     "message": "Waiting for your confirmation in the app…"

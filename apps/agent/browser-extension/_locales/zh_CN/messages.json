@@ -12,7 +12,7 @@
     "message": "连接到 BitPull"
   },
   "confirmInApp": {
-    "message": "请在 BitPull 应用中确认代码相同："
+    "message": "在 BitPull 应用中输入此代码以连接此浏览器："
   },
   "waiting": {
     "message": "正在等待你在应用中确认…"

@@ -119,7 +119,7 @@ export function installersFor(os = platform(), cpu = arch()): Record<string, Ins
     };
   }
   return {
-    docker: { id: "docker", kind: "command", command: "curl -fsSL https://get.docker.com | sudo sh && sudo usermod -aG docker $USER", url: "https://docs.docker.com/engine/install/" },
+    docker: { id: "docker", kind: "command", command: "curl -fsSL https://get.docker.com | sudo sh && (sudo apt-get install -y uidmap || sudo dnf install -y shadow-utils) && dockerd-rootless-setuptool.sh install && docker context use rootless && sudo loginctl enable-linger $USER", url: "https://docs.docker.com/engine/install/" },
     ollama: { id: "ollama", kind: "command", command: "curl -fsSL https://ollama.com/install.sh | sh", url: "https://ollama.com/download/linux" },
     nvidia: { id: "nvidia", kind: "page", url: "https://www.nvidia.com/Download/index.aspx" },
   };

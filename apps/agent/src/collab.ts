@@ -56,6 +56,18 @@ class Events {
   }
 }
 
+/**
+ * Files that run on the host's computer by themselves, or that tell its AI agents what to do: the instructions of
+ * Claude Code, Codex, Cursor, Gemini and BitPull, package scripts, editor tasks, git hooks, CI and dev containers.
+ * Guests read them but never change or create them (2026-12-07): only the host does.
+ */
+const HOST_ONLY_FILES = new Set(["agents.md", "claude.md", "claude.local.md", "bitpull.md", "gemini.md", ".cursorrules", ".windsurfrules", ".clinerules", "package.json", "makefile", "justfile", "taskfile.yml", ".envrc", ".npmrc", ".yarnrc.yml", ".pre-commit-config.yaml", ".gitlab-ci.yml", "lefthook.yml"]);
+const HOST_ONLY_FOLDERS = new Set([".github", ".vscode", ".husky", ".devcontainer", ".cursor", ".claude", ".codex", ".gemini", ".idea", ".windsurf", ".circleci"]);
+export function hostOnly(rel: string): boolean {
+  const parts = rel.toLowerCase().split("/");
+  return HOST_ONLY_FILES.has(parts.at(-1)!) || parts.slice(0, -1).some((p) => HOST_ONLY_FOLDERS.has(p));
+}
+
 /** A path of the shared folder that a guest may open: inside it, a text file, never one that holds keys. */
 export async function sharedPath(root: string, rel: unknown): Promise<string> {
   if (typeof rel !== "string" || !rel || rel.length > 500 || rel.startsWith("/") || rel.includes("\\") || rel.split("/").some((p) => p === ".." || p === "" || p === ".")) throw new ToolError("collab_bad_path");
@@ -272,11 +284,12 @@ export class CollabHost {
     if (req.t === "files") return { files: await sharedFiles(this.folder), label: basename(this.folder) };
     if (req.t === "open") {
       const d = await this.doc(String(req.path));
-      return { text: d.text, version: d.version };
+      return { text: d.text, version: d.version, ...(by !== "host" && hostOnly(String(req.path)) ? { readOnly: true } : {}) };
     }
     if (req.t === "op") {
       if (!valid(req.op) || typeof req.base !== "number") throw new ToolError("collab_bad_change");
       const rel = String(req.path);
+      if (by !== "host" && hostOnly(rel)) throw new ToolError("collab_host_only");
       const d = await this.doc(rel);
       const done = d.receive(req.base, req.op);
       if (!done) throw new ToolError("collab_out_of_date");
@@ -290,6 +303,7 @@ export class CollabHost {
     }
     if (req.t === "create") {
       const rel = String(req.path);
+      if (by !== "host" && hostOnly(rel)) throw new ToolError("collab_host_only");
       await writeFile(await newSharedPath(this.folder, rel), "", { flag: "wx" });
       const ev = { t: "files" as const, path: rel, by: name };
       this.everyone(ev);

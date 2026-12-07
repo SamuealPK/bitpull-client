@@ -101,7 +101,9 @@ export class BrowserBridge {
   async approve(b: { pair?: unknown; code?: unknown }) {
     const p = this.pairings.get(String(b.pair ?? ""));
     if (!p || Date.now() - p.at > PAIR_MS || p.denied) throw new ToolError("browser_pair_gone");
-    if (b.code !== undefined && String(b.code) !== p.code) throw new ToolError("browser_pair_wrong_code");
+    // The person types the code the extension shows: a request nobody here made can never be joined by one click.
+    const typed = String(b.code ?? "").replace(/\D/g, "");
+    if (typed !== p.code.replace(/\D/g, "")) throw new ToolError("browser_pair_wrong_code");
     p.token = randomBytes(32).toString("base64url");
     // One browser at a time: joining a new one ends the old link.
     this.cfg.browserLink = { tokenHash: hash(p.token), at: new Date().toISOString(), name: p.name };

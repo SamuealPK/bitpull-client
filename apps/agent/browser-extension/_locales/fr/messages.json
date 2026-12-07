@@ -12,7 +12,7 @@
     "message": "Relier à BitPull"
   },
   "confirmInApp": {
-    "message": "Vérifiez dans l’app BitPull que le code est le même :"
+    "message": "Tapez ce code dans l'app BitPull pour associer ce navigateur :"
   },
   "waiting": {
     "message": "En attente de votre confirmation dans l’app…"

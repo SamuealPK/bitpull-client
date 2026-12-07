@@ -109,10 +109,14 @@ const ENGINE_FILES: Record<string, { file: string; sha256: string }> = {
   "darwin-x64": { file: "macos-x64.tar.gz", sha256: "79cdaf30cfd10d6ebbb39f65ae95d542bf526730292698056f39443d9d3f7f29" },
   "linux-x64": { file: "ubuntu-x64.tar.gz", sha256: "b766529b1a5082c65b9dc5a5f1a78092c6e107344dc383c53a00b83da47c16a6" },
   "win32-x64": { file: "win-cpu-x64.zip", sha256: "37a6c6c9eae5b7baa2619cba513781fad15ca0f63f7d07362ec83a294cf96f86" },
+  // With a graphics card (NVIDIA, AMD or Intel): the Vulkan build, which also keeps the processor as a device.
+  "linux-x64-gpu": { file: "ubuntu-vulkan-x64.tar.gz", sha256: "6d4f7e69257f57f0897a6a562d2b31d11055c55748672d8f0955476174e0bc11" },
+  "win32-x64-gpu": { file: "win-vulkan-x64.zip", sha256: "da6f3e49f5b2383bc79dd9bfcb17205e69df4aaa8ccf72d3db02da72cdb5e89a" },
 };
 
-export function groupEngineAsset(os: string, cpu: string): { url: string; file: string; sha256: string } | null {
-  const a = ENGINE_FILES[`${os}-${cpu}`];
+/** The engine for a system; `gpu` asks for the build that uses the graphics card where there is one (Windows, Linux). */
+export function groupEngineAsset(os: string, cpu: string, gpu = false): { url: string; file: string; sha256: string } | null {
+  const a = (gpu ? ENGINE_FILES[`${os}-${cpu}-gpu`] : undefined) ?? ENGINE_FILES[`${os}-${cpu}`];
   if (!a) return null;
   const file = `llama-${GROUP_ENGINE_BUILD}-bin-${a.file}`;
   return { url: `https://github.com/ggml-org/llama.cpp/releases/download/${GROUP_ENGINE_BUILD}/${file}`, file, sha256: a.sha256 };

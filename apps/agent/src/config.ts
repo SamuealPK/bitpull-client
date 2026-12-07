@@ -1,3 +1,4 @@
+import { appVault, isSealed } from "./vault.js";
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -20,8 +21,11 @@ export interface LendingRules {
   paused: boolean;
   maxCpus: number;
   maxMemoryMb: number;
-  /** Disk space, in GB, that jobs for others may fill with their files; 5 GB always stay free on top. */
-  maxDiskGb: number;
+  /**
+   * Disk space, in GB, that jobs for others may fill: null (the default since 2026-12-07) = no limit, a job may use
+   * what the disk can spare. Either way no new job arrives below 5 GB free and a running one stops below 2.5 GB.
+   */
+  maxDiskGb: number | null;
   /** GPU class the user declares for this computer. */
   gpu: GpuClass;
   /** Run container jobs (needs a sandbox runtime: Apple Container, Docker with Kata or gVisor, or Docker). */
@@ -79,6 +83,8 @@ export interface Config {
   controlToken: string;
   /** The default of "lend only after N idle minutes" moved from 10 to 0 once (2026-11-09). */
   idleDefaultMoved?: boolean;
+  /** The old 20 GB disk default became "no limit" once (2026-12-07). */
+  diskDefaultMoved?: boolean;
   /** Address other nodes use to reach this one. Unset = through the coordinator relay. */
   publicAddress?: string;
   /** Folders the user authorised BitPull to read. Nothing outside them is touched. */
@@ -105,7 +111,13 @@ export interface Config {
   /** Content hashes of projects' .bitpull/hooks.json the person said yes to. */
   trustedHooks?: string[];
   /** Webhooks that start an agent file of a project on this computer (the address lives on bitpull.cloud). */
-  hooks?: { id: string; name: string; folder: string; agent: string; model: string; modelName?: string; paid?: boolean; rented?: boolean; placement: "auto" | "mine"; reply?: boolean }[];
+  hooks?: {
+    id: string; name: string; folder: string; agent: string; model: string; modelName?: string; paid?: boolean; rented?: boolean; placement: "auto" | "mine"; reply?: boolean;
+    /** SHA-256 of the agent file the person approved; a call with a different file waits for a new approval. */
+    agentHash?: string;
+    /** Set when a call found the agent file changed (or never approved): it did not run. */
+    stale?: boolean;
+  }[];
   /** The real VS Code in Projects (VSCodium): on unless turned off; its port stays the same (its settings live per address). */
   vscode?: { enabled?: boolean; port?: number };
   /** The person's phones as screen and keyboard of this computer: off until turned on here. */
@@ -140,7 +152,7 @@ export const DEFAULT_LENDING: LendingRules = {
   paused: false,
   maxCpus: 2,
   maxMemoryMb: 4096,
-  maxDiskGb: 20,
+  maxDiskGb: null,
   gpu: "none",
   containers: true,
   sandbox: "auto",
@@ -181,16 +193,39 @@ export function defaultConfig(): Config {
 declare const __BITPULL_COORDINATOR__: string | undefined;
 const BUILT_IN_COORDINATOR = typeof __BITPULL_COORDINATOR__ === "string" ? __BITPULL_COORDINATOR__ : undefined;
 
+/** The secrets of the settings file, sealed with the system's key store when there is one (vault.ts, 2026-12-07). */
+function hasSealed(cfg: Partial<Config>): boolean {
+  return [cfg.token, cfg.keys?.privateKey, cfg.boxKeys?.privateKey, cfg.remote?.priv].some(isSealed);
+}
+function mapSecrets(cfg: Config, f: (v: string | undefined) => string | undefined): Config {
+  return {
+    ...cfg,
+    token: f(cfg.token),
+    ...(cfg.keys ? { keys: { ...cfg.keys, privateKey: f(cfg.keys.privateKey)! } } : {}),
+    ...(cfg.boxKeys ? { boxKeys: { ...cfg.boxKeys, privateKey: f(cfg.boxKeys.privateKey)! } } : {}),
+    ...(cfg.remote ? { remote: { ...cfg.remote, priv: f(cfg.remote.priv) } } : {}),
+  };
+}
+
 export async function loadConfig(home = bitpullHome()): Promise<Config> {
   let cfg: Config;
   try {
     // Older config files get the fields added since.
     cfg = { ...defaultConfig(), ...(JSON.parse(await readFile(configPath(home), "utf8")) as Partial<Config>) };
+    // Sealed secrets are opened with the system's key; a key is made only while nothing is sealed yet.
+    const vault = appVault(home);
+    await vault.open(!hasSealed(cfg));
+    cfg = mapSecrets(cfg, (v) => vault.open1(v));
     cfg.lending = { ...DEFAULT_LENDING, ...cfg.lending };
     // The old default of 10 minutes becomes 0 once; a value the person chose stays as it is afterwards.
     if (!cfg.idleDefaultMoved) {
       if (cfg.lending.idleMinutes === 10) cfg.lending.idleMinutes = 0;
       cfg.idleDefaultMoved = true;
+    }
+    // The old default of 20 GB becomes "no limit" once (owner, 2026-12-07); a size the person chose afterwards stays.
+    if (!cfg.diskDefaultMoved) {
+      if (cfg.lending.maxDiskGb === 20) cfg.lending.maxDiskGb = null;
+      cfg.diskDefaultMoved = true;
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
@@ -212,7 +247,11 @@ export async function loadConfig(home = bitpullHome()): Promise<Config> {
 export async function saveConfig(cfg: Config, home = bitpullHome()): Promise<void> {
   await mkdir(home, { recursive: true, mode: 0o700 });
   const robot = process.env.BITPULL_TOKEN;
-  const toSave = robot && cfg.token === robot ? { ...cfg, token: (cfg as { fileToken?: string }).fileToken } : cfg;
+  const plain = robot && cfg.token === robot ? { ...cfg, token: (cfg as { fileToken?: string }).fileToken } : cfg;
+  // Secrets go to the file sealed (a value that could not be opened stays sealed as it was: never lost).
+  const vault = appVault(home);
+  await vault.open(!hasSealed(plain));
+  const toSave = vault.available ? mapSecrets(plain, (v) => vault.seal(v)) : plain;
   await writeFile(configPath(home), JSON.stringify(toSave, null, 2), { mode: 0o600 });
 }
 

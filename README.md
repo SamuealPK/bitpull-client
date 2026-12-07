@@ -9,7 +9,7 @@ The server (website, API, network, billing) is not part of this repository.
 - Website: https://bitpull.cloud
 - Guide for AI assistants: https://bitpull.cloud/llms.txt
 - Downloads and releases: https://github.com/SamuealPK/bitpull-releases
-- From a phone, with nothing to install: Crea con BitPull at https://bitpull.cloud/app makes and publishes sites and apps by chatting (it runs on the server and is not in this repository). Projects made there open in the desktop app from version 0.1.55.
+- From a phone, with nothing to install: Crea con BitPull at https://app.bitpull.cloud makes and publishes sites and apps by chatting (it runs on the server and is not in this repository). Projects made there open in the desktop app from version 0.1.55.
 
 ## What is here
 
@@ -24,13 +24,13 @@ The server (website, API, network, billing) is not part of this repository.
 Requires Node.js 20 or later.
 
 ```sh
-npm install
+npm ci
 npm run typecheck
 npm test
 npm run agent -- doctor
 ```
 
-Tests that need the BitPull server are not included. The desktop app also needs Rust and the Tauri 2 prerequisites: `cd apps/desktop && npx tauri dev`.
+`npm ci` installs the exact versions of `package-lock.json`, the ones BitPull's own tests ran with. Tests that need the BitPull server (and the test kit that starts it) are not included. The `package.json` files say version 0.1.0: official builds take their version from the release tag, so a build you make yourself shows 0.1.0 unless you set `BITPULL_NPM_VERSION`. The desktop app also needs Rust and the Tauri 2 prerequisites: `cd apps/desktop && npx tauri dev`.
 
 Official builds are signed and published from https://github.com/SamuealPK/bitpull-releases. A build you make yourself updates itself only if you keep the updater settings, and it connects to https://bitpull.cloud unless you set `BITPULL_COORDINATOR`.
 

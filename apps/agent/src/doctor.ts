@@ -2,6 +2,7 @@ import { arch, platform } from "node:os";
 import { requirementsFor, type Os, type Requirement } from "@bitpull/core";
 import type { Config } from "./config.js";
 import { toolStatus } from "./integrations.js";
+import { availableRuntimes } from "./sandbox.js";
 import { setupStatus } from "./setup.js";
 
 export interface DoctorItem extends Requirement {
@@ -20,6 +21,10 @@ export async function doctor(cfg: Config) {
   const st = await setupStatus(cfg.ollamaUrl);
   const tools = await toolStatus().catch(() => []);
   const reqs = requirementsFor(os, arch() === "arm64" ? "arm64" : "x64");
+  // Linux: which Docker runs the jobs, since only gVisor, Kata or rootless Docker take other people's (2026-12-07).
+  const runtimes = os === "linux" && st.docker.running ? await availableRuntimes().catch(() => []) : [];
+  const strong = runtimes.some((r) => !r.sharedKernel);
+  const PLAIN = "Plain Docker shares this computer's kernel with root's power: it runs only your own jobs. To lend container jobs to others, install gVisor (bitpull install gvisor) or switch to rootless Docker (bitpull install docker).";
   const items: DoctorItem[] = reqs.map((r) => {
     const item = (status: DoctorItem["status"], problem: string | null = null): DoctorItem => ({ ...r, status, problem });
     switch (r.id) {
@@ -28,7 +33,9 @@ export async function doctor(cfg: Config) {
       case "account":
         return cfg.token ? item("ok") : item("missing", "Not logged in.");
       case "docker":
-        return st.docker.running ? (st.docker.problem ? item("not_running", st.docker.problem) : item("ok")) : st.docker.installed ? item("not_running", st.docker.problem ?? "Docker is installed but its engine is not running: start Docker Desktop.") : item("missing", st.docker.problem);
+        return st.docker.running ? (st.docker.problem ? item("not_running", st.docker.problem) : os === "linux" && runtimes.length && !strong ? item("ok", PLAIN) : item("ok")) : st.docker.installed ? item("not_running", st.docker.problem ?? "Docker is installed but its engine is not running: start Docker Desktop.") : item("missing", st.docker.problem);
+      case "gvisor":
+        return runtimes.some((r) => r.runtime === "gvisor" || r.runtime === "kata") ? item("ok") : item("missing", strong ? "Not needed: rootless Docker already keeps other people's jobs off your kernel." : null);
       case "apple-container":
         return st.appleContainer.installed ? item("ok") : item("missing");
       case "ollama":

@@ -113,6 +113,8 @@ export interface Capacity {
   isolation?: "vm" | "container";
   /** The graphics card works inside a job's container (checked here, from 0.1.60). */
   containerGpu?: boolean;
+  /** Whether other people's container jobs may run here: false with plain Docker sharing a Linux kernel (0.1.61). */
+  communityContainers?: boolean;
 }
 
 export type Placement = "auto" | "mine";
@@ -251,6 +253,8 @@ export interface ClaimedJob {
   files?: Record<string, string[]>;
   /** The job of this computer's owner: this is not lending, so lending limits do not apply. */
   own?: boolean;
+  /** Started by this computer's owner themselves (a shared group's job is `own` but not `mine`), from 0.1.61. */
+  mine?: boolean;
 }
 
 export interface NetworkStats {
@@ -550,7 +554,11 @@ export class CoordinatorClient {
     return this.call<T>(method, `/v1/cloud-agents${path}`, body, timeoutMs);
   }
   createHook(nodeId: string, name: string) {
-    return this.call<{ id: string; url: string }>("POST", "/v1/hooks", { nodeId, name });
+    return this.call<{ id: string; url: string; signingSecret?: string }>("POST", "/v1/hooks", { nodeId, name, signed: true });
+  }
+  /** The signing secret Slack or Linear made for this webhook (they sign with their own). */
+  setHookServiceSecret(id: string, secret: string) {
+    return this.call<{ ok: true }>("POST", `/v1/hooks/${encodeURIComponent(id)}/service-secret`, { secret });
   }
   removeHook(id: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/hooks/${encodeURIComponent(id)}`);

@@ -1,3 +1,4 @@
+import { readSecretJson, writeSecretJson } from "./vault.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -88,7 +89,8 @@ export async function searchRegistry(query: string): Promise<RegistryServer[]> {
 
 export async function integrations(): Promise<Integration[]> {
   try {
-    const list = JSON.parse(await readFile(file(), "utf8")) as Integration[];
+    // Their logins (keys, headers, OAuth tokens) are sealed with the system's key store when there is one.
+    const list = await readSecretJson<Integration[]>(file(), [], bitpullHome());
     return Array.isArray(list) ? list : [];
   } catch {
     return [];
@@ -96,7 +98,7 @@ export async function integrations(): Promise<Integration[]> {
 }
 async function save(list: Integration[]) {
   await mkdir(bitpullHome(), { recursive: true });
-  await writeFile(file(), JSON.stringify(list, null, 1), { mode: 0o600 });
+  await writeSecretJson(file(), list, bitpullHome(), 1);
 }
 
 /** What the page shows: never the values of keys, only which ones are set. */

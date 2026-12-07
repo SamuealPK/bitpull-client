@@ -1,3 +1,4 @@
+import { readSecretJson, writeSecretJson } from "./vault.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFile, chmod, mkdir, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -77,13 +78,14 @@ async function readJson<T>(file: string, empty: T): Promise<T> {
     return empty;
   }
 }
+/** Hosting accounts' keys: sealed with the system's key store when there is one (vault.ts, 2026-12-07). */
 async function writeSecret(file: string, value: unknown) {
   await mkdir(bitpullHome(), { recursive: true, mode: 0o700 });
-  await writeFile(file, JSON.stringify(value, null, 2), { mode: 0o600 });
+  await writeSecretJson(file, value, bitpullHome());
   await chmod(file, 0o600).catch(() => undefined);
 }
 
-const loadAccounts = () => readJson<Partial<Record<Provider, Account>>>(accountsFile(), {});
+const loadAccounts = () => readSecretJson<Partial<Record<Provider, Account>>>(accountsFile(), {}, bitpullHome());
 
 /** The connected accounts, without their keys. */
 /** What BitPull's own hosting needs from the logged-in BitPull account (set by the dashboard). */
@@ -278,7 +280,7 @@ interface SitesFile {
   /** Secrets to ask a temporary Neon database for a new claim link. */
   neonIdentity?: Record<string, { assertion: string; projectId: string }>;
 }
-const loadSites = () => readJson<SitesFile>(sitesFile(), { sites: {} });
+const loadSites = () => readSecretJson<SitesFile>(sitesFile(), { sites: {} }, bitpullHome());
 
 export async function siteInfo(folder: string): Promise<SiteRecord> {
   return (await loadSites()).sites[folder] ?? { services: [] };

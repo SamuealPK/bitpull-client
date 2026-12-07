@@ -176,7 +176,8 @@ export class RemoteControl {
 
   status() {
     const r = this.settings;
-    return { enabled: r.enabled, phones: r.phones.map(({ id, name, added }) => ({ id, name, added })), connected: this.connected };
+    // Each phone's code, made from its key: the phone showed the same when it was added (2026-12-07).
+    return { enabled: r.enabled, phones: r.phones.map(({ id, name, added, pub }) => ({ id, name, added, code: pairCode(pub) })), connected: this.connected };
   }
 
   async setEnabled(enabled: boolean) {

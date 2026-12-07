@@ -11,7 +11,7 @@ import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
-import { BLENDER_IMAGE_REPO, containerGpuWorks, directJobs, dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { BLENDER_IMAGE_REPO, communitySafe, containerGpuWorks, dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
 import type { AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -51,31 +51,90 @@ export function diskWatchdog(stop: () => void, everyMs = DISK_CHECK_MS, free = f
 // ---- lending rules -------------------------------------------------------------
 
 /** Seconds since the last keyboard or mouse input (macOS); null when unknown. */
-export async function idleSeconds(): Promise<number | null> {
-  if (platform() !== "darwin") return null;
+/** Windows: milliseconds since the last key or mouse input (GetLastInputInfo), through PowerShell. */
+const WIN_IDLE = `Add-Type 'using System;using System.Runtime.InteropServices;public class BpIdle{[StructLayout(LayoutKind.Sequential)]public struct L{public uint s;public uint t;}[DllImport("user32.dll")]static extern bool GetLastInputInfo(ref L l);public static uint Ms(){L l=new L();l.s=(uint)Marshal.SizeOf(l);if(!GetLastInputInfo(ref l))return 0xFFFFFFFF;return (uint)Environment.TickCount-l.t;}}';[BpIdle]::Ms()`;
+
+/** Asking Windows and Linux takes up to a second: one reading serves the checks of the next 20 seconds. */
+let idleCache: { at: number; seconds: number | null } | null = null;
+
+/** Seconds since the person last used keyboard or mouse; null when this computer cannot say. */
+export async function idleSeconds(os = platform(), run: typeof exec = exec): Promise<number | null> {
+  if (os === "darwin") {
+    try {
+      const { stdout } = await run("ioreg", ["-c", "IOHIDSystem"]);
+      const m = /"HIDIdleTime" = (\d+)/.exec(stdout);
+      return m ? Number(m[1]) / 1e9 : null;
+    } catch {
+      return null;
+    }
+  }
+  const cache = run === exec;
+  if (cache && idleCache && Date.now() - idleCache.at < 20_000) return idleCache.seconds === null ? null : idleCache.seconds + (Date.now() - idleCache.at) / 1000;
+  const seconds = os === "win32" ? await windowsIdle(run) : os === "linux" ? await linuxIdle(run) : null;
+  if (cache) idleCache = { at: Date.now(), seconds };
+  return seconds;
+}
+
+async function windowsIdle(run: typeof exec): Promise<number | null> {
   try {
-    const { stdout } = await exec("ioreg", ["-c", "IOHIDSystem"]);
-    const m = /"HIDIdleTime" = (\d+)/.exec(stdout);
-    return m ? Number(m[1]) / 1e9 : null;
+    const { stdout } = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", WIN_IDLE], { timeout: 15_000, windowsHide: true });
+    const ms = Number(String(stdout).trim());
+    return Number.isFinite(ms) && ms < 0xffffffff ? ms / 1000 : null;
   } catch {
     return null;
   }
 }
 
-/** True on mains power; null when unknown (desktops, Linux without upower, Windows). */
-export async function onAcPower(): Promise<boolean | null> {
+/** Linux: GNOME (also on Wayland), KDE and other desktops through their idle services, or xprintidle on X11. */
+async function linuxIdle(run: typeof exec): Promise<number | null> {
+  const tries: [string, string[], (out: string) => number | null][] = [
+    ["gdbus", ["call", "--session", "--dest", "org.gnome.Mutter.IdleMonitor", "--object-path", "/org/gnome/Mutter/IdleMonitor/Core", "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"], (o) => ((m) => (m ? Number(m[1]) / 1000 : null))(/ (\d+),?\)/.exec(o))],
+    ["gdbus", ["call", "--session", "--dest", "org.freedesktop.ScreenSaver", "--object-path", "/org/freedesktop/ScreenSaver", "--method", "org.freedesktop.ScreenSaver.GetSessionIdleTime"], (o) => ((m) => (m ? Number(m[1]) / 1000 : null))(/ (\d+),?\)/.exec(o))],
+    ["xprintidle", [], (o) => ((n) => (Number.isFinite(n) && String(o).trim() !== "" ? n / 1000 : null))(Number(String(o).trim()))],
+  ];
+  for (const [cmd, args, read] of tries) {
+    try {
+      const { stdout } = await run(cmd, args, { timeout: 5_000 });
+      const v = read(String(stdout));
+      if (v !== null) return v;
+    } catch {
+      /* not this desktop */
+    }
+  }
+  return null;
+}
+
+let acCache: { at: number; value: boolean | null } | null = null;
+
+/** True on mains power; null when unknown (desktops without a battery, Linux without a power supply entry). */
+export async function onAcPower(os = platform(), run: typeof exec = exec): Promise<boolean | null> {
   try {
-    if (platform() === "darwin") return (await exec("pmset", ["-g", "batt"])).stdout.includes("AC Power");
-    if (platform() === "linux") {
+    if (os === "darwin") return String((await run("pmset", ["-g", "batt"])).stdout).includes("AC Power");
+    if (os === "linux") {
       const dir = "/sys/class/power_supply";
       for (const e of await readdir(dir)) {
         if (/^(AC|ADP)/.test(e)) return (await readFile(join(dir, e, "online"), "utf8")).trim() === "1";
       }
     }
+    if (os === "win32") {
+      if (run === exec && acCache && Date.now() - acCache.at < 20_000) return acCache.value;
+      const ac = { at: Date.now(), value: null as boolean | null };
+      if (run === exec) acCache = ac;
+      const { stdout } = await run("powershell", ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus"], { timeout: 15_000, windowsHide: true });
+      const v = String(stdout).trim();
+      ac.value = v === "Online" ? true : v === "Offline" ? false : null;
+      return ac.value;
+    }
   } catch {
     /* unknown */
   }
   return null;
+}
+
+/** Which lending rules this computer can check: shown next to them, so no one relies on a rule that cannot work here. */
+export async function ruleSupport(): Promise<{ idle: boolean; ac: boolean }> {
+  const [idle, ac] = await Promise.all([idleSeconds(), onAcPower()]);
+  return { idle: idle !== null, ac: ac !== null };
 }
 
 export function withinHours(hours: [number, number] | null, now: Date): boolean {
@@ -124,12 +183,15 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   return {
     cpus: Math.min(rules.maxCpus, cpus().length),
     memoryMb: Math.min(rules.maxMemoryMb, Math.floor(totalmem() / 1024 / 1024 / 2)),
-    diskMb: Math.min((rules.maxDiskGb ?? 20) * 1024, room),
+    // No limit unless the person set one: what the disk can spare above the 5 GB that always stay free.
+    diskMb: rules.maxDiskGb ? Math.min(rules.maxDiskGb * 1024, room) : room,
     gpu: rules.gpu,
     gpuClasses: GPU_CLASSES_VERSION,
     models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
     containers: rules.containers && !!sandbox,
     isolation: sandbox?.isolation ?? "container",
+    // Plain Docker on Linux: other people's container jobs never come here, only the owner's own (2026-12-07).
+    communityContainers: rules.containers && communitySafe(sandbox),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
     ...(rules.containers && sandbox && rules.gpu !== "none" ? { containerGpu: await containerGpuWorks(sandbox, rules.gpu) } : {}),
   };
@@ -253,58 +315,21 @@ export interface ContainerJob {
   largeOutput?: (path: string, file: string, bytes: number) => Promise<JobFileRef | null>;
 }
 
+/**
+ * Tests only: runs container jobs with a stand-in instead of Docker (the render test's fake Blender). Nothing outside
+ * the tests can set it (no setting, no environment variable). Since 2026-12-07 there is no job runner without a
+ * container in the app: renders never run on rented machines (owner, 2026-12-06).
+ */
+type TestRunner = (spec: ContainerJob, signal: AbortSignal) => Promise<JobOutcome>;
+let testRunner: TestRunner | null = null;
+export const runContainersInTests = (run: TestRunner | null) => {
+  testRunner = run;
+};
+
 /** Runs a container job in a throwaway sandbox; everything is deleted afterwards. */
 export async function runContainer(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
-  if (sandbox.runtime === "direct") return runDirectJob(spec, signal);
+  if (testRunner) return testRunner(spec, signal);
   return usesVolumes(sandbox) ? runDockerJob(spec, sandbox, signal) : runFolderJob(spec, sandbox, signal);
-}
-
-/**
- * A render on a machine BitPull rents (2026-12-06): the machine is a throwaway container of the Blender image, so the
- * job runs right here, in its own folder emptied before and after. Only Blender, and only BitPull's Blender image.
- */
-async function runDirectJob(spec: ContainerJob, signal: AbortSignal, root = process.env.BITPULL_DIRECT_WORKDIR ?? "/work"): Promise<JobOutcome> {
-  if (!directJobs()) return { ok: false, usage: {}, error: "sandbox_error: direct jobs are off" };
-  if (!spec.image.startsWith(`${BLENDER_IMAGE_REPO}:`) && !spec.image.startsWith(`${BLENDER_IMAGE_REPO}@`)) return { ok: false, usage: {}, error: "bad_job: this machine renders only Blender scenes" };
-  if (spec.command[0] !== "blender") return { ok: false, usage: {}, error: "bad_job: this machine renders only Blender scenes" };
-  const files = inputFiles(spec);
-  if (!files) return { ok: false, usage: {}, error: "bad input path" };
-  const clean = async () => {
-    await mkdir(root, { recursive: true });
-    for (const e of await readdir(root)) await rm(join(root, e), { recursive: true, force: true });
-  };
-  try {
-    await clean();
-    for (const f of files) {
-      await mkdir(dirname(join(root, f.path)), { recursive: true });
-      await writeFile(join(root, f.path), f.data);
-    }
-    if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(root);
-    await mkdir(join(root, "out"), { recursive: true });
-    const started = Date.now();
-    const stdout = capped();
-    const stderr = capped();
-    const exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn(spec.command[0]!, spec.command.slice(1), { cwd: root, env: { ...process.env, HOME: join(root, ".home"), XDG_CACHE_HOME: join(root, ".cache") }, stdio: ["ignore", "pipe", "pipe"] });
-      child.stdout.on("data", (c: Buffer) => stdout.push(c));
-      child.stderr.on("data", (c: Buffer) => stderr.push(c));
-      const kill = () => child.kill("SIGKILL");
-      const timer = setTimeout(kill, spec.timeoutSec * 1000);
-      signal.addEventListener("abort", kill, { once: true });
-      child.on("error", reject);
-      child.on("close", (code) => {
-        clearTimeout(timer);
-        resolve(code ?? -1);
-      });
-    });
-    const seconds = (Date.now() - started) / 1000;
-    if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
-    return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(join(root, "out"), spec.largeOutput)) }, usage: { seconds } };
-  } catch (err) {
-    return { ok: false, usage: {}, error: `sandbox_error: ${String((err as Error).message).slice(0, 300)}` };
-  } finally {
-    await clean().catch(() => undefined);
-  }
 }
 
 /** Checks the job's input paths; null when one is not allowed. */
@@ -526,6 +551,8 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     // What the coordinator checked and bills always wins over the requester's encrypted part.
     const spec = { ...secret, ...job.spec };
     if (job.kind === "container") {
+      // Never someone else's code on a kernel shared with this computer, whatever the server says (2026-12-07).
+      if (sandbox?.sharedKernel && job.mine !== true) throw new Error("bad_job: plain Docker on Linux runs only this computer owner's own jobs");
       const safe = containerJobFrom(job, secret, ctx.config.lending);
       if (job.own) safe.own = true;
       if (safe.largeFiles?.length) {

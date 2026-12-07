@@ -42,7 +42,40 @@ export interface GroupState {
   link?: TunnelLink;
 }
 
-const engineDir = () => join(bitpullHome(), "runtimes", `llama-${GROUP_ENGINE_BUILD}`);
+const engineDir = (gpu = false) => join(bitpullHome(), "runtimes", `llama-${GROUP_ENGINE_BUILD}${gpu ? "-vulkan" : ""}`);
+
+/**
+ * Whether to install the build that uses the graphics card (Vulkan: NVIDIA, AMD, Intel) instead of the processor
+ * only: on Windows and Linux, when a card with at least 2 GB was found. macOS always uses Metal.
+ */
+export async function wantsGpuEngine(os = platform()): Promise<boolean> {
+  if (os !== "win32" && os !== "linux") return false;
+  const { machineInfo } = await import("./hardware.js");
+  return (await machineInfo().catch(() => null))?.gpus.some((g) => (g.memoryMb ?? 0) >= 2048) ?? false;
+}
+
+/** The devices the engine sees here, with their free memory in MB (as `llama-server --list-devices` prints them). */
+export function parseDevices(text: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of text.matchAll(/^\s*([A-Za-z]+\d*): .*\((\d+) MiB, (\d+) MiB free\)/gm)) out[m[1]!] = Number(m[3]);
+  return out;
+}
+
+/**
+ * Where a computer keeps its part of a model: on the graphics card when the card has room for it (with 1 GB to
+ * spare), otherwise in the computer's memory. A part that does not fit on the card would stop the engine.
+ */
+export function partDevice(devices: Record<string, number>, partGb: number): string {
+  const card = Object.entries(devices).find(([name, freeMb]) => /^Vulkan\d+$/.test(name) && freeMb / 1024 >= partGb + 1);
+  return card ? card[0] : "CPU";
+}
+
+async function listDevices(exe: string): Promise<Record<string, number>> {
+  const dir = dirname(exe);
+  return new Promise((resolve) => {
+    execFile(exe, ["--list-devices"], { cwd: dir, timeout: 30_000, windowsHide: true, env: { ...process.env, LD_LIBRARY_PATH: dir } }, (_err, stdout, stderr) => resolve(parseDevices(`${stdout}\n${stderr}`)));
+  });
+}
 const modelDir = () => join(bitpullHome(), "group-models");
 
 export async function sha256File(file: string): Promise<string> {
@@ -176,10 +209,10 @@ const run = (cmd: string, args: string[]) =>
   });
 
 /** The engine, installed once in ~/.bitpull/runtimes. No administrator rights needed. */
-export async function ensureEngine(onProgress: (percent: number) => void): Promise<string> {
-  const dir = engineDir();
+export async function ensureEngine(onProgress: (percent: number) => void, gpu = false): Promise<string> {
+  const dir = engineDir(gpu);
   if (await findExe(dir, exeName("llama-server"))) return dir;
-  const asset = groupEngineAsset(platform(), arch());
+  const asset = groupEngineAsset(platform(), arch(), gpu);
   if (!asset) throw new Error("Group models are not available on this computer.");
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
@@ -282,7 +315,16 @@ export interface GroupOptions {
   localGpu?: boolean;
   keepaliveMs?: number;
   retryMs?: number;
+  /** Context sizes to try, largest first (tests use small ones). */
+  contexts?: number[];
 }
+
+/**
+ * Context of a group model, in tokens: the agent of Projects sends up to ~9,000 tokens of history and files and
+ * asks for long answers, so 4096 was too small. The largest that fits in the computers' memory is used: the
+ * engine stops at once when the conversation's memory does not fit, and the next size is tried.
+ */
+export const GROUP_CONTEXTS = [16_384, 8_192, 4_096];
 
 const pidDir = () => join(bitpullHome(), "group-engines");
 
@@ -374,9 +416,12 @@ export function streamLocal(url: string, apiKey: string, body: string, signal: A
  * chip. A computer with none is not a device, so it would hold nothing and the others everything:
  * there it joins through a local server like the others, as the last device.
  */
-export function hostEngineArgs(o: { file: string; port: number; apiKey: string; devices: number[]; split?: number[] }) {
+export function hostEngineArgs(o: { file: string; port: number; apiKey: string; devices: number[]; split?: number[]; context?: number; onlyRpc?: boolean }) {
   return [
-    "-m", o.file, "--host", "127.0.0.1", "--port", String(o.port), "--api-key", o.apiKey, "-ngl", "999", "-c", "4096",
+    // With the Vulkan build the engine would also use this computer's card by itself, outside the division: its
+    // part goes through the local server like the others' (which chooses the card or the memory).
+    ...(o.onlyRpc ? ["--device", o.devices.map((_, i) => `RPC${i}`).join(",")] : []),
+    "-m", o.file, "--host", "127.0.0.1", "--port", String(o.port), "--api-key", o.apiKey, "-ngl", "999", "-c", String(o.context ?? GROUP_CONTEXTS.at(-1)),
     "--rpc", o.devices.map((p) => `127.0.0.1:${p}`).join(","),
     ...(o.split?.length ? ["--tensor-split", o.split.join(",")] : []),
   ];
@@ -387,6 +432,15 @@ interface Running {
   stop: () => void;
   url?: string;
   apiKey?: string;
+  /** Context the engine started with, in tokens. */
+  context?: number;
+}
+
+/** Room left for the answer: never more than the context holds after the prompt (about 3 characters a token). */
+export function answerRoom(context: number | undefined, messages: unknown, asked: number): number {
+  if (!context) return asked;
+  const promptTokens = Math.ceil(JSON.stringify(messages ?? []).length / 3);
+  return Math.max(256, Math.min(asked, context - promptTokens - 64));
 }
 
 const RETRY_MS = 60_000;
@@ -481,16 +535,23 @@ export class GroupManager {
       const common = { endpoint, coordinatorUrl: config.coordinatorUrl, token: config.token!, nodeId: config.nodeId, groupId: o.id, groupKey: key, keepaliveMs: this.options.keepaliveMs, directAddresses: this.options.directAddresses, directRoute: this.options.directRoute };
       this.set(o.id, "installing");
       const { program, modelFile } = this.options;
-      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`));
+      // With a graphics card on Windows or Linux, the build that uses it (2026-12-07; before, the processor only).
+      const gpu = !program && (await wantsGpuEngine());
+      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`), gpu);
       if (!alive()) return;
       const engine = async (name: "llama-server" | "ggml-rpc-server") => program?.(name) ?? { exe: (await findExe(dir, exeName(name)))!, args: [] as string[] };
+      // This computer's part of the model, in GB: on the card when it fits there, otherwise in memory.
+      const model = groupModel(o.model) ?? chosenModel(o);
+      const partOf = (index: number) => ((model?.memoryGb ?? 0) * (o.split?.[index] ?? 100)) / 100;
+      const devices = gpu ? await listDevices((await engine("llama-server")).exe) : {};
+      const deviceArgs = (partGb: number) => (gpu ? ["-d", partDevice(devices, partGb)] : []);
 
       if (o.hostNodeId !== config.nodeId) {
         const port = await freePort();
         const { exe, args: first } = await engine("ggml-rpc-server");
         await mkdir(join(bitpullHome(), "group-cache"), { recursive: true });
         // Listens only on this computer: the engine's protocol is not safe on a network.
-        const child = startEngine(exe, [...first, "-H", "127.0.0.1", "-p", String(port), "-c"], lost, first[0] ?? exe);
+        const child = startEngine(exe, [...first, "-H", "127.0.0.1", "-p", String(port), "-c", ...deviceArgs(partOf(o.workers.indexOf(config.nodeId!)))], lost, first[0] ?? exe);
         stops.push(() => child.kill());
         const tunnel = await startTunnel({ ...common, workerId: config.nodeId, role: "worker", targetPort: port, onStatus: (c, link) => {
           if (!alive()) return;
@@ -502,7 +563,6 @@ export class GroupManager {
         return;
       }
 
-      const model = groupModel(o.model) ?? chosenModel(o);
       if (!model) throw new Error("unknown model");
       this.set(o.id, "downloading");
       const file = modelFile ?? (await ensureModel(model, (p) => this.set(o.id, "downloading", `${p}%`), config.modelFolders));
@@ -521,25 +581,41 @@ export class GroupManager {
       started = true;
       const port = await freePort();
       const apiKey = randomBytes(24).toString("hex");
-      const devices = tunnels.map((t) => t.port);
+      const rpcPorts = tunnels.map((t) => t.port);
       if (!(this.options.localGpu ?? (platform() === "darwin" && arch() === "arm64"))) {
         const local = await freePort();
         const rpc = await engine("ggml-rpc-server");
-        const server = startEngine(rpc.exe, [...rpc.args, "-H", "127.0.0.1", "-p", String(local)], lost, rpc.args[0] ?? rpc.exe);
+        const server = startEngine(rpc.exe, [...rpc.args, "-H", "127.0.0.1", "-p", String(local), ...deviceArgs(partOf(o.workers.length))], lost, rpc.args[0] ?? rpc.exe);
         stops.push(() => server.kill());
-        devices.push(local);
+        rpcPorts.push(local);
       }
       const { exe, args: first } = await engine("llama-server");
-      const args = [...first, ...hostEngineArgs({ file, port, apiKey, devices, split: o.split })];
-      const child = startEngine(exe, args, lost, first[0] ?? exe);
-      stops.push(() => child.kill());
-      const url = `http://127.0.0.1:${port}`;
-      while (alive()) {
-        const ok = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
-        if (ok) break;
-        await new Promise((r) => setTimeout(r, 2000));
+      // The largest context that fits: a size whose memory is missing stops the engine while it loads, and the next
+      // one is tried (the other computers keep the parts they received in their cache, so it is quicker).
+      const contexts = this.options.contexts ?? GROUP_CONTEXTS;
+      let url = "";
+      for (let i = 0; i < contexts.length && alive() && !url; i++) {
+        const last = i === contexts.length - 1;
+        let ready = false;
+        let ended: string | null = null;
+        const child = startEngine(exe, [...first, ...hostEngineArgs({ file, port, apiKey, devices: rpcPorts, split: o.split, context: contexts[i], onlyRpc: gpu })], (detail) => {
+          ended = detail;
+          if (ready || last || !/memory|alloc|out of|oom|context|kv|buffer/i.test(detail)) lost(detail);
+        }, first[0] ?? exe);
+        stops.push(() => child.kill());
+        const at = `http://127.0.0.1:${port}`;
+        while (alive() && ended === null) {
+          const ok = await fetch(`${at}/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false);
+          if (ok) {
+            ready = true;
+            url = at;
+            entry.context = contexts[i];
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 2000));
+        }
       }
-      if (!alive()) return;
+      if (!alive() || !url) return;
       entry.url = url;
       entry.apiKey = apiKey;
       this.failures.delete(o.id);
@@ -556,7 +632,7 @@ export class GroupManager {
     const ask = async (withTools: boolean) => {
       const body = JSON.stringify({
         messages: spec.messages ?? [],
-        max_tokens: spec.maxTokens ?? 1024,
+        max_tokens: answerRoom(r.context, spec.messages, spec.maxTokens ?? 1024),
         ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}),
         ...(withTools ? { tools: spec.tools!.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
       });
@@ -592,7 +668,7 @@ export class GroupManager {
     const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
     if (!r) throw new Error(this.notReady(spec.model));
     const out = { content: "", promptTokens: 0, completionTokens: 0, tokensPerSecond: null as number | null };
-    const body = JSON.stringify({ messages: spec.messages, max_tokens: spec.maxTokens ?? 1024, stream: true, stream_options: { include_usage: true }, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
+    const body = JSON.stringify({ messages: spec.messages, max_tokens: answerRoom(r.context, spec.messages, spec.maxTokens ?? 1024), stream: true, stream_options: { include_usage: true }, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
     const res = await streamLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal, (data) => {
       const d = JSON.parse(data) as { choices?: { delta?: { content?: string | null } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
       const text = d.choices?.[0]?.delta?.content;

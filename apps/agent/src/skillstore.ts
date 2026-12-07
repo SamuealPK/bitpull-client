@@ -6,6 +6,7 @@ import { z } from "zod";
 import { bitpullHome, isInside } from "./config.js";
 import { frontmatter, listSkills } from "./quick.js";
 import { ToolError, type AgentContext } from "./tools.js";
+import type { CatalogItem } from "./client.js";
 import { chatTurn } from "./chats.js";
 import { uiAsset } from "./uiassets.js";
 
@@ -26,6 +27,8 @@ export interface InstalledEntry {
   /** Fingerprint of the files as installed. */
   hash: string;
   by?: string;
+  /** The catalog's kind of source: "official" (a company's own collection), "author", "popular", "community". */
+  kind?: string;
   hasCommands?: boolean;
   installedAt: number;
   /** A newer version seen in the catalog, kept for the person when theirs was changed by hand. */
@@ -115,15 +118,17 @@ export async function installedSkills(ctx: AgentContext) {
 }
 
 /** Installs (or reinstalls, for an update) a skill of the catalog: its files come from GitHub or from BitPull. */
-export async function installSkill(ctx: AgentContext, body: unknown, o: { replace?: boolean } = {}) {
-  const { id } = z.object({ id: z.string().min(3).max(300) }).parse(body);
-  const item = await ctx.client.skillItem(id);
-  const name = item.name.replace(/:/g, "-").toLowerCase();
-  if (!NAME.test(name)) throw new ToolError("skill_bad_name");
-  const m = await manifest();
-  const dir = join(skillsDir(), name);
-  const exists = await stat(join(dir, "SKILL.md")).then(() => true, () => false);
-  if (exists && !o.replace && m[name]?.id !== id) throw new ToolError("skill_exists");
+/**
+ * Commands a skill runs by itself when an agent loads it (Claude Code's "```!" blocks and "!`command`"): decided
+ * here, on the files themselves, never taken from the catalog's word.
+ */
+const COMMANDS = /```!|!`[^`\n]+`/;
+export function skillRunsCommands(files: Record<string, Buffer>): boolean {
+  return Object.values(files).some((v) => !v.includes(0) && COMMANDS.test(v.toString("utf8")));
+}
+
+/** A catalog skill's files, downloaded and checked, without writing anything. */
+async function catalogFiles(item: CatalogItem): Promise<Record<string, Buffer>> {
   const files: Record<string, Buffer> = {};
   if (item.content) {
     for (const [rel, text] of Object.entries(item.content)) if (safeRel(rel)) files[rel] = Buffer.from(text);
@@ -138,8 +143,21 @@ export async function installSkill(ctx: AgentContext, body: unknown, o: { replac
     }
   }
   if (!files["SKILL.md"]) throw new ToolError("skill_needs_skill_md");
+  return files;
+}
+
+export async function installSkill(ctx: AgentContext, body: unknown, o: { replace?: boolean; item?: CatalogItem; files?: Record<string, Buffer> } = {}) {
+  const { id } = z.object({ id: z.string().min(3).max(300) }).parse(body);
+  const item = o.item ?? (await ctx.client.skillItem(id));
+  const name = item.name.replace(/:/g, "-").toLowerCase();
+  if (!NAME.test(name)) throw new ToolError("skill_bad_name");
+  const m = await manifest();
+  const dir = join(skillsDir(), name);
+  const exists = await stat(join(dir, "SKILL.md")).then(() => true, () => false);
+  if (exists && !o.replace && m[name]?.id !== id) throw new ToolError("skill_exists");
+  const files = o.files ?? (await catalogFiles(item));
   await writeFolder(name, files);
-  m[name] = { id, from: "catalog", version: item.version, hash: fingerprint(files), by: item.by, hasCommands: item.hasCommands, installedAt: Date.now() };
+  m[name] = { id, from: "catalog", version: item.version, hash: fingerprint(files), by: item.by, kind: item.kind, hasCommands: item.hasCommands || skillRunsCommands(files), installedAt: Date.now() };
   await saveManifest(m);
   await ctx.client.skillInstalled(id).catch(() => undefined);
   return { name, version: item.version };
@@ -197,8 +215,10 @@ export async function publishSkill(ctx: AgentContext, body: unknown) {
 }
 
 /**
- * Updates from the catalog: a skill not changed by hand is updated by itself; one changed by hand keeps its
- * text and shows the update, for the person to take or not. Run at start and every 12 hours.
+ * Updates from the catalog, run at start and every 12 hours. By itself only a skill of an official collection
+ * (a company's own repository), not changed by hand, whose new version runs no command the old one did not
+ * (2026-12-07: an author could otherwise send everyone a harmful update, and these skills are linked into Claude
+ * Code, Codex and other agents). Every other update waits: the person sees the differences and takes it or not.
  */
 export async function checkSkillUpdates(ctx: AgentContext, o: { apply?: string } = {}) {
   const m = await manifest();
@@ -208,17 +228,46 @@ export async function checkSkillUpdates(ctx: AgentContext, o: { apply?: string }
     if (e.from !== "catalog" || (o.apply && o.apply !== name)) continue;
     const item = await ctx.client.skillItem(e.id).catch(() => null);
     if (!item || item.version === e.version) continue;
-    if (!o.apply && (await changed(name, e))) {
-      if (e.update !== item.version) {
-        e.update = item.version;
-        waiting.push(name);
+    let files: Record<string, Buffer> | undefined;
+    if (!o.apply) {
+      const official = item.kind === "official" && !(await changed(name, e));
+      files = official ? await catalogFiles(item).catch(() => undefined) : undefined;
+      const byItself = official && !!files && (!!e.hasCommands || !skillRunsCommands(files));
+      if (!byItself) {
+        if (e.update !== item.version) {
+          e.update = item.version;
+          waiting.push(name);
+        }
+        continue;
       }
-      continue;
     }
-    await installSkill(ctx, { id: e.id }, { replace: true }).then(() => done.push(name), () => undefined);
+    await installSkill(ctx, { id: e.id }, { replace: true, item, files }).then(() => done.push(name), () => undefined);
   }
   if (waiting.length) await saveManifest({ ...(await manifest()), ...Object.fromEntries(waiting.map((n) => [n, m[n]!])) });
   return { updated: done, waiting };
+}
+
+/** What an update would change in a skill's SKILL.md, for the person to read before taking it. */
+export async function skillUpdatePreview(ctx: AgentContext, body: unknown) {
+  const { name } = z.object({ name: z.string().regex(NAME) }).parse(body);
+  const e = (await manifest())[name];
+  if (!e || e.from !== "catalog") throw new ToolError("skill_not_found");
+  const item = await ctx.client.skillItem(e.id);
+  const files = await catalogFiles(item);
+  const current = (await readFolder(join(skillsDir(), name)))["SKILL.md"]?.toString("utf8") ?? "";
+  const next = files["SKILL.md"]!.toString("utf8");
+  const before = new Set(Object.keys(await readFolder(join(skillsDir(), name))));
+  return {
+    name,
+    version: item.version,
+    by: item.by,
+    official: item.kind === "official",
+    current,
+    next,
+    otherFiles: Object.keys(files).filter((f) => f !== "SKILL.md" && !before.has(f)),
+    addsCommands: !e.hasCommands && skillRunsCommands(files),
+    runsCommands: skillRunsCommands(files),
+  };
 }
 
 /**
