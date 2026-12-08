@@ -868,3 +868,16 @@ describe("native tool calling (as Cursor's agents)", () => {
     expect(v.events.filter((e: any) => e.kind === "assistant").map((e: any) => e.text)).toEqual(["Reading it first.", "I copied alpha and wrote b.txt."]);
   });
 });
+
+// Owner, 2026-12-08: in a BitPull video the agent always works in Auto (a film is dozens of Blender runs).
+describe("a BitPull video in Projects", () => {
+  it("opens in Auto, and a command runs without asking", async () => {
+    const p = await start(['{"action":"run","command":"echo blender"}', '{"action":"done","message":"ok"}']);
+    writeFileSync(join(p.root, "film.json"), JSON.stringify({ version: 1, title: "t", brief: "b", references: [], sounds: [], format: { width: 1, height: 1, fps: 24, seconds: 2 }, shots: [], changes: [], updated: "" }));
+    const id = await p.open("ask");
+    expect((await p.api("/api/projects/state", { id })).body.mode).toBe("auto");
+    await p.api("/api/projects/send", { id, text: "make it" });
+    const s = await p.until(id, ["done", "waiting"]);
+    expect(s.status).toBe("done");
+  });
+});

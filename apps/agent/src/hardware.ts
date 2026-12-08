@@ -7,6 +7,9 @@ import { freeDiskBytes } from "./sandbox.js";
 const run = promisify(execFile);
 
 /** A graphics card found on this computer. Sizes in MB; what is not known is left out. */
+/** The most of this computer's memory jobs may use (owner, 2026-12-08: up to 85%, before it was half). */
+export const LENDABLE_MEMORY_SHARE = 0.85;
+
 export interface GpuInfo {
   name: string;
   memoryMb?: number;
@@ -100,7 +103,7 @@ async function read(): Promise<MachineInfo> {
     cpus: cpus().length,
     cpuModel: (cpus()[0]?.model ?? "").replace(/\s+/g, " ").trim(),
     memoryMb,
-    lendableMemoryMb: Math.floor(memoryMb / 2),
+    lendableMemoryMb: Math.floor(memoryMb * LENDABLE_MEMORY_SHARE),
     gpus,
     gpuClass: gpuClassOf(gpus),
     gpuKnown: found !== null,

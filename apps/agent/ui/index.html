@@ -82,6 +82,35 @@
   .account-row { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; align-items:center; margin-top:12px; padding-top:10px; border-top:1px solid var(--line); font-size:13px; color:var(--muted); }
   #locked { max-width:520px; margin:80px auto; padding:0 16px; text-align:center; }
   .views { display:flex; gap:4px; } .views button { background:transparent; color:var(--muted); padding:5px 12px; } .views button.on { background:var(--bg); color:var(--text); border:1px solid var(--line); }
+  /* Videos (2026-12-08): the media library on the left, the videos and their changes on the right. */
+  #video-view { max-width:1200px; margin:0 auto; padding:16px; display:grid; gap:12px; grid-template-columns:minmax(260px,360px) minmax(0,1fr); }
+  @media (max-width:820px) { #video-view { grid-template-columns:minmax(0,1fr); } }
+  #video-view h2 { margin:0 0 6px; font-size:16px; }
+  .vv-drop { border:1.5px dashed var(--line); border-radius:10px; padding:14px; text-align:center; color:var(--muted); font-size:13.5px; margin:8px 0; }
+  .vv-drop.over { border-color:var(--accent, #2563eb); background:color-mix(in srgb, var(--accent, #2563eb) 8%, var(--surface)); }
+  .vv-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(100px,1fr)); gap:8px; }
+  .vv-item { position:relative; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg); cursor:pointer; }
+  .vv-item.picked { outline:3px solid var(--accent, #2563eb); }
+  .vv-item img { display:block; width:100%; aspect-ratio:1; object-fit:cover; }
+  .vv-item .vv-sound { display:flex; align-items:center; justify-content:center; aspect-ratio:1; font-size:30px; }
+  .vv-item .vv-name { font-size:12px; padding:4px 6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .vv-item .vv-del { position:absolute; top:4px; inset-inline-end:4px; padding:0 6px; line-height:20px; }
+  .vv-card { display:flex; gap:10px; align-items:center; border:1px solid var(--line); border-radius:10px; padding:10px; margin:6px 0; cursor:pointer; background:var(--bg); }
+  .vv-card:hover { border-color:var(--accent, #2563eb); }
+  .vv-card .vv-title { font-weight:600; }
+  .vv-pick { display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:8px; align-items:center; margin:6px 0; }
+  .vv-pick img, .vv-pick .vv-sound { width:48px; height:48px; object-fit:cover; border-radius:8px; display:flex; align-items:center; justify-content:center; background:var(--bg); }
+  .vv-shots { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:8px; }
+  .vv-shot { border:1px solid var(--line); border-radius:10px; padding:8px; background:var(--bg); }
+  .vv-still { position:relative; cursor:crosshair; border-radius:8px; overflow:hidden; background:#000; min-height:60px; }
+  .vv-still img { display:block; width:100%; }
+  .vv-mark { position:absolute; width:18px; height:18px; margin:-9px 0 0 -9px; border:3px solid #fff; border-radius:50%; box-shadow:0 0 0 2px #ef4444; pointer-events:none; }
+  #video-view .field { display:block; }
+  #video-view .field label { display:grid; gap:4px; width:100%; }
+  #video-view .field input, #video-view textarea { width:100%; box-sizing:border-box; }
+  .vv-pick select { min-width:150px; }
+  #vv-player { width:100%; max-height:60vh; background:#000; border-radius:10px; margin:8px 0; }
+  .vv-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
   #chat-view { display:grid; grid-template-columns:270px minmax(0,1fr); height:calc(100vh - var(--head,67px)); position:relative; }
   #chat-view.closed { grid-template-columns:minmax(0,1fr); } #chat-view.closed #chat-side { display:none; }
   #chat-side { border-inline-end:1px solid var(--line); background:var(--surface); display:flex; flex-direction:column; gap:8px; padding:12px; min-height:0; }
@@ -441,7 +470,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
 <div id="app" hidden>
 <header>
   <h1 data-i18n="app.title"></h1>
-  <nav class="views"><button id="view-chat" data-i18n="view.chat" data-tip="tip.view.chat"></button><button id="view-projects" data-i18n="view.projects" data-tip="tip.view.projects"></button><button id="view-panel" data-i18n="view.panel" data-tip="tip.view.panel"></button></nav>
+  <nav class="views"><button id="view-chat" data-i18n="view.chat" data-tip="tip.view.chat"></button><button id="view-projects" data-i18n="view.projects" data-tip="tip.view.projects"></button><button id="view-video" data-i18n="view.video" data-tip="tip.view.video"></button><button id="view-panel" data-i18n="view.panel" data-tip="tip.view.panel"></button></nav>
   <div class="head-right">
     <div class="pills" id="pills"></div>
     <button class="secondary icon" id="theme-btn" data-tip="tip.theme" aria-label="Theme"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg></button>
@@ -615,6 +644,55 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     </div>
   </div>
 </div>
+<div id="video-view" hidden>
+  <section id="vv-library">
+    <h2 data-i18n="video.library"></h2>
+    <p class="hint" data-i18n="video.library.hint"></p>
+    <div class="vv-drop" id="vv-drop"><span data-i18n="video.drop"></span> <button type="button" class="secondary" id="vv-add" data-i18n="video.add" data-tip="tip.video.add"></button><input type="file" id="vv-file" multiple accept="image/png,image/jpeg,image/webp,image/gif,audio/*" hidden></div>
+    <div class="msg" id="vv-lib-msg"></div>
+    <div class="vv-grid" id="vv-media"></div>
+    <div class="vv-shot" id="vv-edit" hidden style="margin-top:10px">
+      <div class="field"><label><span data-i18n="video.media.name"></span> <input id="vv-edit-name" maxlength="80"></label></div>
+      <div class="field"><label><span data-i18n="video.media.note"></span><textarea id="vv-edit-note" rows="2" maxlength="500"></textarea></label><p class="help" data-i18n="video.media.note.help"></p></div>
+      <div class="vv-row"><button type="button" id="vv-edit-save" data-i18n="video.media.save" data-tip="tip.video.media.save"></button><button type="button" class="secondary" id="vv-edit-del" data-i18n="video.media.remove" data-tip="tip.video.media.remove"></button><button type="button" class="secondary" id="vv-edit-close" data-i18n="video.cancel" data-tip="tip.video.cancel"></button></div>
+    </div>
+  </section>
+  <section id="vv-main">
+    <div id="vv-list">
+      <div class="vv-row"><h2 data-i18n="video.title" style="margin:0"></h2><button type="button" id="vv-new-btn" data-i18n="video.new" data-tip="tip.video.new"></button></div>
+      <p class="hint" data-i18n="video.hint"></p>
+      <div id="vv-videos"></div>
+    </div>
+    <div id="vv-new" hidden>
+      <h2 data-i18n="video.new"></h2>
+      <div class="field"><label><span data-i18n="video.name"></span> <input id="vv-name" maxlength="80"></label></div>
+      <div class="field"><label><span data-i18n="video.brief"></span><textarea id="vv-brief" rows="5" maxlength="8000"></textarea></label><p class="help" data-i18n="video.brief.help"></p></div>
+      <div class="vv-row">
+        <label><span data-i18n="video.length"></span> <select id="vv-seconds"><option value="10">10 s</option><option value="20" selected>20 s</option><option value="30">30 s</option><option value="60">60 s</option></select></label>
+        <label><span data-i18n="video.quality"></span> <select id="vv-quality"><option value="full-hd" data-i18n="video.quality.fullhd"></option><option value="hd" data-i18n="video.quality.hd"></option><option value="draft" data-i18n="video.quality.draft"></option></select></label>
+      </div>
+      <p class="hint" data-i18n="video.pick.hint"></p>
+      <div id="vv-picked"></div>
+      <div class="vv-row"><button type="button" id="vv-create" data-i18n="video.create" data-tip="tip.video.create"></button><button type="button" class="secondary" id="vv-cancel" data-i18n="video.cancel" data-tip="tip.video.cancel"></button></div>
+      <div class="msg" id="vv-new-msg"></div>
+    </div>
+    <div id="vv-detail" hidden>
+      <div class="vv-row"><button type="button" class="secondary" id="vv-back" data-i18n="video.back" data-tip="tip.video.back"></button><h2 id="vv-d-title" style="margin:0"></h2></div>
+      <video id="vv-player" controls hidden></video>
+      <p class="hint" id="vv-d-state"></p>
+      <div class="vv-row">
+        <button type="button" id="vv-open" data-i18n="video.open" data-tip="tip.video.open"></button>
+        <button type="button" class="secondary" id="vv-render" data-i18n="video.render" data-tip="tip.video.render"></button>
+        <button type="button" class="secondary" id="vv-make" data-i18n="video.make" data-tip="tip.video.make"></button>
+      </div>
+      <div class="field"><label><span data-i18n="video.change.all"></span><textarea id="vv-change-all" rows="2" maxlength="4000"></textarea></label><button type="button" class="secondary" id="vv-change-all-btn" data-i18n="video.change.send" data-tip="tip.video.change.send"></button></div>
+      <h2 data-i18n="video.shots" style="margin-top:12px"></h2>
+      <p class="hint" data-i18n="video.shots.hint"></p>
+      <div class="vv-shots" id="vv-shots"></div>
+      <div class="msg" id="vv-d-msg"></div>
+    </div>
+  </section>
+</div>
 <main>
   <section class="pinned">
     <h2 data-i18n="lend.title"></h2>
@@ -622,6 +700,11 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div class="stat" id="worker-state">–</div>
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
+    <p class="status missing" id="docker-memory" hidden></p>
+    <div class="status missing" id="lend-on-notice" hidden>
+      <p data-i18n="lend.on_notice.text"></p>
+      <div class="row"><button type="button" id="lend-on-ok" data-i18n="lend.on_notice.ok" data-tip="tip.lend.on_notice.ok"></button> <button type="button" class="secondary" id="lend-on-off" data-i18n="lend.on_notice.off" data-tip="tip.lend.on_notice.off"></button></div>
+    </div>
     <div class="status missing" id="lend-linux" hidden>
       <p><strong data-i18n="lend.linux.title"></strong></p>
       <p data-i18n="lend.linux.what"></p>
@@ -1187,6 +1270,13 @@ function render() {
     : !usable ? t("lend.unusable", { reason: s.lending.containers ? (sbProblem || t("lend.unusable.docker")) : t("lend.unusable.off") })
     : seen && seen.online && seen.capacity ? t("lend.visible", { cpus: seen.capacity.cpus, ram: fmt(seen.capacity.memoryMb / 1024) })
     : t("lend.invisible");
+  // Windows: Docker's memory, set by BitPull at install or update (2026-12-08), when it still needs a restart or the
+  // person's own limit was kept.
+  const dm = s.dockerMemory;
+  $("docker-memory").hidden = !(dm && (dm.result === "restart" || dm.result === "person"));
+  if (dm && (dm.result === "restart" || dm.result === "person")) $("docker-memory").textContent = t(dm.result === "restart" ? "lend.docker_memory.restart" : "lend.docker_memory.person", { have: fmt((dm.haveMb || 0) / 1024), want: fmt(dm.wantMb / 1024) });
+  // Lending turned on by BitPull (owner's decision, 2026-12-08): said once, with a button to turn it off.
+  $("lend-on-notice").hidden = !s.lendingOnNotice;
   // Linux with plain Docker (2026-12-07): only the person's own container jobs; say what, why and how, in full.
   const linuxPlain = !!(s.lending.enabled && s.capacity.containers && s.capacity.communityContainers === false);
   $("lend-linux").hidden = !linuxPlain;
@@ -1241,6 +1331,7 @@ function explain(err) {
   if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
   { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
+  { const vd = /\b((?:video|media)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) return t(`video.err.${vd[1]}`); }
   { const pc = /pcfiles_([a-z_]+)/.exec(m); if (pc && t(`pc.err.${pc[1]}`) !== `pc.err.${pc[1]}`) return t(`pc.err.${pc[1]}`); }
   if (/voice_preparing/.test(m)) return t("voice.err.preparing");
   if (/voice_no_model/.test(m)) return t("voice.err.nomodel", { where: `${t("view.panel")} › ${t("models.title")}` });
@@ -1456,6 +1547,8 @@ $("rules").addEventListener("submit", (e) => {
   }, t("rules.saved"));
 });
 
+$("lend-on-ok").addEventListener("click", async () => { await api("/api/lending/notice-seen", {}); await refresh(); });
+$("lend-on-off").addEventListener("click", async () => { await api("/api/lending/notice-seen", { turnOff: true }); await refresh(); });
 $("pause").addEventListener("click", () => {
   const pausing = !state.lending.paused;
   act($("pause"), $("pause-msg"), async () => { await api("/api/pause", { paused: pausing }); await refresh(); }, t(pausing ? "lend.paused_ok" : "lend.resumed_ok"));
@@ -2965,8 +3058,11 @@ window.addEventListener("resize", fitChat);
 function showView(name) {
   // Projects open in their own page, the editor: the dashboard stays as it was.
   if (name === "projects") { location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}`); return; }
-  const isChat = name === "chat", isProjects = false, isPanel = !isChat;
+  const isChat = name === "chat", isProjects = false, isVideo = name === "video", isPanel = !isChat && !isVideo;
   $("chat-view").hidden = !isChat;
+  $("video-view").hidden = !isVideo;
+  $("view-video").classList.toggle("on", isVideo);
+  if (isVideo) loadVideos().catch((err) => { $("vv-lib-msg").className = "msg error"; $("vv-lib-msg").textContent = explain(err); });
   document.querySelector("main").hidden = !isPanel;
   $("live").style.display = isPanel ? "" : "none";
   $("view-chat").classList.toggle("on", isChat);
@@ -2991,6 +3087,205 @@ $("theme-btn").addEventListener("click", () => {
 $("view-chat").addEventListener("click", () => showView("chat"));
 $("view-projects").addEventListener("click", () => showView("projects"));
 $("view-panel").addEventListener("click", () => showView("panel"));
+$("view-video").addEventListener("click", () => showView("video"));
+
+// ---- Videos (2026-12-08): a description + images and sounds of the media library → a film made in Blender by code ----
+const vv = { media: [], videos: [], picked: [], current: null, mark: {}, timer: null };
+const vvUrls = new Map();
+/** A picture, sound or video of the library or of a video: fetched with the app's token, shown from memory. */
+async function vvUrl(path) {
+  if (vvUrls.has(path)) return vvUrls.get(path);
+  const res = await fetch(`/api/video/file?path=${encodeURIComponent(path)}`, { headers: { "x-bitpull-token": token || "" } });
+  if (!res.ok) return "";
+  const url = URL.createObjectURL(await res.blob());
+  vvUrls.set(path, url);
+  return url;
+}
+const vvPath = (m) => `${vv.mediaDir}/${m.kind === "image" ? "images" : "audio"}/${m.file}`;
+async function loadVideos() {
+  const r = await api("/api/video");
+  Object.assign(vv, { media: r.media, videos: r.videos, mediaDir: r.mediaDir });
+  renderMedia();
+  renderVideos();
+}
+function renderMedia() {
+  const box = $("vv-media");
+  box.innerHTML = "";
+  if (!vv.media.length) { box.innerHTML = `<p class="hint">${esc(t("video.library.empty"))}</p>`; return; }
+  for (const m of vv.media) {
+    const card = document.createElement("div");
+    card.className = "vv-item" + (vv.picked.some((p) => p.mediaId === m.id) ? " picked" : "");
+    card.title = `${m.name}${m.note ? ` — ${m.note}` : ""}\n${t(!$("vv-new").hidden ? "video.pick.tip" : "video.edit.tip")}`;
+    card.innerHTML = `${m.kind === "image" ? `<img alt="">` : `<div class="vv-sound">♪</div>`}<div class="vv-name">${esc(m.name)}</div>`;
+    if (m.kind === "image") vvUrl(vvPath(m)).then((u) => { if (u) card.querySelector("img").src = u; });
+    card.addEventListener("click", () => (!$("vv-new").hidden ? vvToggle(m) : vvEdit(m)));
+    box.append(card);
+  }
+}
+/** Name and note of an item of the library, and deleting it (a second click confirms). */
+function vvEdit(m) {
+  vv.editing = m;
+  $("vv-edit").hidden = false;
+  $("vv-edit-name").value = m.name;
+  $("vv-edit-note").value = m.note || "";
+  $("vv-edit-del").textContent = t("video.media.remove");
+  delete $("vv-edit-del").dataset.armed;
+  $("vv-edit-name").focus();
+}
+$("vv-edit-close").addEventListener("click", () => ($("vv-edit").hidden = true));
+$("vv-edit-save").addEventListener("click", () => act($("vv-edit-save"), $("vv-lib-msg"), async () => {
+  await api("/api/video/media/update", { id: vv.editing.id, name: $("vv-edit-name").value, note: $("vv-edit-note").value });
+  $("vv-edit").hidden = true;
+  await loadVideos();
+}, t("video.media.saved")));
+$("vv-edit-del").addEventListener("click", async () => {
+  const b = $("vv-edit-del");
+  if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = t("video.media.remove.again"); return; }
+  try {
+    const r = await api("/api/video/media/remove", { id: vv.editing.id });
+    $("vv-lib-msg").className = "msg";
+    $("vv-lib-msg").textContent = r.usedBy.length ? t("video.media.removed.used", { list: r.usedBy.join(", ") }) : t("video.media.removed");
+    vv.picked = vv.picked.filter((p) => p.mediaId !== vv.editing.id);
+    $("vv-edit").hidden = true;
+    await loadVideos();
+    renderPicked();
+  } catch (err) { $("vv-lib-msg").className = "msg error"; $("vv-lib-msg").textContent = explain(err); }
+});
+function renderVideos() {
+  const box = $("vv-videos");
+  box.innerHTML = vv.videos.length ? "" : `<p class="hint">${esc(t("video.none"))}</p>`;
+  for (const v of vv.videos) {
+    const card = document.createElement("div");
+    card.className = "vv-card";
+    card.setAttribute("data-tip", "tip.video.card");
+    card.innerHTML = `<div><div class="vv-title">${esc(v.title)}</div><div class="hint">${esc(t("video.card", { shots: v.shots, changes: v.pending }))}${v.video ? " · " + esc(t("video.card.ready")) : ""}</div></div>`;
+    card.addEventListener("click", () => openVideo(v.folder));
+    box.append(card);
+  }
+}
+async function addFiles(files) {
+  const msg = $("vv-lib-msg");
+  msg.className = "msg";
+  for (const f of files) {
+    msg.textContent = t("video.adding", { name: f.name });
+    try {
+      const data = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(r.error); r.readAsDataURL(f); });
+      await api("/api/video/media/upload", { data, fileName: f.name });
+    } catch (err) { msg.className = "msg error"; msg.textContent = explain(err); return; }
+  }
+  msg.textContent = "";
+  await loadVideos();
+}
+$("vv-add").addEventListener("click", () => $("vv-file").click());
+$("vv-file").addEventListener("change", () => { addFiles([...$("vv-file").files]); $("vv-file").value = ""; });
+$("vv-drop").addEventListener("dragover", (e) => { e.preventDefault(); $("vv-drop").classList.add("over"); });
+$("vv-drop").addEventListener("dragleave", () => $("vv-drop").classList.remove("over"));
+$("vv-drop").addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); $("vv-drop").classList.remove("over"); addFiles([...e.dataTransfer.files]); });
+function vvShow(part) { for (const id of ["vv-list", "vv-new", "vv-detail"]) $(id).hidden = id !== part; renderMedia(); }
+$("vv-new-btn").addEventListener("click", () => { vv.picked = []; $("vv-name").value = ""; $("vv-brief").value = ""; renderPicked(); vvShow("vv-new"); $("vv-name").focus(); });
+$("vv-cancel").addEventListener("click", () => vvShow("vv-list"));
+$("vv-back").addEventListener("click", () => { clearInterval(vv.timer); vvShow("vv-list"); loadVideos().catch(() => {}); });
+function vvToggle(m) {
+  const i = vv.picked.findIndex((p) => p.mediaId === m.id);
+  if (i >= 0) vv.picked.splice(i, 1);
+  else vv.picked.push(m.kind === "image" ? { mediaId: m.id, kind: "image", role: vv.picked.some((p) => p.role === "character") ? "setting" : "character" } : { mediaId: m.id, kind: "audio", role: "music", startSec: 0, volume: 1 });
+  renderMedia();
+  renderPicked();
+}
+function renderPicked() {
+  const box = $("vv-picked");
+  box.innerHTML = vv.picked.length ? "" : `<p class="hint">${esc(t("video.pick.none"))}</p>`;
+  for (const p of vv.picked) {
+    const m = vv.media.find((x) => x.id === p.mediaId);
+    if (!m) continue;
+    const row = document.createElement("div");
+    row.className = "vv-pick";
+    const roles = p.kind === "image" ? ["character", "setting", "style", "object", "other"] : ["music", "voice", "sound"];
+    row.innerHTML = `${m.kind === "image" ? "<img alt=\"\">" : "<div class=\"vv-sound\">♪</div>"}<div><div>${esc(m.name)}</div><div class="vv-row" style="margin:2px 0"><select aria-label="${esc(t("video.role"))}" data-tip="tip.video.role">${roles.map((r) => `<option value="${r}"${r === p.role ? " selected" : ""}>${esc(t(`video.role.${r}`))}</option>`).join("")}</select>${p.kind === "audio" ? `<label class="hint">${esc(t("video.start"))} <input type="number" min="0" step="0.5" value="${p.startSec}" style="width:70px" data-k="startSec"></label><label class="hint">${esc(t("video.volume"))} <input type="number" min="0" max="2" step="0.1" value="${p.volume}" style="width:60px" data-k="volume"></label>` : ""}</div></div><button type="button" class="secondary" data-tip="tip.video.unpick" aria-label="${esc(t("video.unpick"))}">×</button>`;
+    if (m.kind === "image") vvUrl(vvPath(m)).then((u) => { if (u) row.querySelector("img").src = u; });
+    row.querySelector("select").addEventListener("change", (e) => (p.role = e.target.value));
+    row.querySelectorAll("input[data-k]").forEach((inp) => inp.addEventListener("change", () => (p[inp.dataset.k] = Number(inp.value) || 0)));
+    row.querySelector("button").addEventListener("click", () => vvToggle(m));
+    box.append(row);
+  }
+}
+/** Opens Projects on the video's folder with the request written, ready to send with the model the person chooses. */
+const vvToProjects = (folder, prompt) => location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}&folder=${encodeURIComponent(folder)}&prompt=${encodeURIComponent(prompt)}`);
+$("vv-create").addEventListener("click", () => act($("vv-create"), $("vv-new-msg"), async () => {
+  const r = await api("/api/video/new", {
+    title: $("vv-name").value.trim(),
+    brief: $("vv-brief").value.trim(),
+    seconds: Number($("vv-seconds").value),
+    quality: $("vv-quality").value,
+    references: vv.picked.filter((p) => p.kind === "image").map((p) => ({ mediaId: p.mediaId, role: p.role })),
+    sounds: vv.picked.filter((p) => p.kind === "audio").map((p) => ({ mediaId: p.mediaId, role: p.role, startSec: p.startSec, volume: p.volume })),
+  });
+  vvToProjects(r.folder, r.prompt);
+}, t("video.created")));
+async function openVideo(folder) {
+  vv.current = folder;
+  vv.mark = {};
+  vvShow("vv-detail");
+  await drawVideo();
+  clearInterval(vv.timer);
+  vv.timer = setInterval(() => { if (!document.hidden && !$("vv-detail").hidden) drawVideo(true).catch(() => {}); }, 5000);
+}
+async function drawVideo(quiet) {
+  const r = await api("/api/video/info", { folder: vv.current });
+  const f = r.film;
+  $("vv-d-title").textContent = f.title;
+  if (r.video) {
+    // A new version of the video (made again after a change) is fetched again.
+    const key = `${r.video}|${f.updated}`;
+    if ($("vv-player").dataset.key !== key) { vvUrls.delete(r.video); $("vv-player").src = await vvUrl(r.video); $("vv-player").dataset.key = key; }
+    $("vv-player").hidden = false;
+  } else $("vv-player").hidden = true;
+  const run = r.run;
+  $("vv-d-state").textContent = run
+    ? run.state === "failed" ? t("video.state.failed", { error: run.error || "" })
+      : run.state === "done" ? t("video.state.done")
+      : run.state === "assembling" ? t("video.state.assembling")
+      : t("video.state.rendering", { list: run.shots.map((s) => `${s.id} ${s.framesDone}/${s.frames || "?"}`).join(" · ") })
+    : f.shots.length ? t("video.state.shots", { n: f.shots.length }) : t("video.state.empty");
+  if (quiet && document.activeElement && document.activeElement.closest && document.activeElement.closest("#vv-shots")) return;
+  const box = $("vv-shots");
+  box.innerHTML = "";
+  for (const s of f.shots) {
+    const card = document.createElement("div");
+    card.className = "vv-shot";
+    const pending = f.changes.filter((c) => c.shot === s.id && !c.done).length;
+    card.innerHTML = `<div class="vv-still" data-tip="tip.video.point">${s.preview ? "<img alt=\"\">" : `<p class="hint" style="padding:10px;color:#ccc">${esc(t("video.nopreview"))}</p>`}</div><div class="vv-row" style="margin:6px 0"><strong>${esc(s.id)}</strong> ${esc(s.title || "")} <span class="hint">${esc(t(`video.shot.${s.status || "planned"}`))}${pending ? " · " + esc(t("video.shot.pending", { n: pending })) : ""}</span></div><textarea rows="2" maxlength="4000" placeholder="${esc(t("video.change.placeholder"))}"></textarea><div class="vv-row"><button type="button" class="secondary" data-tip="tip.video.change.shot">${esc(t("video.change.shot"))}</button></div>`;
+    const still = card.querySelector(".vv-still");
+    if (s.preview) vvUrl(`${vv.current}/${s.preview}`).then((u) => { if (u) still.querySelector("img").src = u; });
+    still.addEventListener("click", (e) => {
+      const b = still.getBoundingClientRect();
+      vv.mark[s.id] = { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height };
+      still.querySelector(".vv-mark")?.remove();
+      const dot = document.createElement("span");
+      dot.className = "vv-mark";
+      dot.style.left = `${vv.mark[s.id].x * 100}%`;
+      dot.style.top = `${vv.mark[s.id].y * 100}%`;
+      still.append(dot);
+      card.querySelector("textarea").focus();
+    });
+    card.querySelector("button").addEventListener("click", () => act(card.querySelector("button"), $("vv-d-msg"), async () => {
+      const text = card.querySelector("textarea").value.trim();
+      if (!text) throw new Error("video_change_missing");
+      const c = await api("/api/video/change", { folder: vv.current, shot: s.id, text, ...(vv.mark[s.id] ? { at: vv.mark[s.id] } : {}) });
+      vvToProjects(vv.current, c.prompt);
+    }, t("video.change.sent")));
+    box.append(card);
+  }
+}
+$("vv-open").addEventListener("click", async () => { const r = await api("/api/video/info", { folder: vv.current }); vvToProjects(vv.current, r.prompt || ""); });
+$("vv-render").addEventListener("click", () => act($("vv-render"), $("vv-d-msg"), async () => { await api("/api/video/render", { folder: vv.current, placement: "mine" }); await drawVideo(); }, t("video.render.started")));
+$("vv-make").addEventListener("click", () => act($("vv-make"), $("vv-d-msg"), async () => { await api("/api/video/make", { folder: vv.current }); vvUrls.clear(); await drawVideo(); }, t("video.made")));
+$("vv-change-all-btn").addEventListener("click", () => act($("vv-change-all-btn"), $("vv-d-msg"), async () => {
+  const text = $("vv-change-all").value.trim();
+  if (!text) throw new Error("video_change_missing");
+  const c = await api("/api/video/change", { folder: vv.current, shot: null, text });
+  vvToProjects(vv.current, c.prompt);
+}, t("video.change.sent")));
 const startChat = () => { updateOccasion(); showSched(false); showSkills(false); chat = null; chatGroupForNew = null; $("chat-view").classList.remove("side"); renderChat(); renderChatHint(); $("chat-input").focus(); };
 $("chat-new").addEventListener("click", startChat);
 $("chat-nav-new").addEventListener("click", startChat);
@@ -3672,6 +3967,7 @@ window.addEventListener("scroll", hideTip, { passive: true });
   // Asked for by a link (Projects without a folder sends here, to the authorised folders).
   if (params.get("view") === "panel") view = "panel";
   if (params.get("view") === "chat") view = "chat";
+  if (params.get("view") === "video") view = "video";
   showView(view);
   // A command of Projects ("/usage", "/groups"…) opens the part of the panel it is about.
   if (params.get("view") === "panel") setTimeout(() => openSection(params.get("section") || "folders.title"), 300);

@@ -6,7 +6,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ApiError, CoordinatorClient, isGitHubRepo } from "./client.js";
 import { logoutComputer, restartRunningAgent, startDeviceLogin, waitDeviceLogin } from "./devicelogin.js";
-import { bitpullHome } from "./config.js";
+import { bitpullHome, refreshConfig } from "./config.js";
 import { APP_ACTIONS, mcpNeedsApproval, type AppAction } from "./actions.js";
 import { doctor } from "./doctor.js";
 import { GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
@@ -30,6 +30,8 @@ import {
   githubFiles,
   GITHUB_NOTE,
   runJob,
+  jobStatus,
+  cancelJobs,
   searchRepos,
   ToolError,
   type AgentContext,
@@ -228,9 +230,15 @@ export const MCP_GROUPS: McpGroup[] = [
   },
   {
     tool: "bitpull_jobs",
-    about: "Large files of jobs (run them with run_job, follow them with job_status), and Blender renders on other computers' graphics cards (render_plan, then render).",
+    about: "Jobs started with run_job (follow them with job_status, stop them with cancel_job), their large files, and Blender renders (render_plan, then render): on your own computers for free (Macs too, with Rosetta or the Blender installed there), or on other people's processors or graphics cards for credits.",
     notes: "To render a Blender scene: render_plan first and show the person its text (frames, where it runs, the most it may cost), then render with the same arguments: the person approves it with a click in the BitPull app.",
-    old: ["bitpull_file_limits", "save_job_files", "bitpull_render_plan", "bitpull_render", "bitpull_render_status", "bitpull_render_stop"],
+    old: ["bitpull_file_limits", "save_job_files", "bitpull_cancel_job", "bitpull_render_plan", "bitpull_render", "bitpull_render_status", "bitpull_render_stop"],
+  },
+  {
+    tool: "bitpull_video",
+    about: "Videos like the short \"Keep Warm\" (everything built in Blender by code you write) from the person's description and their own images and sounds, kept in a media library that every video can use; rendered free on their computers and put together into one MP4.",
+    notes: "Start with video_new (or videos to see the library), then open the folder and follow the make-film skill: plan the shots in film.json, build them, show one preview still per shot, render with video_render when the person agrees. A change on one shot: video_change, then change and render only that shot.",
+    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
   },
   {
     tool: "bitpull_repos",
@@ -351,6 +359,8 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   // Every tool, by its old name; placed alone or in a group at the end.
   const defs = new Map<string, { def: ToolDef; handler: ToolHandler; gated?: "always" | "exposes" }>();
   const def = (name: string, d: ToolDef, handler: ToolHandler) => void defs.set(name, { def: d, handler });
+  /** Why the last login started here did not complete, for bitpull_status. */
+  let lastLoginError: string | null = null;
 
   // ---- configure BitPull on this computer (the user's own AI acting for the user) ----------
 
@@ -391,14 +401,23 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "bitpull_status",
     {
-      description: "State of BitPull on this computer: account, credits, lending on/off and why, lending rules, what this computer offers, connected network, authorised folders.",
+      description: "State of BitPull on this computer: account, credits, lending on/off and why, lending rules, what this computer offers, connected network, authorised folders. `assistantLogin` says whether the login THIS assistant's tools use works now (checked with BitPull); when it is false, use bitpull_login.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
     () =>
       run(async () => {
-        const s = await control(ctx, "/api/status");
+        // The app and this server each hold a login: the one the tools here use is checked for real (2026-12-08),
+        // so the state never says "logged in" while run_job answers "Not logged in".
+        const mine = ctx.config.token ? await ctx.client.me().then((me) => ({ loggedIn: true as const, account: me.email }), (err) => (err instanceof ApiError && err.status === 401 ? { loggedIn: false as const, why: "session_ended" } : { loggedIn: null, why: "bitpull_unreachable" })) : { loggedIn: false as const, why: "not_logged_in" };
+        const assistantLogin = { ...mine, ...(lastLoginError ? { lastLoginProblem: lastLoginError } : {}), ...(mine.loggedIn === false ? { fix: "Call bitpull_login and show the person the link and code to approve." } : {}) };
+        const s = await control(ctx, "/api/status").catch((err) => {
+          if (err instanceof ToolError) return null;
+          throw err;
+        });
+        if (!s) return { assistantLogin, app: "The BitPull app is not running on this computer: lending and the app's state are not available." };
         return {
+          assistantLogin,
           account: s.me ? { email: s.me.email, plan: s.me.plan, balance: s.me.balance } : null,
           online: s.node.online,
           lending: { rules: s.lending, allowedNow: s.lendingNow, worker: s.node.worker, offers: s.capacity, cacheCopies: s.cacheMax },
@@ -585,7 +604,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     "run_job",
     {
       description:
-        "Run a command in a sandbox on one of the person's own network computers if one is free, otherwise on another BitPull user's computer (encrypted on the way, no network, isolated, deleted afterwards; the computer that runs it can read the job, so use placement mine for private data). Put small input files in `inputs` (path -> base64). For large files of any kind (video, datasets, archives…) use `files` (path in the job -> file on this computer, inside a folder the person authorised): they are encrypted here and sent directly, with no fixed size limit; call bitpull_jobs with action file_limits first to see how much one job can carry right now. Files written to /work/out come back in the result; large ones are saved into `outputFolder`. Prefer several smaller jobs to one huge job when the work can be divided (one file or one segment per job): the result is the same and the parts run in parallel on several computers. Everything is deleted from the computer that ran the job as soon as the result is delivered. Costs BitPull credits.",
+        "Run a command in a sandbox on one of the person's own network computers if one is free, otherwise on another BitPull user's computer (encrypted on the way, no network, isolated, deleted afterwards; the computer that runs it can read the job, so use placement mine for private data). Put small input files in `inputs` (path -> base64). For large files of any kind (video, datasets, archives…) use `files` (path in the job -> file on this computer, inside a folder the person authorised): they are encrypted here and sent directly, with no fixed size limit; call bitpull_jobs with action file_limits first to see how much one job can carry right now. The job runs in /work: an input at 'in/x.blend' (relative path) is /work/in/x.blend. Files written to /work/out are saved into `outputFolder` (a folder inside an authorised one, made if missing); without it they are only listed. The image's system (amd64, arm64) is read from its registry and the job goes only to a computer that runs it (Macs run amd64 images with Rosetta). For an image whose start script needs root (s6-overlay, /init), pass entrypoint '' (empty) and the program itself in command. The answer says outcome succeeded or failed and why (out of memory, exit code, computer asleep): status 'done' alone does not mean it worked. Stop jobs with bitpull_jobs action cancel_job. Prefer several smaller jobs to one huge job when the work can be divided (one file or one segment per job): the result is the same and the parts run in parallel on several computers. Everything is deleted from the computer that ran the job as soon as the result is delivered. Costs BitPull credits.",
       inputSchema: {
         image: z.string().describe("Public container image, e.g. python:3.12-slim"),
         command: z.array(z.string()).min(1),
@@ -598,7 +617,8 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
         deterministic: z.boolean().optional().describe("True if the same inputs always give the same output"),
         placement: Placement,
         files: z.record(z.string(), z.string()).optional().describe("Large input files: path inside the job -> absolute path on this computer (inside an authorised folder)"),
-        outputFolder: z.string().optional().describe("Authorised folder where large results are saved (then deleted from BitPull's store)"),
+        outputFolder: z.string().optional().describe("Folder for the results (/work/out): inside an authorised folder, made if missing. Every result file is saved there, small ones too."),
+        entrypoint: z.string().max(200).optional().describe('Replaces the image\'s entrypoint; "" removes it (images with s6-overlay /init, which needs root). Then command is the full program and its arguments.'),
         wait: z.boolean().optional().describe("Wait for the result (default true; up to 2 minutes, or 6 hours when large files are sent)"),
       },
       annotations: { openWorldHint: true },
@@ -619,7 +639,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "save_job_files",
     {
-      description: "Save the large results of a finished job into a new folder bitpull-job-<id> inside an authorised folder (existing files are never replaced). They are then deleted from BitPull's store and exist only on this computer.",
+      description: "Save every result file of a finished job (small and large) into a new folder bitpull-job-<id> inside the given folder (inside an authorised one, made if missing; existing files are never replaced). Large ones are then deleted from BitPull's store and exist only on this computer.",
       inputSchema: { jobId: z.string().uuid(), folder: z.string() },
       annotations: { openWorldHint: true },
     },
@@ -651,11 +671,22 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "job_status",
     {
-      description: "Status and result of a job started with run_job.",
-      inputSchema: { jobId: z.string().uuid() },
+      description:
+        "Status and result of a job started with run_job: outcome (waiting, running, succeeded, failed) and the problem in plain words; while it waits, why (what each of your computers lacks); while it runs, on which computer, its phase (pulling_image, running, sending_results), when it last reported and its last output lines. With outputFolder, a finished job's result files are saved there (made if missing, inside an authorised folder).",
+      inputSchema: { jobId: z.string().uuid(), outputFolder: z.string().optional().describe("Save the finished job's result files here") },
       annotations: { readOnlyHint: true },
     },
-    ({ jobId }) => run(async () => openJob(ctx, await ctx.client.getJob(jobId))),
+    ({ jobId, outputFolder }) => run(() => jobStatus(ctx, jobId, outputFolder)),
+  );
+
+  def(
+    "bitpull_cancel_job",
+    {
+      description: "Stop jobs started with run_job (one or more ids): a waiting job never starts; a running one stops on its computer within 30 seconds (time already used on someone else's computer is paid).",
+      inputSchema: { jobIds: z.array(z.string().uuid()).min(1).max(50) },
+      annotations: { destructiveHint: true },
+    },
+    ({ jobIds }) => run(() => cancelJobs(ctx, jobIds)),
   );
 
   // ---- proprietary models offered by BitPull through the providers' official APIs ----------
@@ -690,7 +721,12 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
             await ctx.save();
             await restartRunningAgent();
           })
-          .catch(() => undefined)
+          .then(() => {
+            lastLoginError = null;
+          })
+          .catch((err) => {
+            lastLoginError = `The login was not completed: ${(err as Error).message}`.slice(0, 300);
+          })
           .finally(() => (pendingLogin = null));
         return {
           loggedIn: false,
@@ -941,11 +977,19 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     placed.add(name);
     return t;
   };
+  // This server may run for days beside the app: before each call it reads what the app or another process wrote
+  // to the settings (a new login, lending rules), so it never acts with an old token (2026-12-08).
+  const fresh = async () => {
+    const { token, coordinatorUrl } = ctx.config;
+    if (!(await refreshConfig(ctx.config).catch(() => false))) return;
+    if (ctx.config.token !== token || ctx.config.coordinatorUrl !== coordinatorUrl) ctx.client = new CoordinatorClient(ctx.config.coordinatorUrl, ctx.config.token);
+  };
   for (const name of MCP_STANDALONE) {
     const t = take(name);
-    server.registerTool(name, t.def, (args: any, extra: any) => {
+    server.registerTool(name, t.def, async (args: any, extra: any) => {
       // Anonymous usage statistics, if the person turned them on: only the tool's name is counted.
       countUse(ctx, `mcp:${name}`);
+      await fresh();
       return t.handler(args, extra);
     });
   }
@@ -979,6 +1023,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
         if (!parsed.success) return { ...text(inputError(group.tool, action, parsed.error, rest)), isError: true };
         // Counted under the old tool's name, so the statistics stay comparable.
         countUse(ctx, `mcp:${e.old}`);
+        await fresh();
         return e.handler(parsed.data, extra);
       },
     );

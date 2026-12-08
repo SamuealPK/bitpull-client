@@ -115,6 +115,10 @@ export interface Capacity {
   containerGpu?: boolean;
   /** Whether other people's container jobs may run here: false with plain Docker sharing a Linux kernel (0.1.61). */
   communityContainers?: boolean;
+  /** Image systems the sandbox runs, natively or emulated (0.1.62). */
+  platforms?: ("linux/amd64" | "linux/arm64")[];
+  /** Blender installed here, for the owner's own renders without a container (0.1.62). */
+  nativeBlender?: string;
 }
 
 export type Placement = "auto" | "mine";
@@ -207,6 +211,10 @@ export interface JobView {
   finishedAt: string | null;
   /** While a rented GPU starts for this question: its six steps (servers from 2026-11-28). */
   startup?: RentedStartup;
+  /** Where it runs now: computer, phase, last report, last output encrypted with the job's key (2026-12-08). */
+  runs?: { computer: string; mine: boolean; phase: string | null; since: string; lastSeen: string | null; progress?: string }[];
+  /** Why a queued job waits, in plain words (2026-12-08). */
+  waiting?: string;
 }
 
 export type RentedStep = "waiting" | "machine" | "image" | "model" | "loading" | "joining";
@@ -699,7 +707,11 @@ export class CoordinatorClient {
   claimJob(nodeId: string, boxKey: string, only?: "inference") {
     return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey, ...(only ? { only } : {}) });
   }
-  reportJob(jobId: string, body: { nodeId: string; ok: boolean; result?: string; commitment?: string; usage?: Record<string, number>; error?: string }) {
+  /** The computer running a job: still at it, its phase, the last output encrypted with the job's key (0.1.62). */
+  jobProgress(jobId: string, nodeId: string, phase: string, progress?: string) {
+    return this.call<{ continue: boolean }>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/progress`, { nodeId, phase, ...(progress ? { progress } : {}) });
+  }
+    reportJob(jobId: string, body: { nodeId: string; ok: boolean; result?: string; commitment?: string; usage?: Record<string, number>; error?: string }) {
     return this.call<{ ok: true }>("POST", `/v1/jobs/${encodeURIComponent(jobId)}/result`, body);
   }
   models() {

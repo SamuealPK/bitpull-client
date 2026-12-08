@@ -11,7 +11,10 @@ import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
-import { BLENDER_IMAGE_REPO, communitySafe, containerGpuWorks, dockerCreateArgs, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, PROBE_IMAGE, sandboxArgs, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
+import { BLENDER_IMAGE_REPO, communitySafe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { installedBlender } from "./blenderlocal.js";
+import { RENDER_SCRIPT } from "./renderscript.js";
 import type { AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -173,7 +176,14 @@ export async function ollamaModels(ollamaUrl: string): Promise<string[]> {
   }
 }
 
+/** Memory left to Docker's own virtual machine, beside the job. */
+const DOCKER_MEMORY_MARGIN_MB = 384;
+
 export async function detectCapacity(rules: LendingRules, ollamaUrl: string, sandbox: Sandbox | null): Promise<Capacity> {
+  // What jobs can really get: never more than Docker's virtual machine has (2026-12-08: 2 GB on a Windows PC while
+  // BitPull offered 6, and every render was killed while saving its image).
+  const dockerMb = rules.containers && sandbox?.cli === "docker" ? await dockerMemoryMb() : null;
+  const blender = await installedBlender().catch(() => null);
   // Models are offered only while the lender's daily/weekly/monthly AI limits are not reached,
   // and only if their licence allows serving them to others.
   const serving = rules.serveModels && !(await aiLimitReached(rules.aiLimits));
@@ -182,7 +192,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   const room = free === null ? 0 : Math.max(0, Math.floor((free - MIN_FREE_DISK_BYTES) / 1024 / 1024));
   return {
     cpus: Math.min(rules.maxCpus, cpus().length),
-    memoryMb: Math.min(rules.maxMemoryMb, Math.floor(totalmem() / 1024 / 1024 / 2)),
+    memoryMb: Math.min(rules.maxMemoryMb, Math.floor((totalmem() / 1024 / 1024) * LENDABLE_MEMORY_SHARE), dockerMb ? Math.max(0, dockerMb - DOCKER_MEMORY_MARGIN_MB) : Number.POSITIVE_INFINITY),
     // No limit unless the person set one: what the disk can spare above the 5 GB that always stay free.
     diskMb: rules.maxDiskGb ? Math.min(rules.maxDiskGb * 1024, room) : room,
     gpu: rules.gpu,
@@ -192,6 +202,9 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     isolation: sandbox?.isolation ?? "container",
     // Plain Docker on Linux: other people's container jobs never come here, only the owner's own (2026-12-07).
     communityContainers: rules.containers && communitySafe(sandbox),
+    // Image systems it runs (its own, and amd64 with Rosetta on a Mac), and Blender for its owner's renders (2026-12-08).
+    ...(rules.containers && sandbox ? { platforms: (await sandboxPlatforms(sandbox).catch(() => [nativePlatform()])) as Capacity["platforms"] } : {}),
+    ...(blender ? { nativeBlender: blender.version } : {}),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
     ...(rules.containers && sandbox && rules.gpu !== "none" ? { containerGpu: await containerGpuWorks(sandbox, rules.gpu) } : {}),
   };
@@ -286,9 +299,16 @@ export function containerJobFrom(job: Pick<ClaimedJob, "spec" | "timeoutSec"> & 
   if (typeof files !== "object" || Array.isArray(files) || Object.values(files).some((v) => typeof v !== "string")) throw new Error("bad_job: invalid input files");
   const gpu = String(job.spec?.gpu ?? "none");
   const large = largeFilesFrom(secret.files, job.files ?? {});
+  if (secret.entrypoint !== undefined && !safeEntrypoint(secret.entrypoint)) throw new Error("bad_job: entrypoint not allowed");
+  // An image made only for another system runs emulated (Rosetta on a Mac); the coordinator sent it here because
+  // this computer said it can.
+  const platforms = Array.isArray(job.spec?.platforms) ? (job.spec.platforms as unknown[]).filter((p): p is string => p === "linux/amd64" || p === "linux/arm64") : [];
+  const platform = platforms.length && !platforms.includes(nativePlatform()) ? platforms[0] : undefined;
   return {
     image,
     command: command as string[],
+    ...(platform ? { platform } : {}),
+    ...(typeof secret.entrypoint === "string" ? { entrypoint: secret.entrypoint } : {}),
     inputs: files as Record<string, string>,
     ...(large.length ? { largeFiles: large } : {}),
     cpus: Math.min(Number(job.spec?.cpus) || 1, rules.maxCpus),
@@ -298,9 +318,19 @@ export function containerJobFrom(job: Pick<ClaimedJob, "spec" | "timeoutSec"> & 
   };
 }
 
+export type JobPhase = "pulling_image" | "starting" | "running" | "sending_results";
+
 export interface ContainerJob {
   image: string;
   command: string[];
+  /** The image's system to run, when it is not this computer's own (emulated). */
+  platform?: string;
+  /** Replaces the image's entrypoint ("" removes it). */
+  entrypoint?: string;
+  /** Told when the job moves on (downloading the image, running, sending results). */
+  onPhase?: (phase: JobPhase) => void;
+  /** Each piece of the job's output as it comes. */
+  onOutput?: (chunk: Buffer) => void;
   inputs?: Record<string, string>;
   cpus: number;
   memoryMb: number;
@@ -404,8 +434,10 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
   try {
     // Downloading the image is not part of the job: it is not billed to the requester.
     // Another person's job runs only a public image downloaded anonymously, by its exact id.
-    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own });
+    spec.onPhase?.("pulling_image");
+    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own, platform: spec.platform });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
+    spec.onPhase?.("starting");
     const probe = await ensureImage(sandbox, PROBE_IMAGE, undefined, { own: true });
     if (!probe.ok) return { ok: false, usage: {}, error: pullError(probe.error) };
     await docker(["volume", "create", volume]);
@@ -430,10 +462,11 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     const started = Date.now();
     const stdout = capped();
     const stderr = capped();
+    spec.onPhase?.("running");
     const exitCode = await new Promise<number>((resolve, reject) => {
       const child = spawn("docker", ["start", "-a", name], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-      child.stdout.on("data", (c: Buffer) => stdout.push(c));
-      child.stderr.on("data", (c: Buffer) => stderr.push(c));
+      child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
+      child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
       const kill = () => spawn("docker", ["kill", name], { stdio: "ignore", windowsHide: true });
       const timer = setTimeout(kill, spec.timeoutSec * 1000);
       guard.dog = diskWatchdog(kill);
@@ -448,17 +481,20 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     const seconds = (Date.now() - started) / 1000;
     if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
     if (guard.dog?.state.exceeded) return { ok: false, usage: { seconds }, error: "bad_job: the disk of this computer is almost full" };
+    spec.onPhase?.("sending_results");
+    // Killed because it used all its memory: said in the result, with the limit it had (2026-12-08).
+    const oom = exitCode !== 0 && (await dockerOomKilled(name)) ? { oomKilled: true, memoryLimitMb: spec.memoryMb } : {};
     // The output folder lands on this computer's real disk: it is copied only if the disk can spare it.
     const [outKb, free] = await Promise.all([volumeKb(volume, "/work/out"), freeDiskBytes()]);
     if (outKb === null || (free !== null && outKb * 1024 > free - MIN_FREE_DISK_BYTES)) {
-      return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), outputs: {} }, usage: { seconds } };
+      return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), outputs: {}, ...oom }, usage: { seconds } };
     }
     outDir = await mkdtemp(join(await jobRoot(), "out-"));
     // The Docker command line writes the copy here itself: no folder is shared with the container.
     await docker(["cp", `${name}:/work/out/.`, outDir]).catch(() => undefined);
     return {
       ok: true,
-      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(outDir, spec.largeOutput)) },
+      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...oom, ...(await collectOutputs(outDir, spec.largeOutput)) },
       usage: { seconds },
     };
   } catch (err) {
@@ -490,16 +526,18 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     await chmod(workdir, 0o1777);
     await chmod(join(workdir, "out"), 0o777);
 
-    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own });
+    spec.onPhase?.("pulling_image");
+    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own, platform: spec.platform });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
     // Downloading the image is not part of the job: it is not billed to the requester.
     started = Date.now();
     const stdout = capped();
     const stderr = capped();
+    spec.onPhase?.("running");
     const exitCode = await new Promise<number>((resolve, reject) => {
       const child = spawn(sandbox.cli, sandboxArgs(sandbox, name, workdir, { ...spec, image: pulled.ref }), { stdio: ["ignore", "pipe", "pipe"] });
-      child.stdout.on("data", (c: Buffer) => stdout.push(c));
-      child.stderr.on("data", (c: Buffer) => stderr.push(c));
+      child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
+      child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
       const kill = () => spawn(sandbox.cli, killArgs(sandbox, name), { stdio: "ignore" });
       const timer = setTimeout(kill, spec.timeoutSec * 1000);
       guard.dog = diskWatchdog(kill);
@@ -516,9 +554,12 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     if (guard.dog?.state.exceeded) return { ok: false, usage: { seconds }, error: "bad_job: the disk of this computer is almost full" };
     // Exit code 125: the sandbox itself failed (image not found, bad options). Not a result.
     if (exitCode === 125) return { ok: false, usage: { seconds }, error: `sandbox_error: ${stderr.text().slice(0, 500)}` };
+    spec.onPhase?.("sending_results");
+    // Apple Container cannot say why a job's machine stopped it: 137 is a kill, most often for memory.
+    const killed = exitCode === 137 ? { killed: true, memoryLimitMb: spec.memoryMb } : {};
     return {
       ok: true,
-      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(join(workdir, "out"), spec.largeOutput)) },
+      result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...killed, ...(await collectOutputs(join(workdir, "out"), spec.largeOutput)) },
       usage: { seconds },
     };
   } finally {
@@ -526,6 +567,73 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     await rm(workdir, { recursive: true, force: true });
   }
 }
+
+/**
+ * The frames of one of the owner's own render parts, from BitPull's render command: the only job ever run without a
+ * container, and only with the Blender installed here, BitPull's own script and the scene's scripts switched off.
+ */
+export function nativeRenderRange(secret: Record<string, unknown>): { start: number; end: number; device?: string } | null {
+  const { image, command } = secret;
+  if (typeof image !== "string" || !image.startsWith(`${BLENDER_IMAGE_REPO}:`) || !Array.isArray(command)) return null;
+  const head = ["blender", "-b", "--factory-startup", "/work/scene.blend", "-P", "/opt/bitpull/render.py", "--"];
+  if (!head.every((h, i) => command[i] === h)) return null;
+  const rest = command.slice(head.length);
+  const n = (name: string) => {
+    const i = rest.indexOf(name);
+    const v = i >= 0 ? Number(rest[i + 1]) : Number.NaN;
+    return Number.isInteger(v) && v >= -1_000_000 && v <= 1_000_000 ? v : null;
+  };
+  const start = n("--start");
+  const end = n("--end");
+  if (start === null || end === null || end < start) return null;
+  const device = rest.includes("--device") ? String(rest[rest.indexOf("--device") + 1]) : undefined;
+  if (device !== undefined && device !== "cpu" && device !== "auto") return null;
+  if (rest.some((a) => typeof a !== "string" || !/^(--start|--end|--device|-?\d+|cpu|auto)$/.test(a))) return null;
+  return { start, end, ...(device ? { device } : {}) };
+}
+
+/** Renders one of the owner's own render parts with the Blender installed on this computer (Metal on a Mac). */
+async function runNativeRender(spec: ContainerJob, blender: string, range: { start: number; end: number; device?: string }, signal: AbortSignal): Promise<JobOutcome> {
+  const workdir = await mkdtemp(join(await jobRoot(), "render-"));
+  try {
+    spec.onPhase?.("pulling_image");
+    if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(workdir);
+    const scene = join(workdir, "scene.blend");
+    const script = join(workdir, "bitpull-render.py");
+    await writeFile(script, RENDER_SCRIPT);
+    const out = join(workdir, "out");
+    await mkdir(out, { recursive: true });
+    spec.onPhase?.("running");
+    const started = Date.now();
+    const stdout = capped();
+    const stderr = capped();
+    const args = ["-b", "--factory-startup", "--disable-autoexec", scene, "-P", script, "--", "--start", String(range.start), "--end", String(range.end), "--out", out, ...(range.device ? ["--device", range.device] : [])];
+    const exitCode = await new Promise<number>((resolve, reject) => {
+      const child = spawn(blender, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, cwd: workdir });
+      child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
+      child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
+      const kill = () => child.kill("SIGKILL");
+      const timer = setTimeout(kill, spec.timeoutSec * 1000);
+      signal.addEventListener("abort", kill, { once: true });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve(code ?? -1);
+      });
+    });
+    const seconds = (Date.now() - started) / 1000;
+    if (signal.aborted) return { ok: false, usage: { seconds }, error: "stopped_by_owner" };
+    spec.onPhase?.("sending_results");
+    return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ranWith: "installed Blender", ...(await collectOutputs(out, spec.largeOutput)) }, usage: { seconds } };
+  } finally {
+    await rm(workdir, { recursive: true, force: true });
+  }
+}
+
+/** How often the computer running a job tells BitPull it is still at it. */
+const BEAT_MS = 30_000;
+/** Output kept to show the requester while the job runs. */
+const TAIL_CHARS = 2500;
 
 /** Waits for the requester to hand over the job key, sealed to this node's key. */
 async function waitForKey(ctx: AgentContext, jobId: string, signal: AbortSignal, waitMs = KEY_WAIT_MS): Promise<Buffer | null> {
@@ -539,13 +647,46 @@ async function waitForKey(ctx: AgentContext, jobId: string, signal: AbortSignal,
 }
 
 /** Runs one claimed job end to end: key, decryption, sandbox or model, encrypted result. */
-export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sandbox | null, signal: AbortSignal, keyWaitMs = KEY_WAIT_MS) {
-  const key = await waitForKey(ctx, job.jobId, signal, keyWaitMs);
-  if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: signal.aborted ? "stopped_by_owner" : "key_timeout" });
+export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sandbox | null, outerSignal: AbortSignal, keyWaitMs = KEY_WAIT_MS) {
+  const key = await waitForKey(ctx, job.jobId, outerSignal, keyWaitMs);
+  if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: outerSignal.aborted ? "stopped_by_owner" : "key_timeout" });
   let outcome: JobOutcome;
   // The job must not be cut by the computer going to sleep (it would be lost and counted against
   // this computer's reliability): stay awake until it ends, if the owner allows it.
   const release = ctx.config.lending.keepAwake !== false ? preventSleep() : () => {};
+  // Every 30 s: "still at it", the phase and the last output (encrypted with the job's key, 2026-12-08). The
+  // requester can stop the job; a gap much longer than 30 s means this computer slept, and the result says so.
+  const local = new AbortController();
+  const passAbort = () => local.abort();
+  outerSignal.addEventListener("abort", passAbort, { once: true });
+  const signal = local.signal;
+  let phase: JobPhase = "starting";
+  let tail = "";
+  let canceled = false;
+  let slept = 0;
+  let lastTick = Date.now();
+  const beat = async () => {
+    const now = Date.now();
+    if (now - lastTick > BEAT_MS * 3) slept += (now - lastTick - BEAT_MS) / 1000;
+    lastTick = now;
+    const progress = tail ? encryptJson(key, { tail, at: new Date().toISOString() }) : undefined;
+    const r = await ctx.client.jobProgress(job.jobId, ctx.config.nodeId, phase, progress).catch(() => null);
+    if (r && r.continue === false) {
+      canceled = true;
+      local.abort();
+    }
+  };
+  const beats = job.kind === "container" ? setInterval(() => void beat(), BEAT_MS) : null;
+  const track = (s: ContainerJob) => {
+    s.onPhase = (p) => {
+      phase = p;
+      void beat();
+    };
+    s.onOutput = (c) => {
+      tail = (tail + c.toString("utf8")).slice(-TAIL_CHARS);
+    };
+  };
+  if (beats) void beat();
   try {
     const secret = decryptJson<Record<string, unknown>>(key, job.payload);
     // What the coordinator checked and bills always wins over the requester's encrypted part.
@@ -572,7 +713,17 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
         const sha256 = await uploadFile(key, file, created);
         return { path, id: created.id, bytes, partBytes: created.partBytes, sha256 };
       };
-      outcome = sandbox ? await runContainer(safe, sandbox, signal) : { ok: false, usage: {}, error: "no_sandbox" };
+      track(safe);
+      // The owner's own render part, on a computer with Blender installed: with that Blender (its graphics card on a
+      // Mac, where Blender has no Linux build for the container), never someone else's job (2026-12-08).
+      const range = job.mine === true && job.spec?.native === "blender" ? nativeRenderRange(secret) : null;
+      const blender = range ? await installedBlender().catch(() => null) : null;
+      const nativeFirst = !!blender && (platform() === "darwin" || !sandbox);
+      outcome = range && blender && nativeFirst
+        ? await runNativeRender(safe, blender.path, range, signal)
+        : sandbox
+          ? await runContainer(safe, sandbox, signal)
+          : { ok: false, usage: {}, error: "no_sandbox" };
     } else {
       const limit = job.own ? null : await aiLimitReached(ctx.config.lending.aiLimits);
       outcome = limit
@@ -585,7 +736,12 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     outcome = { ok: false, usage: {}, error: message.startsWith("bad_job") ? message : `bad_payload: ${message}` };
   } finally {
     release();
+    if (beats) clearInterval(beats);
+    outerSignal.removeEventListener("abort", passAbort);
   }
+  if (canceled) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "canceled_by_requester" }).catch(() => undefined);
+  // The computer slept during the job: said in the result, so nobody wonders why it took so long.
+  if (outcome.ok && slept > 60 && outcome.result && typeof outcome.result === "object") outcome.result = { ...(outcome.result as object), computerSleptSeconds: Math.round(slept) };
   if (!outcome.ok) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: outcome.error });
   return ctx.client.reportJob(job.jobId, {
     nodeId: ctx.config.nodeId,

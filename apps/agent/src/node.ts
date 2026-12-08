@@ -1,4 +1,5 @@
 import { checkWindow } from "./lendwindow.js";
+import { appVersion } from "./updatenote.js";
 import { managedOllama, managedOllamaExe } from "./ollama.js";
 import { officialOllama } from "./setup.js";
 import { setUpVoice } from "./voice.js";
@@ -164,7 +165,23 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     setInterval(() => void skillsTick(), 12 * 3600_000).unref();
   }
   const timer = setInterval(tick, opts.heartbeatMs ?? 30_000);
-  const worker = startWorker(ctx, { pollMs: opts.workerPollMs, sandbox });
+  // Windows, once per app version: Docker gets the memory jobs need before this computer takes any (2026-12-08).
+  let dockerReady = false;
+  void import("./dockermemory.js")
+    .then(({ fixDockerMemory }) => fixDockerMemory(ctx.config, appVersion()))
+    .then(async (state) => {
+      if (state) {
+        ctx.config.dockerMemory = state;
+        await ctx.save();
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => (dockerReady = true));
+  const worker = startWorker(ctx, {
+    pollMs: opts.workerPollMs,
+    sandbox,
+    rules: async () => (dockerReady ? lendingAllowed(ctx.config.lending) : { ok: false, reason: "docker_setup" }),
+  });
   void slots.then((n) => worker.setInferenceSlots(n));
   status.worker = worker.status;
 

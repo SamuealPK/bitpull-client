@@ -39,7 +39,7 @@ import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forge
 import { createSite, figmaUrl } from "./sitekit.js";
 import { cleanEnv } from "./projects.js";
 import { createReadStream } from "node:fs";
-import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { Drops, MAX_DROP_FILE_BYTES } from "./drops.js";
 import { TerminalFiles } from "./termfiles.js";
 import { expandSkill, listSkills, skillLabel, SkillTrustError, trustSkill } from "./quick.js";
@@ -88,8 +88,19 @@ import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
+import { addMedia, askChange, createFilm, filmFolder, filmStatus, listFilms, listMedia, makeVideo, MEDIA_DIR, removeMedia, renderFilm, updateMedia, VIDEOS_DIR, viewableFile } from "./films.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
-const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional() }).strict();
+const VideoNew = z.object({
+  title: z.string().min(1).max(80),
+  brief: z.string().min(1).max(8000),
+  references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
+  sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() })).max(20).optional(),
+  seconds: z.number().min(2).max(600).optional(),
+  quality: z.enum(["draft", "hd", "full-hd"]).optional(),
+});
+const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional() });
+const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(["mine", "auto"]).optional(), maxCredits: z.number().positive().max(100_000).optional() });
+const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(["mine", "auto"]).optional() }).strict();
 import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
@@ -230,6 +241,14 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     return { real, folders: ctx.config.folders };
   };
   const allowedHost = (h: string | undefined) => h === `127.0.0.1:${boundPort}` || h === `localhost:${boundPort}`;
+  /** The media library and the videos folder, authorised once: the AI reads the images and writes the videos there. */
+  const ensureVideoFolders = async () => {
+    for (const dir of [MEDIA_DIR(), VIDEOS_DIR()]) {
+      await mkdir(dir, { recursive: true });
+      const real = await realpath(dir);
+      if (!ctx.config.folders.includes(real)) await addFolder(real);
+    }
+  };
 
   // Answers a phone asked for, by the name its page gave them: so the phone can stop one later.
   const chatTurns = new Map<string, AbortController>();
@@ -318,6 +337,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         cacheMax: ctx.config.cacheMax,
         answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES,
         lending: ctx.config.lending,
+        lendingOnNotice: !!ctx.config.lendingOnNotice,
+        dockerMemory: ctx.config.dockerMemory ?? null,
         fileLimits,
         lendingNow,
         ...local,
@@ -356,6 +377,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       ctx.config.folders = ctx.config.folders.filter((f) => f !== b.path);
       await ctx.save();
       return { folders: ctx.config.folders };
+    },
+    /** The notice "lending is on" was read (or lending turned off from it): it is not shown again. */
+    "POST /api/lending/notice-seen": async (b) => {
+      ctx.config.lendingOnNotice = false;
+      if (b.turnOff === true) ctx.config.lending = { ...ctx.config.lending, enabled: false };
+      await ctx.save();
+      return { ok: true, enabled: ctx.config.lending.enabled };
     },
     "POST /api/settings": async (b) => {
       const s = Settings.parse(b);
@@ -590,7 +618,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // ---- Blender renders on BitPull (render.ts, 2026-12-06) ----
     "POST /api/render/plan": async (b) => {
       const plan = await planRender(ctx, RenderInput.parse(b));
-      return { text: planText(plan), plan: { file: plan.file, frames: plan.frames, parts: plan.parts.length, gpu: plan.gpu, where: plan.where, computers: plan.computers, price: plan.price, maxCredits: plan.maxCredits, secondsPerFrame: plan.secondsPerFrame, outputDir: plan.outputDir, warnings: plan.warnings } };
+      return { text: planText(plan), plan: { file: plan.file, frames: plan.frames, parts: plan.parts.length, gpu: plan.gpu, placement: plan.placement, where: plan.where, ownComputers: plan.ownComputers, computers: plan.computers, memoryMb: plan.memoryMb, price: plan.price, maxCredits: plan.maxCredits, secondsPerFrame: plan.secondsPerFrame, outputDir: plan.outputDir, warnings: plan.warnings } };
     },
     "POST /api/render/start": async (b) => {
       const plan = await planRender(ctx, RenderInput.parse(b));
@@ -1199,6 +1227,45 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await addFolder(p.folder);
       return p;
     },
+    // ---- videos from a description and the person's images and sounds (films.ts, 2026-12-08) ----
+    "GET /api/video": async () => ({ videos: await listFilms(), media: await listMedia(), mediaDir: MEDIA_DIR(), videosDir: VIDEOS_DIR() }),
+    /** A file the person dropped or chose on the page: always theirs to add. */
+    "POST /api/video/media/upload": async (b) => {
+      const item = await addMedia(ctx, { data: String(b.data ?? ""), fileName: String(b.fileName ?? ""), name: typeof b.name === "string" ? b.name : undefined, note: typeof b.note === "string" ? b.note : undefined }, { chosenByPerson: true });
+      await ensureVideoFolders();
+      return item;
+    },
+    /** A file on this computer, inside an authorised folder (what an AI may add). */
+    "POST /api/video/media/add": async (b) => {
+      const item = await addMedia(ctx, { path: String(b.path ?? ""), name: typeof b.name === "string" ? b.name : undefined, note: typeof b.note === "string" ? b.note : undefined });
+      await ensureVideoFolders();
+      return item;
+    },
+    "POST /api/video/media/update": async (b) => updateMedia(String(b.id ?? ""), { name: typeof b.name === "string" ? b.name : undefined, note: typeof b.note === "string" ? b.note : undefined }),
+    "POST /api/video/media/remove": async (b) => removeMedia(String(b.id ?? "")),
+    "POST /api/video/new": async (b) => {
+      const v = VideoNew.parse(b);
+      const film = await createFilm(v);
+      await ensureVideoFolders();
+      // Its own folder too: Projects lists it and opens it at once.
+      await addFolder(film.folder);
+      return film;
+    },
+    "POST /api/video/info": async (b) => {
+      const folder = await filmFolder(ctx, String(b.folder ?? ""));
+      // A video made before, or by an AI app: in Projects' list too.
+      if (!ctx.config.folders.includes(folder)) await addFolder(folder);
+      return filmStatus(folder);
+    },
+    "POST /api/video/change": async (b) => {
+      const c = VideoChange.parse(b);
+      return askChange(await filmFolder(ctx, c.folder), c);
+    },
+    "POST /api/video/render": async (b) => {
+      const r = VideoRender.parse(b);
+      return renderFilm(ctx, await filmFolder(ctx, r.folder), r);
+    },
+    "POST /api/video/make": async (b) => ({ video: await makeVideo(await filmFolder(ctx, String(b.folder ?? ""))) }),
     "POST /api/sites/new": async (b) => {
       const figma = b.from === "figma" ? figmaUrl(b.figma) : null;
       if (b.from === "figma" && !figma) throw new ToolError("figma_link_invalid");
@@ -1696,6 +1763,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       }
       if (!safeEqual(String(req.headers["x-bitpull-token"] ?? ""), ctx.config.controlToken)) return send(res, 401, { error: "unauthorized" });
       // A file dropped on the window, for the chat: only one that was dropped, for a few minutes.
+      // A picture, sound or video of the media library or of a video, for the Video page (2026-12-08).
+      if (req.method === "GET" && url.pathname === "/api/video/file") {
+        const f = await viewableFile(url.searchParams.get("path") ?? "");
+        if (!f) return send(res, 404, { error: "not_found" });
+        res.writeHead(200, { "content-type": f.type, "x-content-type-options": "nosniff", "cache-control": "no-store" });
+        return void createReadStream(f.path).on("error", () => res.destroy()).pipe(res);
+      }
       if (req.method === "GET" && url.pathname === "/api/drop/file") {
         const item = drops.get(url.searchParams.get("id") ?? "", Number(url.searchParams.get("i") ?? -1));
         if (!item || item.kind !== "file") return send(res, 404, { error: "drop_not_found" });
@@ -1745,7 +1819,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!handler) return send(res, 404, { error: "not_found" });
       // Only the name of the action, and only if the person turned the statistics on.
       if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
-      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : undefined) : {};
+      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" ? 150_000_000 : undefined) : {};
       if (req.headers["x-bitpull-keepalive"] !== "1") return send(res, 200, await handler(input));
       // The desktop window gives up on a request silent for 60 seconds ("BitPull does not answer" while a rented
       // GPU was starting, ~4 minutes: owner's report, 2026-11-29). For pages that ask: after 15 seconds the

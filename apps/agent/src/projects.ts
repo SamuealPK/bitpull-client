@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { appendFile, chmod, copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { homedir } from "node:os";
@@ -165,6 +166,10 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("serve"), command: z.string().min(1).max(4000).optional() }),
   z.object({ action: z.literal("preview"), url: z.string().min(1).max(2000) }),
   z.object({ action: z.literal("look") }),
+  z.object({ action: z.literal("view_image"), path: z.string().min(1).max(1000), question: z.string().max(2000).optional() }),
+  z.object({ action: z.literal("video_render"), shots: z.array(z.string().max(40)).max(200).optional() }),
+  z.object({ action: z.literal("video_status") }),
+  z.object({ action: z.literal("make_video") }),
   z.object({ action: z.literal("click"), ref: z.number().int().min(1).optional(), text: z.string().max(200).optional() }),
   z.object({ action: z.literal("type"), ref: z.number().int().min(1).optional(), text: z.string().max(200).optional(), value: z.string().max(20_000), enter: z.boolean().optional() }),
   z.object({ action: z.literal("scroll"), direction: z.enum(["up", "down"]).default("down") }),
@@ -501,6 +506,10 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"type","ref":5,"value":"mario@example.com","enter":false}   (fills a field, picks an option, ticks a box)
 {"action":"scroll","direction":"down"}
 {"action":"screenshot"}   (a picture of the preview, described to you by a model that sees images)
+{"action":"video_render","shots":["s2"]}   (in a BitPull video folder, with film.json: renders the shots named — or all — on the person's own computers, free, then puts the video together with its sounds; follow it with video_status)
+{"action":"video_status"}   (how the video's render is going: frames done per shot, where each part runs, why it waits)
+{"action":"make_video"}   (puts the rendered shots and the sounds together again into output/<name>.mp4, without rendering)
+{"action":"view_image","path":"previews/s1.png","question":"Does the chick look like the reference?"}   (a picture file — in the project or in an authorised folder, such as the media library — described by a model that sees images, answering your question; for references and render previews)
 {"action":"create_service","service":"supabase"}   (a database: supabase or neon; Redis: upstash. On the person's connected account, or "instant":true for a free temporary neon/upstash one. Keys go to .env.local; you get their names. A new Supabase project also gets every file of supabase/migrations. "migrate":true applies only the new migration files to the Supabase project the folder already has. The person approves.)
 {"action":"use_connector","service":"stripe"}   (an outside service the site or app needs — payments, email, maps, AI, SMS… — from the person's connectors in their BitPull account: its keys go to .env.local, which you cannot read; you get the variable names, public keys also with the framework's prefix (VITE_…, NEXT_PUBLIC_…). Write the code with those names: secret keys only in server code. "not_connected": the person is asked to connect it; go on with the rest and try again later. Use it by yourself whenever a request needs such a service.)
 {"action":"publish","provider":"cloudflare"}   (puts the site on the internet and returns its address; builds it first. provider "bitpull" needs no other account; "cloudflare" or "vercel" use the person's own account. The person approves.)
@@ -814,7 +823,7 @@ interface Pending {
 }
 
 /** What the agent may do in Plan mode: read and look, never change. */
-const PLAN_ACTIONS = new Set(["list_dir", "read_file", "search", "find_code", "look", "screenshot", "use_skill"]);
+const PLAN_ACTIONS = new Set(["list_dir", "read_file", "search", "find_code", "look", "screenshot", "view_image", "video_status", "use_skill"]);
 // ---- native tool calling (as Cursor's agents): the actions as tools, the words as the answer -------------
 
 /** The actions as tools, each described by its examples above: one source for both ways of answering. */
@@ -876,6 +885,8 @@ const OneShot = z.object({
   remoteConfirmed: z.boolean().optional(),
 });
 
+/** A picture file the agent asked to see: what someone rebuilding it in 3D or comparing a render needs to know. */
+const VIEW_IMAGE_PROMPT = "Describe this picture precisely for someone who must rebuild it in 3D or compare a render with it: subjects and their proportions, shapes, materials and textures, colours (with approximate hex values), lighting direction and softness, camera angle and lens feel, background and atmosphere. Point out anything that looks wrong or unfinished.";
 const SCREENSHOT_PROMPT = "This is a screenshot of a website under development. Describe its layout, colours, text and images precisely, and point out anything that looks broken: overlapping or cut text, missing images, poor contrast, empty areas, misaligned elements, error messages.";
 const PASTED_PICTURE = "A programmer added this picture to a request about their code (a screenshot, a design, an error, a diagram). Describe it precisely for another model that cannot see it: all readable text exactly (error messages, code, labels), layout, colours and anything that looks wrong.";
 
@@ -1128,7 +1139,9 @@ export class ProjectManager {
       paid: !!o.paid,
       rented: !!o.rented && !o.paid,
       placement: o.paid || o.rented ? "auto" : o.placement,
-      mode: o.mode,
+      // A BitPull video (film.json, owner 2026-12-08): always Auto — a film is dozens of Blender runs, and asking for
+      // each one would make it unusable. Commands that look dangerous still wait for the person, as in every mode.
+      mode: existsSync(join(folder, "film.json")) && o.mode !== "plan" ? "auto" : o.mode,
       status: "idle",
       limits: { ...auto },
       autoLimits: auto,
@@ -2658,6 +2671,33 @@ export class ProjectManager {
         return this.act(s, a);
       case "screenshot":
         return this.screenshot(s);
+      case "video_render":
+      case "video_status":
+      case "make_video": {
+        // A BitPull video (films.ts, 2026-12-08): rendered only on the person's own computers, so nothing is spent.
+        const films = await import("./films.js");
+        await films.readFilm(s.work);
+        this.event(s, { kind: "action", action: a.action });
+        await this.log(s, a.action, {});
+        if (a.action === "video_render") {
+          const run = await films.renderFilm(this.ctx, s.work, { shots: a.shots, placement: "mine" });
+          return `Rendering ${run.shots.map((x) => x.id).join(", ")} on your computers; the video is put together when they are done. Check with video_status.`;
+        }
+        if (a.action === "make_video") return `Video ready: ${await films.makeVideo(s.work)}`;
+        return JSON.stringify((await films.filmStatus(s.work)).run ?? { state: "no render started" });
+      }
+      case "view_image": {
+        // A picture on disk (2026-12-08: references and render previews of a video), described for the agent.
+        const { abs, key } = await this.place(s, a.path);
+        const type = /\.(png|jpe?g|webp|gif)$/i.exec(abs);
+        if (!type) throw new ToolError("view_image works with PNG, JPG, WebP and GIF pictures.");
+        const st = await stat(abs);
+        if (st.size > 20 * 1024 * 1024) throw new ToolError("This picture is larger than 20 MB: make a smaller copy first.");
+        this.event(s, { kind: "action", action: "view_image", path: key });
+        await this.log(s, "view_image", { path: key });
+        const ask = `${VIEW_IMAGE_PROMPT}${a.question ? `\nAnswer this too: ${a.question}` : ""}`;
+        return this.describe(s, (await readFile(abs)).toString("base64"), ask).catch((err: Error) => `(no model could look at the picture: ${err.message.slice(0, 200)})`);
+      }
       case "publish":
       case "create_service":
         return this.site(s, a);

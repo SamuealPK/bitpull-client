@@ -17,3 +17,6 @@ process.env.BITPULL_NO_DIAGNOSTICS = "1";
 process.env.BITPULL_LEMONADE_PORT = String(20000 + Math.floor(Math.random() * 20000));
 // Nor keep agents across app restarts in the shared test home (a test turns it on with its own home).
 process.env.BITPULL_NO_PERSIST = "1";
+
+// Nor the Blender installed on that computer (renders plan without it, as on a computer that has none).
+process.env.BITPULL_BLENDER = "none";

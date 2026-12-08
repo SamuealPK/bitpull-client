@@ -1,6 +1,6 @@
 import { appVault, isSealed } from "./vault.js";
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
-import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { generateBoxKeys, generateNodeKeys, type BoxKeys, type GpuClass, type NodeKeys } from "@bitpull/core";
@@ -85,6 +85,12 @@ export interface Config {
   idleDefaultMoved?: boolean;
   /** The old 20 GB disk default became "no limit" once (2026-12-07). */
   diskDefaultMoved?: boolean;
+  /** Lending was turned on once, also on battery, by the owner's decision of 2026-12-08. */
+  lendingDefaultOn?: boolean;
+  /** The app still has to tell the person that lending is on and how to turn it off. */
+  lendingOnNotice?: boolean;
+  /** Windows: what BitPull did about Docker's memory for this app version (dockermemory.ts, 2026-12-08). */
+  dockerMemory?: import("./dockermemory.js").DockerMemoryState;
   /** Address other nodes use to reach this one. Unset = through the coordinator relay. */
   publicAddress?: string;
   /** Folders the user authorised BitPull to read. Nothing outside them is touched. */
@@ -147,8 +153,12 @@ export interface Config {
   voiceSetupTries?: number;
 }
 
+/**
+ * Lending is on from the start, also on battery, and can be turned off (owner's decision, 2026-12-08: before, it
+ * stayed off until the person turned it on). The app says so once (lendingOnNotice) with a button to turn it off.
+ */
 export const DEFAULT_LENDING: LendingRules = {
-  enabled: false,
+  enabled: true,
   paused: false,
   maxCpus: 2,
   maxMemoryMb: 4096,
@@ -160,7 +170,7 @@ export const DEFAULT_LENDING: LendingRules = {
   serveModels: true,
   // Lends also while the person works (owner's decision, 2026-11-09): their own work always comes first.
   idleMinutes: 0,
-  onlyOnAc: true,
+  onlyOnAc: false,
   hours: null,
   aiLimits: NO_AI_LIMITS,
   keepAwake: true,
@@ -186,6 +196,8 @@ export function defaultConfig(): Config {
     cacheMax: 0,
     lending: { ...DEFAULT_LENDING },
     ollamaUrl: "http://127.0.0.1:11434",
+    lendingDefaultOn: true,
+    lendingOnNotice: true,
   };
 }
 
@@ -227,6 +239,14 @@ export async function loadConfig(home = bitpullHome()): Promise<Config> {
       if (cfg.lending.maxDiskGb === 20) cfg.lending.maxDiskGb = null;
       cfg.diskDefaultMoved = true;
     }
+    // Owner's decision of 2026-12-08: lending on, also on battery, for those who already had BitPull too; once, and
+    // the app tells them with a button to turn it off. A choice made afterwards stays.
+    if (!cfg.lendingDefaultOn) {
+      if (!cfg.lending.enabled || cfg.lending.onlyOnAc) cfg.lendingOnNotice = true;
+      cfg.lending.enabled = true;
+      cfg.lending.onlyOnAc = false;
+      cfg.lendingDefaultOn = true;
+    }
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     cfg = defaultConfig();
@@ -244,15 +264,111 @@ export async function loadConfig(home = bitpullHome()): Promise<Config> {
   return cfg;
 }
 
+/**
+ * Several BitPull processes share the settings file: the app, the MCP server of each AI client, the command line.
+ * Each keeps its own copy in memory, so a process that saved its whole copy used to undo what another one had
+ * written since (2026-12-08: the lending CPUs went back to 2, a new login was replaced by an old token). Now each copy
+ * remembers what it last read or wrote (its base): on save, only what this process changed since then is written over
+ * the file, and whatever another process changed meanwhile is kept, and also brought into this copy.
+ */
+const bases = new WeakMap<object, string>();
+const seenAt = new WeakMap<object, number>();
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Three-way merge: what `mine` changed from `base` wins, everything else comes from `theirs`. Objects key by key. */
+export function mergeSettings(base: unknown, mine: unknown, theirs: unknown): unknown {
+  if (same(mine, base)) return theirs;
+  if (same(theirs, base) || same(theirs, mine)) return mine;
+  if (isPlainObject(base) && isPlainObject(mine) && isPlainObject(theirs)) {
+    const out: Record<string, unknown> = {};
+    for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs), ...Object.keys(base)])) {
+      const v = mergeSettings(base[k], mine[k], theirs[k]);
+      if (v !== undefined) out[k] = v;
+    }
+    return out;
+  }
+  return mine;
+}
+
+/** The settings file as it is now on disk, with its secrets opened; null when there is none or it cannot be read. */
+async function readSettingsFile(home: string): Promise<{ data: Config; mtime: number } | null> {
+  try {
+    const [text, st] = await Promise.all([readFile(configPath(home), "utf8"), stat(configPath(home))]);
+    const raw = JSON.parse(text) as Config;
+    const vault = appVault(home);
+    await vault.open(false);
+    return { data: mapSecrets(raw, (v) => vault.open1(v)), mtime: st.mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/** Copies the merged settings into the copy this process uses (a robot token from the environment stays in use). */
+function applySettings(cfg: Config, merged: Config) {
+  const robot = process.env.BITPULL_TOKEN;
+  const usingRobot = !!robot && cfg.token === robot;
+  const target = cfg as unknown as Record<string, unknown>;
+  for (const k of Object.keys(target)) if (!(k in merged)) delete target[k];
+  for (const [k, v] of Object.entries(merged)) {
+    if (k === "token" && usingRobot) (cfg as { fileToken?: string }).fileToken = v as string | undefined;
+    else assignInPlace(target, k, v);
+  }
+}
+
+/** Objects are updated where they are (code may hold `config.lending`), everything else replaced. */
+function assignInPlace(target: Record<string, unknown>, key: string, value: unknown) {
+  const cur = target[key];
+  if (isPlainObject(cur) && isPlainObject(value)) {
+    for (const k of Object.keys(cur)) if (!(k in value)) delete cur[k];
+    for (const [k, v] of Object.entries(value)) assignInPlace(cur, k, v);
+  } else if (!same(cur, value)) target[key] = value;
+}
+
+/** The copy of the settings as the file would hold it (without a robot token from the environment). */
+function fileView(cfg: Config): Config {
+  const robot = process.env.BITPULL_TOKEN;
+  return robot && cfg.token === robot ? { ...cfg, token: (cfg as { fileToken?: string }).fileToken } : { ...cfg };
+}
+
 export async function saveConfig(cfg: Config, home = bitpullHome()): Promise<void> {
   await mkdir(home, { recursive: true, mode: 0o700 });
-  const robot = process.env.BITPULL_TOKEN;
-  const plain = robot && cfg.token === robot ? { ...cfg, token: (cfg as { fileToken?: string }).fileToken } : cfg;
+  let plain = fileView(cfg);
+  const base = bases.get(cfg);
+  if (base !== undefined) {
+    const disk = await readSettingsFile(home);
+    if (disk) plain = mergeSettings(JSON.parse(base), JSON.parse(JSON.stringify(plain)), disk.data) as Config;
+  }
   // Secrets go to the file sealed (a value that could not be opened stays sealed as it was: never lost).
   const vault = appVault(home);
   await vault.open(!hasSealed(plain));
   const toSave = vault.available ? mapSecrets(plain, (v) => vault.seal(v)) : plain;
   await writeFile(configPath(home), JSON.stringify(toSave, null, 2), { mode: 0o600 });
+  if (base !== undefined) applySettings(cfg, plain);
+  bases.set(cfg, JSON.stringify(plain));
+  const st = await stat(configPath(home)).catch(() => null);
+  if (st) seenAt.set(cfg, st.mtimeMs);
+}
+
+/**
+ * Brings into this process what other BitPull processes wrote to the settings file since it last read it (a new
+ * login, lending rules changed in the app), keeping what this process changed and has not saved yet.
+ * True when something changed. Cheap when nothing did: one look at the file's time.
+ */
+export async function refreshConfig(cfg: Config, home = bitpullHome()): Promise<boolean> {
+  const base = bases.get(cfg);
+  if (base === undefined) return false;
+  const st = await stat(configPath(home)).catch(() => null);
+  if (!st || seenAt.get(cfg) === st.mtimeMs) return false;
+  const disk = await readSettingsFile(home);
+  if (!disk) return false;
+  const before = JSON.stringify(fileView(cfg));
+  const merged = mergeSettings(JSON.parse(base), JSON.parse(before), disk.data) as Config;
+  applySettings(cfg, merged);
+  bases.set(cfg, JSON.stringify(disk.data));
+  seenAt.set(cfg, disk.mtime);
+  return JSON.stringify(fileView(cfg)) !== before;
 }
 
 /** Where other nodes reach this one: its public address, or the coordinator relay. */

@@ -11,7 +11,7 @@
 // for a cookie that opens its own files (the editor), then loads them.
 (function () {
   var p = new URLSearchParams(location.hash.slice(1));
-  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", agent: p.get("agent") || "", preview: p.get("preview") === "1" };
+  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", agent: p.get("agent") || "", preview: p.get("preview") === "1", prompt: (p.get("prompt") || "").slice(0, 20000) };
   fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
     if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
     // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.

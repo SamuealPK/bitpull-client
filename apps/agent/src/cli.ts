@@ -109,7 +109,10 @@ Made in the browser (Crea con BitPull, app.bitpull.cloud)
 Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
   bitpull trust-repo <id>        accept a repo's new signing key (its author moved to another computer)
-  bitpull render <scene.blend>    render a Blender scene on other computers' graphics cards [--frames 1-250] [--max-credits N] [--yes]
+  bitpull render <scene.blend>    render a Blender scene: on your own computers for free (Macs too), or on others' for credits [--frames 1-250] [--mine] [--gpu high] [--max-credits N] [--yes]
+  bitpull video render|status|make [--shots s1,s2]   in a BitPull video folder: render the shots on your computers (free), see how it goes, put it together
+  bitpull job status <id> [--save <folder>]   where a job runs, why it waits, its last output, what went wrong
+  bitpull job cancel <id>…        stop jobs (waiting ones never start, running ones stop within 30 s)
                                   (--mine: only on the computers of your network)
   bitpull network                 your computers; add/remove <computer> changes your network
   bitpull ask "<prompt>"          ask an open model on the network
@@ -759,6 +762,49 @@ async function main(argv: string[]): Promise<void> {
       console.log((await forgetKey("repo", arg)) ? `The next key of ${arg} will be remembered.` : `No key remembered for ${arg}.`);
       return;
     }
+    case "video": {
+      // A BitPull video from a terminal (2026-12-08): for any AI opened in the video's folder, connected or not.
+      requireLogin(cfg);
+      const films = await import("./films.js");
+      const folder = resolvePath(((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--folder")) ?? ".");
+      await films.readFilm(folder);
+      if (arg === "status") {
+        console.log(JSON.stringify((await films.filmStatus(folder)).run ?? { state: "no render started in this process: renders started elsewhere show in the app's Video page" }, null, 2));
+        return;
+      }
+      if (arg === "make") {
+        console.log(`Video ready: ${await films.makeVideo(folder)}`);
+        return;
+      }
+      if (arg === "render") {
+        const shots = ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--shots"))?.split(",").map((x) => x.trim()).filter(Boolean);
+        const run = await films.renderFilm(ctx, folder, { shots, placement: flag(rest, "--auto") ? "auto" : "mine" });
+        let last = "";
+        while (run.state === "rendering" || run.state === "assembling") {
+          const line = `${run.state} · ${run.shots.map((x) => `${x.id} ${x.framesDone}/${x.frames || "?"}`).join(" · ")}`;
+          if (line !== last) console.error((last = line));
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+        console.error(run.state === "done" ? `Video ready: ${run.video}` : `Render ${run.state}: ${run.error ?? ""}`);
+        process.exitCode = run.state === "done" ? 0 : 1;
+        return;
+      }
+      throw new Error("Usage, in a BitPull video folder: bitpull video render [--shots s1,s2] · bitpull video status · bitpull video make");
+    }
+    case "job": {
+      requireLogin(cfg);
+      const { jobStatus, cancelJobs } = await import("./tools.js");
+      if (arg === "cancel" && rest.length) {
+        for (const r of await cancelJobs(ctx, rest)) console.log(`${r.jobId}: ${r.stopped ? "stopped" : `not stopped (${r.why})`}`);
+        return;
+      }
+      if (arg === "status" && rest[0]) {
+        const save = ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--save"));
+        console.log(JSON.stringify(await jobStatus(ctx, rest[0], save ? resolvePath(save) : undefined), null, 2));
+        return;
+      }
+      throw new Error("Usage: bitpull job status <id> [--save <folder>]   ·   bitpull job cancel <id>…");
+    }
     case "render": {
       const positiveNumber = (v: string, name: string) => {
         const n = Number(v);
@@ -767,11 +813,11 @@ async function main(argv: string[]): Promise<void> {
       };
       // A Blender scene rendered on other computers' graphics cards (render.ts, 2026-12-06).
       requireLogin(cfg);
-      if (!arg) throw new Error("Usage: bitpull render <scene.blend> [--frames 1-250] [--gpu high] [--max-credits 50] [--yes]");
+      if (!arg) throw new Error("Usage: bitpull render <scene.blend> [--mine] [--frames 1-250] [--gpu high] [--max-credits 50] [--yes]");
       const opt = (n: string) => ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf(n));
       const { planRender, planText, startRender } = await import("./render.js");
       console.error("Reading the scene…");
-      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}), ...(opt("--max-credits") ? { maxCredits: positiveNumber(opt("--max-credits")!, "--max-credits") } : {}) }, { typedByPerson: true });
+      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(flag(rest, "--mine") ? { placement: "mine" as const } : {}), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}), ...(opt("--max-credits") ? { maxCredits: positiveNumber(opt("--max-credits")!, "--max-credits") } : {}) }, { typedByPerson: true });
       console.error(planText(plan));
       if (!flag(rest, "--yes")) {
         const rl = createInterface({ input: process.stdin, output: process.stderr });

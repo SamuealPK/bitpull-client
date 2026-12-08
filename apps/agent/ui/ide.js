@@ -5080,6 +5080,14 @@
       .then(() => {
         if (BP.preview && folder && folder === BP.folder) { previewShow(true); if (!pv.src) previewAuto(); }
         else if (!PHONE && store.get("pvOpen", false) && folder && !pv.open) { previewShow(true); previewForFolder(); }
+        // From the Video page (2026-12-08): the request is written for the person, who sends it with the model
+        // they choose, as for a new site.
+        if (BP.prompt && folder && folder === BP.folder) {
+          $("prompt").value = BP.prompt;
+          BP.prompt = "";
+          if (!layoutState.agentOpen) toggle("agentOpen");
+          $("prompt").focus();
+        }
       });
     try {
       monaco = await loadMonaco();

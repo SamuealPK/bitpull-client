@@ -9,6 +9,8 @@ describe("staying awake while running a job", () => {
     expect(cmd).toBe("powershell.exe");
     const script = Buffer.from(args[args.indexOf("-EncodedCommand") + 1]!, "base64").toString("utf16le");
     expect(script).toContain("SetThreadExecutionState(0x80000001)");
+    // Modern Standby laptops: a power request keeps the job's programs running with the screen off (2026-12-08).
+    expect(script).toContain("PowerSetRequest(h, 3)");
     expect(sleepGuardCommand("linux")![1]).toContain("--what=sleep:idle");
     expect(sleepGuardCommand("freebsd")).toBeNull();
   });

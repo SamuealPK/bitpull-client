@@ -42,6 +42,27 @@ export interface SandboxSpec {
   cpus: number;
   memoryMb: number;
   gpu: string;
+  /** Run the image made for this system (emulated when it is not this computer's own, 2026-12-08). */
+  platform?: string;
+  /** Replaces the image's own entrypoint ("" removes it), e.g. images whose /init needs root (2026-12-08). */
+  entrypoint?: string;
+}
+
+/** The image system this computer runs natively. */
+export const nativePlatform = (arch = process.arch) => (arch === "arm64" ? "linux/arm64" : "linux/amd64");
+const PLATFORM = /^linux\/(amd64|arm64)$/;
+/** An entrypoint the job may set: a path or a program name, never an option of the sandbox. */
+export const safeEntrypoint = (e: unknown): e is string => typeof e === "string" && (e === "" || (/^[A-Za-z0-9_./+-]{1,200}$/.test(e) && !e.startsWith("-")));
+
+/** The options that choose the image's system and entrypoint, before the image's name. */
+function imageOptions(spec: SandboxSpec): string[] {
+  const out: string[] = [];
+  if (spec.platform && PLATFORM.test(spec.platform)) out.push("--platform", spec.platform);
+  if (spec.entrypoint !== undefined) {
+    if (!safeEntrypoint(spec.entrypoint)) throw new Error("bad_job: entrypoint not allowed");
+    out.push(`--entrypoint=${spec.entrypoint}`);
+  }
+  return out;
 }
 
 export const PROBE_IMAGE = "busybox:1.36";
@@ -99,6 +120,7 @@ export function sandboxArgs(sb: Sandbox, name: string, workdir: string, spec: Sa
       "--user", "65534:65534",
       "--volume", `${workdir}:/work`,
       "--workdir", "/work",
+      ...imageOptions(spec),
       spec.image,
       ...spec.command,
     ];
@@ -119,6 +141,7 @@ export function sandboxArgs(sb: Sandbox, name: string, workdir: string, spec: Sa
     "-v", `${workdir}:/work:rw`,
     "-w", "/work",
     ...(spec.gpu !== "none" ? ["--gpus", "all"] : []),
+    ...imageOptions(spec),
     "--",
     spec.image,
     ...spec.command,
@@ -272,21 +295,70 @@ export type EnsuredImage = { ok: true; ref: string } | { ok: false; error: strin
  * its place. The owner's own jobs (`own`) and BitPull's probe image may use what is already here,
  * and fall back to an anonymous download when the saved login is broken.
  */
-export async function ensureImage(sb: Sandbox, image: string, timeoutMs = 600_000, opts: { own?: boolean } = {}): Promise<EnsuredImage> {
-  if (sb.cli !== "docker") return ensureAppleImage(sb, image, timeoutMs, !!opts.own);
-  if (!opts.own) return ensurePublicDockerImage(image, timeoutMs);
+export async function ensureImage(sb: Sandbox, image: string, timeoutMs = 600_000, opts: { own?: boolean; platform?: string } = {}): Promise<EnsuredImage> {
+  const plat = opts.platform && PLATFORM.test(opts.platform) ? ["--platform", opts.platform] : [];
+  if (sb.cli !== "docker") return ensureAppleImage(sb, image, timeoutMs, !!opts.own, plat);
+  if (!opts.own) return ensurePublicDockerImage(image, timeoutMs, plat);
   if (await dockerImageId(image)) return { ok: true, ref: image };
   try {
-    await pullWatchingDisk(["pull", "--quiet", image], timeoutMs);
+    await pullWatchingDisk(["pull", "--quiet", ...plat, image], timeoutMs);
     const kept = await keepPulledImage(image, false);
     return kept.ok ? { ok: true, ref: image } : kept;
   } catch (err) {
     const message = String((err as { stderr?: string }).stderr || (err as Error).message);
     if (!AUTH_FAILURE.test(message)) return { ok: false, error: `bad_job: cannot download image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
   }
-  const pulled = await anonymousPull(image, timeoutMs);
+  const pulled = await anonymousPull(image, timeoutMs, plat);
   if (!pulled.ok) return AUTH_FAILURE.test(pulled.error) ? { ok: false, error: DOCKER_LOGIN_BROKEN } : pulled;
   return { ok: true, ref: image };
+}
+
+/** The system a local image is made for, like linux/amd64; null when unknown. */
+async function dockerImagePlatform(ref: string): Promise<string | null> {
+  try {
+    const { stdout } = await exec("docker", ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "--", ref], { timeout: 20_000, windowsHide: true });
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The image systems this computer's sandbox runs: its own, and the other one when it runs it emulated (Rosetta in
+ * Docker Desktop or Apple Container on a Mac, QEMU elsewhere). Checked once a day with a tiny image (2026-12-08).
+ */
+let platformCheck: { at: number; key: string; platforms: string[] } | null = null;
+export async function sandboxPlatforms(sb: Sandbox | null, run: (args: string[]) => Promise<string> = async (args) => (await exec(sb!.cli, args, { timeout: 180_000, windowsHide: true })).stdout): Promise<string[]> {
+  if (!sb) return [];
+  const own = nativePlatform();
+  const other = own === "linux/amd64" ? "linux/arm64" : "linux/amd64";
+  const key = `${sb.runtime}:${own}`;
+  if (platformCheck && platformCheck.key === key && Date.now() - platformCheck.at < 86_400_000) return platformCheck.platforms;
+  const want = other === "linux/amd64" ? "x86_64" : "aarch64";
+  const out = await run(["run", "--rm", "--network", "none", "--platform", other, PROBE_IMAGE, "uname", "-m"]).catch(() => "");
+  const platforms = out.includes(want) ? [own, other] : [own];
+  platformCheck = { at: Date.now(), key, platforms };
+  return platforms;
+}
+
+/**
+ * Memory the Docker engine really has, in MB (Docker Desktop runs in a virtual machine of its own size: on a Windows
+ * PC it was 2 GB while BitPull offered 6, and every render was killed, 2026-12-08). Null when it cannot say.
+ */
+let dockerMemoryCache: { at: number; mb: number | null } | null = null;
+export async function dockerMemoryMb(read?: () => Promise<string | null>): Promise<number | null> {
+  // Asked on every heartbeat: Docker's answer is kept two minutes (it changes only when Docker restarts).
+  if (!read && dockerMemoryCache && Date.now() - dockerMemoryCache.at < 120_000) return dockerMemoryCache.mb;
+  const bytes = Number(String((await (read ?? (() => ok("docker", ["info", "--format", "{{.MemTotal}}"], 15_000)))()) ?? "").trim());
+  const mb = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes / 1024 / 1024) : null;
+  if (!read) dockerMemoryCache = { at: Date.now(), mb };
+  return mb;
+}
+
+/** Whether the kernel stopped a job's container because it used all its memory. */
+export async function dockerOomKilled(name: string): Promise<boolean> {
+  const out = await ok("docker", ["inspect", "--format", "{{.State.OOMKilled}}", name], 20_000);
+  return String(out ?? "").trim() === "true";
 }
 
 async function dockerImageId(image: string): Promise<string | null> {
@@ -300,11 +372,11 @@ async function dockerImageId(image: string): Promise<string | null> {
 }
 
 /** Downloads with an empty Docker configuration: no saved login, no credential helper. */
-async function anonymousPull(image: string, timeoutMs: number): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+async function anonymousPull(image: string, timeoutMs: number, plat: string[] = []): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const empty = await mkdtemp(join(tmpdir(), "bitpull-docker-anon-"));
   try {
     await writeFile(join(empty, "config.json"), "{}");
-    await pullWatchingDisk(["--config", empty, "pull", "--quiet", image], timeoutMs);
+    await pullWatchingDisk(["--config", empty, "pull", "--quiet", ...plat, image], timeoutMs);
   } catch (err) {
     const message = String((err as { stderr?: string }).stderr || (err as Error).message);
     return { ok: false, error: `bad_job: cannot download public image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };
@@ -318,10 +390,11 @@ async function anonymousPull(image: string, timeoutMs: number): Promise<{ ok: tr
 }
 
 /** Another person's job on Docker: only a public image BitPull downloaded anonymously, run by its id. */
-async function ensurePublicDockerImage(image: string, timeoutMs: number): Promise<EnsuredImage> {
+async function ensurePublicDockerImage(image: string, timeoutMs: number, plat: string[] = []): Promise<EnsuredImage> {
   const known = (await pulledImages()).find((p) => p.image === image && p.id);
-  if (known && (await dockerImageId(image)) === known.id) return { ok: true, ref: known.id };
-  const pulled = await anonymousPull(image, timeoutMs);
+  // An image kept for another system (amd64 on a Mac) is downloaded again for the one asked.
+  if (known && (await dockerImageId(image)) === known.id && (!plat.length || (await dockerImagePlatform(known.id)) === plat[1])) return { ok: true, ref: known.id };
+  const pulled = await anonymousPull(image, timeoutMs, plat);
   return pulled.ok ? { ok: true, ref: pulled.id } : pulled;
 }
 
@@ -331,7 +404,7 @@ async function ensurePublicDockerImage(image: string, timeoutMs: number): Promis
  * has no login for, and is downloaded again first, so a same-named image of the owner is replaced by
  * the public one instead of being used.
  */
-async function ensureAppleImage(sb: Sandbox, image: string, timeoutMs: number, own: boolean): Promise<EnsuredImage> {
+async function ensureAppleImage(sb: Sandbox, image: string, timeoutMs: number, own: boolean, plat: string[] = []): Promise<EnsuredImage> {
   if (own || image === PROBE_IMAGE) return { ok: true, ref: image }; // pulled on run
   let logins: string[];
   try {
@@ -343,7 +416,7 @@ async function ensureAppleImage(sb: Sandbox, image: string, timeoutMs: number, o
   const loggedIn = logins.some((l) => l === registry || (DOCKER_HUB.has(registry) && DOCKER_HUB.has(l)));
   if (loggedIn) return { ok: false, error: `sandbox_error: this computer is logged in to ${registry}, so images from it are not used for other people's jobs` };
   try {
-    await exec(sb.cli, ["image", "pull", "--progress", "none", image], { timeout: timeoutMs });
+    await exec(sb.cli, ["image", "pull", "--progress", "none", ...plat, image], { timeout: timeoutMs });
   } catch (err) {
     const message = String((err as { stderr?: string }).stderr || (err as Error).message);
     return { ok: false, error: `bad_job: cannot download public image ${image}: ${message.trim().split("\n").pop()?.slice(0, 300)}` };

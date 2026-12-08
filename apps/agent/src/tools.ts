@@ -2,9 +2,10 @@ import { checkKey, fingerprint } from "./knownkeys.js";
 import type { GpuClass } from "@bitpull/core";
 import type { ToolCall, ToolDef } from "./aitasks.js";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { imagePlatforms } from "./imageplatforms.js";
 import {
   buildIndex,
   createAccessPolicy,
@@ -40,7 +41,7 @@ import { authorisedFolder, bitpullHome, isInside, nodeAddress, type Config } fro
 import { wavSeconds } from "./aitasks.js";
 import { deviceHash } from "./device.js";
 import type { GroupManager } from "./group.js";
-import { freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES } from "./sandbox.js";
+import { freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, safeEntrypoint } from "./sandbox.js";
 
 export interface AgentContext {
   config: Config;
@@ -517,8 +518,83 @@ export interface RunJobInput {
   placement?: Placement;
   /** Large files from this computer: path in the job → file here (inside a folder the person authorised). */
   files?: Record<string, string>;
-  /** Folder (authorised) where large results are saved; they are then deleted from the store. */
+  /** Folder (inside an authorised one; made if missing) where every result file is saved. */
   outputFolder?: string;
+  /** Replaces the image's own entrypoint ("" removes it): for images whose start script needs root. */
+  entrypoint?: string;
+}
+
+/** Why a path inside a job is refused, and how to write it (2026-12-08: "Invalid path in the job" alone left people guessing). */
+export function jobPathProblem(path: string): string {
+  return `The path "${path}" cannot be used inside the job. Write it relative to the job's folder, like "in/scene.blend": the file arrives as /work/in/scene.blend. It cannot start with / or a drive letter, contain "..", or go into out/ (that folder is for results, which come back from /work/out).`;
+}
+
+/**
+ * The folder for a job's results: an authorised folder, or a new folder inside one (made here, 2026-12-08: a folder
+ * not made yet used to be refused as "not authorised"). Null when it is outside every authorised folder.
+ */
+export async function resultFolder(cfg: Config, folder: string): Promise<string | null> {
+  const real = await authorisedFolder(cfg, folder);
+  if (real) return real;
+  // The nearest folder that exists must be an authorised one, or inside one.
+  let parent = folder;
+  for (let i = 0; i < 20; i++) {
+    const up = dirname(parent);
+    if (up === parent) return null;
+    parent = up;
+    if (await stat(parent).then((s) => s.isDirectory(), () => false)) break;
+  }
+  if (!(await authorisedFolder(cfg, parent))) return null;
+  await mkdir(folder, { recursive: true });
+  return authorisedFolder(cfg, folder);
+}
+
+/**
+ * A container job's outcome in plain words (2026-12-08): a job the computer finished is not a job that worked. Exit
+ * code, memory, sleep and images that need root are explained, so neither the person nor the AI reads "done" as
+ * "succeeded".
+ */
+export function explainJob(job: JobView): JobView & { outcome?: "succeeded" | "failed" | "running" | "waiting"; problem?: string } {
+  if (job.kind !== "container") return job;
+  if (job.status === "queued") return { ...job, outcome: "waiting", ...(job.waiting ? { problem: job.waiting } : {}) };
+  if (job.status === "running") return { ...job, outcome: "running" };
+  if (job.status !== "done") return job;
+  const r = (job.result ?? {}) as { exitCode?: number; stderr?: string; oomKilled?: boolean; killed?: boolean; memoryLimitMb?: number; computerSleptSeconds?: number; skipped?: string[] };
+  const notes: string[] = [];
+  if (r.oomKilled || (r.killed && r.exitCode === 137))
+    notes.push(`The job ran out of memory: it had ${r.memoryLimitMb ?? "?"} MB and was stopped by the system${r.oomKilled ? "" : " (most likely for memory)"}. Run it again with a larger memoryMb, or make each job smaller (fewer frames, a lower resolution, half an image).`);
+  else if (r.exitCode === 137) notes.push("The job's program was killed (exit code 137) before it ended: most often for lack of memory, or because the computer slept. Try a larger memoryMb or a smaller job.");
+  else if (/s6-overlay|belongs to uid 0 instead of|\/init: .*permission/i.test(r.stderr ?? ""))
+    notes.push('The image starts with s6-overlay (/init), which needs to be root, and BitPull runs jobs as an unprivileged user. Run it again with entrypoint "" and the program itself in command (for example ["/usr/bin/blender", "-b", ...]), or use an image without s6.');
+  else if (typeof r.exitCode === "number" && r.exitCode !== 0) notes.push(`The job's program ended with exit code ${r.exitCode}: read stderr for the reason.`);
+  if (r.computerSleptSeconds) notes.push(`The computer that ran it slept for about ${Math.round(r.computerSleptSeconds / 60)} minutes during the job.`);
+  if (r.skipped?.length) notes.push(`Some results could not be sent back: ${r.skipped.slice(0, 5).join(", ")}.`);
+  const failed = r.oomKilled || (typeof r.exitCode === "number" && r.exitCode !== 0);
+  return { ...job, outcome: failed ? "failed" : "succeeded", ...(notes.length ? { problem: notes.join(" ") } : {}) };
+}
+
+/** Writes a finished job's small results (inside its result) into a folder; returns the paths written. */
+async function saveInlineOutputs(job: JobView, into: string): Promise<string[]> {
+  const outputs = ((job.result as { outputs?: Record<string, string> } | null)?.outputs ?? {}) as Record<string, string>;
+  const saved: string[] = [];
+  for (const [path, b64] of Object.entries(outputs)) {
+    const dest = placeIn(into, path);
+    if (!dest) continue;
+    await mkdir(dirname(dest), { recursive: true });
+    await writeFile(dest, Buffer.from(b64, "base64"));
+    saved.push(dest);
+  }
+  return saved;
+}
+
+/** A job's result made short for an AI: files are listed with their size, never pasted as base64 (700,000 characters). */
+export function shortResult(job: JobView): JobView {
+  const r = job.result as { outputs?: Record<string, string> } | null;
+  if (!r || typeof r !== "object" || !r.outputs) return job;
+  const outputs = Object.fromEntries(
+    Object.entries(r.outputs).map(([k, v]) => [k, v.length <= 400 ? Buffer.from(v, "base64").toString("utf8") : `${Buffer.byteLength(v, "base64")} bytes: not shown here; call job_status with outputFolder (or bitpull_jobs save_job_files) to save it`]),
+  );
+  return { ...job, result: { ...r, outputs } };
 }
 
 /** Explains how much one job can send now, and that dividing it changes nothing in the result. */
@@ -533,7 +609,7 @@ async function sendFiles(ctx: AgentContext, key: Buffer, files: Record<string, s
   const list: { path: string; local: string; bytes: number }[] = [];
   for (const [path, local] of Object.entries(files)) {
     const rel = normalizeRepoPath(path);
-    if (!rel || rel.startsWith("out/")) throw new ToolError(`Invalid path in the job: ${path}`);
+    if (!rel || rel.startsWith("out/")) throw new ToolError(jobPathProblem(path));
     const real = await authorisedFolder(ctx.config, local);
     if (!real) throw new ToolError(`${local} is not inside a folder you authorised in BitPull.`);
     list.push({ path: rel, local: real, bytes: await fileSize(real) });
@@ -570,20 +646,22 @@ async function newJobFolder(parent: string, jobId: string): Promise<string> {
 
 export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: string): Promise<string[]> {
   const files = ((job.result as { files?: JobFileRef[] } | null)?.files ?? []) as JobFileRef[];
-  if (!files.length) return [];
-  const real = await authorisedFolder(ctx.config, folder);
-  if (!real) throw new ToolError(`${folder} is not a folder you authorised in BitPull.`);
-  const key = await loadJobKey(ctx, job.id);
-  if (!key) throw new ToolError("The key of this job is not on this computer.");
+  const inline = Object.keys(((job.result as { outputs?: Record<string, string> } | null)?.outputs ?? {}) as object);
+  if (!files.length && !inline.length) return [];
+  const real = await resultFolder(ctx.config, folder);
+  if (!real) throw new ToolError(`${folder} is not inside a folder you authorised in BitPull: authorise a folder in the app (Panel › Folders), or choose a folder inside one.`);
+  const key = files.length ? await loadJobKey(ctx, job.id) : null;
+  if (files.length && !key) throw new ToolError("The key of this job is not on this computer.");
   // The paths come from the computer that ran the job: they go into a new folder of their own, so they can
   // never replace the person's files (".git/hooks", "package.json"…).
   const into = await newJobFolder(real, job.id);
-  const saved: string[] = [];
+  // Every result goes into the folder, small ones too (2026-12-08: they came back as base64 in the answer instead).
+  const saved: string[] = await saveInlineOutputs(job, into);
   for (const f of files) {
     const dest = placeIn(into, f.path);
     if (!dest) continue;
     const links = await ctx.client.getFile(f.id);
-    await downloadJobFile(key, links.urls, f, dest);
+    await downloadJobFile(key!, links.urls, f, dest);
     await ctx.client.deleteFile(f.id).catch(() => undefined);
     saved.push(dest);
   }
@@ -591,20 +669,75 @@ export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: stri
 }
 
 export async function runJob(ctx: AgentContext, input: RunJobInput, waitMs = 120_000): Promise<JobView> {
-  const { image, command, inputs, placement, files, outputFolder, ...resources } = input;
+  const { image, command, inputs, placement, files, outputFolder, entrypoint, ...resources } = input;
   // The computer that runs the job refuses it anyway: say so now instead of leaving it in the queue.
   if (!isSafeImage(image)) throw new ToolError(`Image "${image}" is not allowed: use a public image, for example python:3.12-slim.`);
-  if (outputFolder && !(await authorisedFolder(ctx.config, outputFolder))) throw new ToolError(`${outputFolder} is not a folder you authorised in BitPull.`);
+  if (entrypoint !== undefined && !safeEntrypoint(entrypoint)) throw new ToolError(`Entrypoint "${entrypoint}" is not allowed: give a program path like /usr/bin/blender, or "" to remove the image's own.`);
+  for (const path of Object.keys(inputs ?? {})) {
+    const rel = normalizeRepoPath(path);
+    if (!rel || rel.startsWith("out/")) throw new ToolError(jobPathProblem(path));
+  }
+  if (outputFolder && !(await resultFolder(ctx.config, outputFolder))) throw new ToolError(`${outputFolder} is not inside a folder you authorised in BitPull: authorise a folder in the app (Panel › Folders), or choose a folder inside one (it is made if missing).`);
+  // The systems the image is made for: the job goes only where one of them runs (an amd64-only image on a Mac with
+  // Rosetta, never on one without it). Unknown when the registry does not answer: sent as before.
+  const platforms = await imagePlatforms(image).catch(() => null);
   const key = newJobKey();
   const refs = files && Object.keys(files).length ? await sendFiles(ctx, key, files, placement) : [];
-  const job = await submitEncrypted(ctx, "container", { ...resources, ...(refs.length ? { files: refs.map((r) => r.id) } : {}) }, { image, command, inputs: inputs ?? {}, files: refs }, placement, key);
-  if (waitMs <= 0) return job;
+  const job = await submitEncrypted(
+    ctx,
+    "container",
+    { ...resources, ...(refs.length ? { files: refs.map((r) => r.id) } : {}), ...(platforms ? { platforms } : {}) },
+    { image, command, inputs: inputs ?? {}, files: refs, ...(entrypoint !== undefined ? { entrypoint } : {}) },
+    placement,
+    key,
+  );
+  if (waitMs <= 0) return explainJob(job);
   const done = await waitForJob(ctx, job.id, waitMs);
   if (outputFolder && done.status === "done") {
     const saved = await saveJobFiles(ctx, done, outputFolder);
-    if (saved.length) return { ...done, result: { ...(done.result as object), saved } };
+    if (saved.length) return explainJob({ ...done, result: { ...(done.result as object), outputs: undefined, saved } });
   }
-  return done;
+  const view = explainJob(shortResult(done));
+  return done.status === "queued" || done.status === "running"
+    ? { ...view, nextStep: `Still ${done.status}: call job_status with this jobId${outputFolder ? ` and outputFolder "${outputFolder}"` : " and an outputFolder"} to follow it and collect its results.` } as JobView
+    : view;
+}
+
+/** A job's state for a person or an AI: what it means, where it runs, its last output, results saved when asked. */
+export async function jobStatus(ctx: AgentContext, jobId: string, outputFolder?: string) {
+  const job = await openJob(ctx, await ctx.client.getJob(jobId));
+  const key = job.runs?.some((r) => r.progress) ? await loadJobKey(ctx, jobId) : null;
+  const runs = job.runs?.map(({ progress, ...r }) => {
+    let lastOutput: string | undefined;
+    if (progress && key) {
+      try {
+        lastOutput = decryptJson<{ tail?: string }>(key, progress).tail;
+      } catch {
+        /* not readable */
+      }
+    }
+    return { ...r, ...(lastOutput ? { lastOutput } : {}) };
+  });
+  const view = { ...job, ...(runs ? { runs } : {}) };
+  if (outputFolder && job.status === "done") {
+    const saved = await saveJobFiles(ctx, job, outputFolder);
+    return explainJob({ ...view, result: { ...(job.result as object), outputs: undefined, ...(saved.length ? { saved } : {}) } });
+  }
+  return explainJob(shortResult(view));
+}
+
+/** Stops jobs: queued ones never start, running ones stop on their computer within 30 seconds. */
+export async function cancelJobs(ctx: AgentContext, ids: string[]) {
+  const out: { jobId: string; stopped: boolean; why?: string }[] = [];
+  for (const id of ids) {
+    try {
+      await ctx.client.cancelJob(id);
+      out.push({ jobId: id, stopped: true });
+    } catch (err) {
+      out.push({ jobId: id, stopped: false, why: err instanceof ApiError && err.status === 409 ? "already finished" : (err as Error).message });
+    }
+  }
+  return out;
 }
 
 export type ModelTier = "small" | "medium" | "large";
