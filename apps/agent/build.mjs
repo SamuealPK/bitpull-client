@@ -46,6 +46,8 @@ function uiFiles() {
   out.push(["quick.js", join(here, "ui", "quick.js")]);
   // The model picker of the chats and of Projects.
   out.push(["modelpicker.js", join(here, "ui", "modelpicker.js")]);
+  // The cover shown when the account is not confirmed (nothing closes under it).
+  out.push(["account-guard.js", join(here, "ui", "account-guard.js")]);
   // The official logos of the connectors (simple-icons and gilbarbara/logos, CC0; scripts/gen-brand-icons.mjs).
   out.push(["brand-icons.js", join(here, "ui", "brand-icons.js")]);
   out.push(["brand-icons.css", join(here, "ui", "brand-icons.css")]);
@@ -56,8 +58,15 @@ function uiFiles() {
     if (e.isDirectory()) out.push([`bundled-skills/${e.name}/SKILL.md`, join(here, "ui", "bundled-skills", e.name, "SKILL.md")]);
   }
   out.push(["bundled-skills/index.json", join(here, "ui", "bundled-skills", "index.json")]);
+  // BitPull's tested Blender helpers, copied into every video folder as src/bitpull_film (2026-12-09).
+  for (const f of readdirSync(join(here, "ui", "film-lib", "bitpull_film"))) {
+    if (/\.(py|md)$/.test(f)) out.push([`film-lib/bitpull_film/${f}`, join(here, "ui", "film-lib", "bitpull_film", f)]);
+  }
+  out.push(["film-lib/bitpull_film/tests/test_bitpull_film.py", join(here, "ui", "film-lib", "bitpull_film", "tests", "test_bitpull_film.py")]);
   // The Skills page.
   out.push(["skills.js", join(here, "ui", "skills.js")]);
+  out.push(["assets.js", join(here, "ui", "assets.js")]);
+  out.push(["videostudio.js", join(here, "ui", "videostudio.js")]);
   // The computer's files and the copy/paste sheet for a phone.
   out.push(["pcfiles.js", join(here, "ui", "pcfiles.js")]);
   // The script the preview's proxy adds to the pages of a site under development.

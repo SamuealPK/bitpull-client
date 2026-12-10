@@ -1,3 +1,4 @@
+import { BLENDER_FOR_RENDERS, installedBlender } from "./blenderlocal.js";
 import { execFile, spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -93,7 +94,7 @@ async function has(cmd: string, args: string[] = ["--version"], label = cmd): Pr
 }
 
 export interface Installer {
-  id: "docker" | "ollama" | "apple-container" | "nvidia";
+  id: "docker" | "ollama" | "apple-container" | "nvidia" | "blender";
   /** What the button does: download and open the official installer, open a web page, or show a command. */
   kind: "download" | "page" | "command";
   url?: string;
@@ -102,27 +103,38 @@ export interface Installer {
 }
 
 /** The official installer of each tool for this computer's system and processor. */
+/** Blender's official build for this computer (the version BitPull renders with), or null when there is none. */
+export function blenderInstaller(os = platform(), cpu = arch(), version = BLENDER_FOR_RENDERS): Installer | null {
+  const base = `https://download.blender.org/release/Blender${version.split(".").slice(0, 2).join(".")}/blender-${version}`;
+  // Blender 5 has no build for Intel Macs nor for Linux on ARM: renders there run in BitPull's Docker image.
+  if (os === "darwin") return cpu === "arm64" ? { id: "blender", kind: "download", url: `${base}-macos-arm64.dmg`, fileName: `blender-${version}-macos-arm64.dmg` } : null;
+  if (os === "win32") return { id: "blender", kind: "download", url: `${base}-windows-${cpu === "arm64" ? "arm64" : "x64"}.msi`, fileName: `blender-${version}-windows-${cpu === "arm64" ? "arm64" : "x64"}.msi` };
+  return cpu === "x64" ? { id: "blender", kind: "page", url: "https://www.blender.org/download/" } : null;
+}
+
 export function installersFor(os = platform(), cpu = arch()): Record<string, Installer> {
   const mac = cpu === "arm64" ? "arm64" : "amd64";
+  const blender = blenderInstaller(os, cpu);
+  const withBlender = (r: Record<string, Installer>) => (blender ? { ...r, blender } : r);
   if (os === "darwin") {
-    return {
+    return withBlender({
       docker: { id: "docker", kind: "download", url: `https://desktop.docker.com/mac/main/${mac}/Docker.dmg`, fileName: "Docker.dmg" },
       ollama: { id: "ollama", kind: "download", url: "https://ollama.com/download/Ollama.dmg", fileName: "Ollama.dmg" },
       ...(cpu === "arm64" ? { "apple-container": { id: "apple-container", kind: "page", url: "https://github.com/apple/container/releases" } as Installer } : {}),
-    };
+    });
   }
   if (os === "win32") {
-    return {
+    return withBlender({
       docker: { id: "docker", kind: "download", url: "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe", fileName: "Docker Desktop Installer.exe" },
       ollama: { id: "ollama", kind: "download", url: "https://ollama.com/download/OllamaSetup.exe", fileName: "OllamaSetup.exe" },
       nvidia: { id: "nvidia", kind: "page", url: "https://www.nvidia.com/Download/index.aspx" },
-    };
+    });
   }
-  return {
+  return withBlender({
     docker: { id: "docker", kind: "command", command: "curl -fsSL https://get.docker.com | sudo sh && (sudo apt-get install -y uidmap || sudo dnf install -y shadow-utils) && dockerd-rootless-setuptool.sh install && docker context use rootless && sudo loginctl enable-linger $USER", url: "https://docs.docker.com/engine/install/" },
     ollama: { id: "ollama", kind: "command", command: "curl -fsSL https://ollama.com/install.sh | sh", url: "https://ollama.com/download/linux" },
     nvidia: { id: "nvidia", kind: "page", url: "https://www.nvidia.com/Download/index.aspx" },
-  };
+  });
 }
 
 /** A model that runs comfortably with this much memory. */
@@ -186,6 +198,8 @@ export async function setupStatus(ollamaUrl: string) {
     })(),
     openModels: modelsFor(currentPlatform(), ramGb),
     nvidia: os === "darwin" ? null : await has("nvidia-smi", ["-L"]),
+    // Blender for the person's own renders (2026-12-09): which one is installed, and whether this computer has a build.
+    blender: await installedBlender().then((b) => ({ installed: !!b, version: b?.version ?? null, wanted: BLENDER_FOR_RENDERS, supported: !!blenderInstaller() }), () => ({ installed: false, version: null, wanted: BLENDER_FOR_RENDERS, supported: !!blenderInstaller() })),
     recommendedModel: recommendedModel(ramGb),
     installers: installersFor(),
     tasks: listTasks(),

@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { addMedia, askChange, createFilm, filmStatus, listFilms, listMedia, readFilm, removeMedia, updateMedia, viewableFile } from "../src/films.js";
+import { addMedia, askChange, createFilm, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, missingFrames, readFilm, removeMedia, saveFilm, updateMedia, viewableFile } from "../src/films.js";
+import { mkdir } from "node:fs/promises";
 import type { AgentContext } from "../src/tools.js";
 
 // Videos from a description and the person's own images and sounds (owner, 2026-12-08), like the short "Keep Warm".
@@ -19,6 +20,38 @@ describe("videos and the media library", () => {
     ctx = { config: { ...defaultConfig(), folders: [join(base, "pictures")] }, client: {} as never, save: async () => {} };
   });
   const png = `data:image/png;base64,${Buffer.from("png").toString("base64")}`;
+
+  it("takes any length, a logo role, images put in the folder by hand, and asks which to use when none is linked (2026-12-09)", async () => {
+    const odd = await createFilm({ title: "Short", brief: "A tiny one.", seconds: 7.5 });
+    expect((await readFilm(odd.folder)).format.seconds).toBe(7.5);
+    const long = await createFilm({ title: "Long", brief: "A long one.", seconds: 1800 });
+    expect((await readFilm(long.folder)).format.seconds).toBe(1800);
+    // An image copied straight into the library's folder joins the library by itself.
+    await mkdir(join(process.env.BITPULL_MEDIA_DIR!, "images"), { recursive: true });
+    await writeFile(join(process.env.BITPULL_MEDIA_DIR!, "images", "logo.png"), "png");
+    const media = await listMedia();
+    expect(media.map((m) => m.file)).toContain("logo.png");
+    // A video with no reference asks which of the library's images to use.
+    const ask = await createFilm({ title: "Ask", brief: "Something." });
+    expect(ask.prompt).toContain("logo.png");
+    expect(ask.prompt).toMatch(/ask the person in one question which of them to use/);
+    const logo = await createFilm({ title: "Logo", brief: "With the logo.", references: [{ mediaId: media.find((m) => m.file === "logo.png")!.id, role: "logo" }] });
+    expect(logo.prompt).toContain("- logo:");
+  });
+
+  it("never puts together a video with missing frames without saying which (2026-12-09)", async () => {
+    const { folder } = await createFilm({ title: "Holes", brief: "Two shots." });
+    const film = await readFilm(folder);
+    film.shots = [{ id: "s1", title: "One", file: "shots/s1.blend", seconds: 0.25 }, { id: "s2", title: "Two", file: "shots/s2.blend" }];
+    await saveFilm(folder, film);
+    const dir = join(folder, "shots", "s1-render", "frames");
+    await mkdir(dir, { recursive: true });
+    for (const n of [1, 2, 4, 6]) await writeFile(join(dir, `frame_${String(n).padStart(4, "0")}.png`), "png");
+    const missing = await missingFrames(folder);
+    expect(missing).toEqual(["s1: frames 3, 5 missing", "s2: not rendered"]);
+    await expect(makeVideo(folder)).rejects.toThrow(/s1: frames 3, 5 missing/);
+    expect(await filmStatusText(folder)).toMatch(/No render started yet/);
+  });
 
   it("keeps an image once and lets any number of videos use it", async () => {
     const chick = await addMedia(ctx, { data: png, fileName: "chick.png", note: "the main character" }, { chosenByPerson: true });
@@ -36,6 +69,10 @@ describe("videos and the media library", () => {
     const { readFileSync } = await import("node:fs");
     const agents = readFileSync(join(a.folder, "AGENTS.md"), "utf8");
     expect(agents).toContain("bitpull video render");
+    expect(agents).toContain("video_wait");
+    // BitPull's tested Blender helpers are in every video folder (2026-12-09).
+    expect(existsSync(join(a.folder, "src", "bitpull_film", "compat.py"))).toBe(true);
+    expect(existsSync(join(a.folder, "src", "bitpull_film", "tests", "test_bitpull_film.py"))).toBe(true);
     expect(agents).toContain("Making a film by code");
     expect(readFileSync(join(a.folder, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n");
     expect(readFileSync(join(a.folder, "GEMINI.md"), "utf8")).toContain("AGENTS.md");

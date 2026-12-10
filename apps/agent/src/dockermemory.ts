@@ -42,7 +42,7 @@ export function wantedDockerMb(hostMb: number): number {
 }
 
 /** .wslconfig with `memory=` set to `gb` in [wsl2], unless the person set it: then null. */
-export function withWslMemory(text: string, gb: number): string | null {
+export function withWslMemory(text: string, gb: number, force = false): string | null {
   const lines = text.split(/\r?\n/);
   let section = "";
   let at = -1;
@@ -61,9 +61,11 @@ export function withWslMemory(text: string, gb: number): string | null {
       ours = (lines[i - 1] ?? "").trim() === MARK;
     }
   }
-  if (at >= 0 && !ours) return null;
+  // The person's own line is kept, unless they asked BitPull to raise it (`force`, approved in the panel).
+  if (at >= 0 && !ours && !force) return null;
   if (at >= 0) {
     lines[at] = `memory=${gb}GB`;
+    if (!ours) lines.splice(at, 0, MARK);
     return lines.join("\r\n");
   }
   if (sectionAt >= 0) {
@@ -163,5 +165,66 @@ export async function fixDockerMemory(cfg: Config, version: string, os = platfor
     return state((await restartDockerDesktop(false)) ? "done" : "restart", "hyperv", info.memMb);
   } catch {
     return state("failed", "unknown", null);
+  }
+}
+
+// ---- raised on request (2026-12-09, owner) ---------------------------------------------------------------------
+// The person raises the memory lent in the panel above what Docker has: on Save the panel asks, and with their approval
+// BitPull raises Docker's own limit (Windows: .wslconfig or Docker Desktop's setting; macOS: Docker Desktop's setting)
+// and restarts Docker Desktop. A value the person wrote themselves is replaced only then.
+
+/** Docker Desktop's settings file on a Mac (newer versions: settings-store.json, MemoryMiB). */
+async function macSetting(): Promise<{ file: string; key: string; data: Record<string, unknown> } | null> {
+  const dir = join(homedir(), "Library", "Group Containers", "group.com.docker");
+  for (const [name, key] of [["settings-store.json", "MemoryMiB"], ["settings.json", "memoryMiB"]] as const) {
+    try {
+      const data = JSON.parse(await readFile(join(dir, name), "utf8")) as Record<string, unknown>;
+      if (typeof data[key] === "number") return { file: join(dir, name), key, data };
+    } catch {
+      /* not this one */
+    }
+  }
+  return null;
+}
+
+async function restartDockerDesktopMac(): Promise<boolean> {
+  await run("osascript", ["-e", 'quit app "Docker"'], 60_000);
+  await new Promise((r) => setTimeout(r, 5000));
+  return (await run("open", ["-a", "Docker"], 30_000)) && (await waitForDocker()) !== null;
+}
+
+/** Docker's own memory now, in MB, and the most it can get on this computer (the host minus 3 GB). */
+export async function dockerMemoryLimits(): Promise<{ haveMb: number; maxMb: number } | null> {
+  const info = await dockerInfo();
+  return info ? { haveMb: info.memMb, maxMb: wantedDockerMb(Math.floor(totalmem() / 1024 / 1024)) } : null;
+}
+
+/**
+ * Raises Docker's memory to `wantMb` (at most what the computer can spare), after the person approved it in the panel.
+ * Returns what happened. Never throws.
+ */
+export async function raiseDockerMemory(wantMb: number, os = platform()): Promise<{ result: DockerMemoryState["result"]; haveMb: number | null; wantMb: number }> {
+  const max = wantedDockerMb(Math.floor(totalmem() / 1024 / 1024));
+  const target = Math.min(max, Math.ceil(wantMb / 1024) * 1024);
+  try {
+    const info = await dockerInfo();
+    if (!info) return { result: "unknown", haveMb: null, wantMb: target };
+    if (info.memMb >= target - 256) return { result: "ok", haveMb: info.memMb, wantMb: target };
+    if (os === "win32" && info.wsl) {
+      const file = join(process.env.USERPROFILE ?? homedir(), ".wslconfig");
+      const text = await readFile(file, "utf8").catch(() => "");
+      const next = withWslMemory(text, target / 1024, true)!;
+      if (next !== text) await writeFile(file, next);
+      if (await otherWslRunning()) return { result: "restart", haveMb: info.memMb, wantMb: target };
+      return { result: (await restartDockerDesktop(true)) ? "done" : "restart", haveMb: info.memMb, wantMb: target };
+    }
+    const setting = os === "darwin" ? await macSetting() : os === "win32" ? await hypervSetting() : null;
+    if (!setting) return { result: "unknown", haveMb: info.memMb, wantMb: target };
+    setting.data[setting.key] = target;
+    await writeFile(setting.file, JSON.stringify(setting.data, null, 2));
+    const restarted = os === "darwin" ? await restartDockerDesktopMac() : await restartDockerDesktop(false);
+    return { result: restarted ? "done" : "restart", haveMb: info.memMb, wantMb: target };
+  } catch {
+    return { result: "failed", haveMb: null, wantMb: target };
   }
 }

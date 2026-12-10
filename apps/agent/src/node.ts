@@ -1,3 +1,4 @@
+import { warmBlenderGpu } from "./blenderlocal.js";
 import { checkWindow } from "./lendwindow.js";
 import { appVersion } from "./updatenote.js";
 import { managedOllama, managedOllamaExe } from "./ollama.js";
@@ -88,8 +89,14 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   }, opts.groups);
   ctx.groups = groups;
   groupEngine.chat = (spec, signal) => groups.chat(spec, signal);
-  const lendable = async () =>
-    (await lendingAllowed(ctx.config.lending)).ok ? detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, await sandbox()) : null;
+  // Lending to others follows the person's rules; their own jobs come anyway ("ownOnly"), unless the computer
+  // itself cannot take them (disk or memory nearly full).
+  const lendable = async () => {
+    const allowed = await lendingAllowed(ctx.config.lending);
+    if (!allowed.ok && !allowed.own) return null;
+    const capacity = await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, await sandbox());
+    return allowed.ok ? capacity : { ...capacity, ownOnly: true };
+  };
 
   ctx.capacity = async () => {
     const capacity = await lendable();
@@ -177,10 +184,12 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     })
     .catch(() => undefined)
     .finally(() => (dockerReady = true));
+  // The first use of the graphics card by Blender, prepared once in the background (macOS, 2026-12-09).
+  if (!process.env.VITEST) setTimeout(() => warmBlenderGpu(), 60_000).unref();
   const worker = startWorker(ctx, {
     pollMs: opts.workerPollMs,
     sandbox,
-    rules: async () => (dockerReady ? lendingAllowed(ctx.config.lending) : { ok: false, reason: "docker_setup" }),
+    rules: async () => (dockerReady ? lendingAllowed(ctx.config.lending) : { ok: false, reason: "docker_setup", own: false }),
   });
   void slots.then((n) => worker.setInferenceSlots(n));
   status.worker = worker.status;

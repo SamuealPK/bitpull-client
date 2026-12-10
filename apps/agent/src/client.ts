@@ -119,6 +119,12 @@ export interface Capacity {
   platforms?: ("linux/amd64" | "linux/arm64")[];
   /** Blender installed here, for the owner's own renders without a container (0.1.62). */
   nativeBlender?: string;
+  /** Only the owner's own jobs right now (lending to others paused, outside its hours, or the owner's own render). */
+  ownOnly?: boolean;
+  /** What limits the memory offered: the person's rule, the share of the computer, or Docker's own limit (from 0.1.63). */
+  memoryLimitedBy?: "rules" | "share" | "docker";
+  /** Docker's own memory, when Docker runs the jobs (from 0.1.63). */
+  dockerMb?: number;
 }
 
 export type Placement = "auto" | "mine";
@@ -411,6 +417,49 @@ export class CoordinatorClient {
   machineFinish(site: string) {
     return this.call<{ site: string; url: string }>("POST", "/v1/hosting/machine/finish", { site }, 300_000);
   }
+  // Resources for videos (2026-12-09): the shared list, getting one (paid once), publishing one's own.
+  assetsList(q: { q?: string; category?: string; sort?: string; free?: boolean; offset?: number }) {
+    const p = new URLSearchParams();
+    if (q.q) p.set("q", q.q);
+    if (q.category) p.set("category", q.category);
+    if (q.sort) p.set("sort", q.sort);
+    if (q.free) p.set("free", "1");
+    if (q.offset) p.set("offset", String(q.offset));
+    return this.call<{ assets: RemoteAsset[]; more: boolean }>("GET", `/public/assets?${p}`);
+  }
+  assetCategories() {
+    return this.call<{ categories: Record<string, number> }>("GET", "/public/assets/categories");
+  }
+  assetBitpullSources() {
+    return this.call<{ sources: string[] }>("GET", "/public/assets/bitpull-sources");
+  }
+  assetItem(id: string) {
+    return this.call<RemoteAsset & { own: boolean; got: boolean; myStars: number | null }>("GET", `/v1/assets/${encodeURIComponent(id)}`);
+  }
+  assetGet(id: string) {
+    return this.call<RemoteAsset & { download: { code: string; codeHash: string; files?: string } }>("POST", `/v1/assets/${encodeURIComponent(id)}/get`, {});
+  }
+  assetPublish(body: unknown) {
+    return this.call<{ id: string; uploads: { previews: string[]; files?: string } }>("POST", "/v1/assets/publish", body, 60_000);
+  }
+  assetReady(id: string) {
+    return this.call<{ ok: true; version: number }>("POST", `/v1/assets/${encodeURIComponent(id)}/ready`, {});
+  }
+  assetsMine() {
+    return this.call<{ assets: (RemoteAsset & { status: string })[]; earned: number }>("GET", "/v1/assets/mine");
+  }
+  assetsGot() {
+    return this.call<{ assets: (RemoteAsset & { paid: number })[] }>("GET", "/v1/assets/got");
+  }
+  assetRate(id: string, stars: number) {
+    return this.call<{ rating: number | null; ratings: number; mine: number }>("POST", "/v1/assets/rate", { id, stars });
+  }
+  assetReport(id: string, reason: string, note?: string) {
+    return this.call<{ ok: true }>("POST", "/v1/assets/report", { id, reason, ...(note ? { note } : {}) });
+  }
+  assetUnpublish(id: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/assets/${encodeURIComponent(id)}`);
+  }
   // Community templates (others' projects to copy, and the person's own published ones).
   templatesList(q = "") {
     return this.call<{ templates: { id: string; title: string; description: string; kind: string; liveUrl: string | null; bytes: number; files: number; copies: number }[] }>("GET", `/public/templates?q=${encodeURIComponent(q)}`);
@@ -685,8 +734,16 @@ export class CoordinatorClient {
   listJobs() {
     return this.call<{ jobs: JobView[] }>("GET", "/v1/jobs");
   }
+  /** Several jobs' states in one request, without their results (servers before 2026-12-09 answer the last 20). */
+  jobsByIds(ids: string[]) {
+    return this.call<{ jobs: JobView[] }>("GET", `/v1/jobs?ids=${ids.map(encodeURIComponent).join(",")}`);
+  }
   cancelJob(id: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/jobs/${encodeURIComponent(id)}`);
+  }
+  /** The job's result is saved on this computer: BitPull's server drops its copy (from 0.1.63). */
+  jobReceived(id: string) {
+    return this.call<{ ok: boolean }>("POST", `/v1/jobs/${encodeURIComponent(id)}/received`, {});
   }
   fileLimits(placement: Placement = "auto") {
     return this.call<FileLimits>("GET", `/v1/files/limits?placement=${placement}`);
@@ -704,7 +761,7 @@ export class CoordinatorClient {
   deleteFile(id: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/files/${encodeURIComponent(id)}`);
   }
-  claimJob(nodeId: string, boxKey: string, only?: "inference") {
+  claimJob(nodeId: string, boxKey: string, only?: "inference" | "own" | "own_extra") {
     return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey, ...(only ? { only } : {}) });
   }
   /** The computer running a job: still at it, its phase, the last output encrypted with the job's key (0.1.62). */
@@ -749,4 +806,28 @@ export interface PlansInfo {
   welcomeCredits: number;
   /** Whether payments are active. */
   payments: boolean;
+}
+
+/** A resource for videos as BitPull's list shows it. */
+export interface RemoteAsset {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  category: string;
+  tags: string[];
+  license: string;
+  blender: string;
+  price: number;
+  by: string;
+  byBitpull: boolean;
+  source: { provider: string; id: string; url: string } | null;
+  stats: Record<string, number>;
+  previews: string[];
+  filesBytes: number;
+  version: number;
+  gets: number;
+  rating: number | null;
+  ratings: number;
+  updatedAt: string;
 }

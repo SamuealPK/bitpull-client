@@ -174,7 +174,29 @@ export async function groupPreview(ctx: AgentContext, modelId: string) {
 /** The person's computers, with this one marked: those in the network run their jobs first, for free. */
 export async function myNetwork(ctx: AgentContext) {
   const { nodes } = await ctx.client.me();
-  return nodes.map((n) => ({ ...n, thisComputer: n.id === ctx.config.nodeId, canRun: !!n.capacity && (n.capacity.containers || n.capacity.models.length > 0) }));
+  // A Mac with only Blender can still run its owner's renders (2026-12-09: it showed "nothing to offer").
+  return nodes.map((n) => ({ ...n, thisComputer: n.id === ctx.config.nodeId, canRun: !!n.capacity && (n.capacity.containers || n.capacity.models.length > 0 || !!n.capacity.nativeBlender) }));
+}
+
+/**
+ * The person's computers in one short list, the same everywhere (app, terminal, AI tools; 2026-12-09): name, online,
+ * in the network, cores and memory lent, Blender, and what holds it back.
+ */
+export function computersText(nodes: Awaited<ReturnType<typeof myNetwork>>): string[] {
+  return nodes.map((n) => {
+    const c = n.capacity;
+    const facts = [
+      n.online ? "online" : "offline",
+      n.inNetwork ? "in your network" : "NOT in your network (bitpull network add)",
+      c ? `${c.cpus} cores, ${Math.round((c.memoryMb / 1024) * 10) / 10} GB lent` : n.online ? "lends nothing now" : "",
+      c?.nativeBlender ? `Blender ${c.nativeBlender}` : "",
+      c?.containers ? "containers" : "",
+      c?.memoryLimitedBy === "docker" ? `memory limited by Docker (${Math.round(((c.dockerMb ?? 0) / 1024) * 10) / 10} GB): raise it in that computer's panel` : "",
+      c && (c.containers || c.nativeBlender) && c.memoryMb < 2048 ? "too little memory for Blender renders (2 GB needed)" : "",
+      c?.ownOnly ? "lending to others paused: your own jobs only" : "",
+    ].filter(Boolean);
+    return `${n.inNetwork ? "✓" : "·"} ${n.name ?? "computer"} ${n.id.slice(0, 8)}${n.thisComputer ? " (this computer)" : ""}: ${facts.join(" · ")}`;
+  });
 }
 
 /** Adds a computer of this account to the network, or removes it. "this" means this computer. */
@@ -665,6 +687,8 @@ export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: stri
     await ctx.client.deleteFile(f.id).catch(() => undefined);
     saved.push(dest);
   }
+  // Everything is on this computer now: BitPull's server drops its copy (a lighter database, 2026-12-09).
+  await ctx.client.jobReceived(job.id).catch(() => undefined);
   return saved;
 }
 

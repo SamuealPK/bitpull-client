@@ -15,6 +15,8 @@ import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
 import { BLENDER_IMAGE_REPO, communitySafe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
 import { installedBlender } from "./blenderlocal.js";
 import { RENDER_SCRIPT } from "./renderscript.js";
+import { memoryPressure, otherBlenders, ownBlenderPids, smallComputer, swapUsedMb } from "./memguard.js";
+import { ownRenderRunning } from "./render.js";
 import type { AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -147,21 +149,40 @@ export function withinHours(hours: [number, number] | null, now: Date): boolean 
   return from <= to ? h >= from && h < to : h >= from || h < to;
 }
 
-/** Whether the user's rules allow lending right now, and why not. */
-export async function lendingAllowed(rules: LendingRules, now = new Date()): Promise<{ ok: boolean; reason?: string }> {
+/** After a job had to be stopped for memory, other people's jobs wait this long (the owner's own still come). */
+const MEMORY_REST_MS = 10 * 60_000;
+let communityRestUntil = 0;
+/** Other people's jobs wait a while: the computer just ran short of memory. */
+export const restFromCommunity = (ms = MEMORY_REST_MS) => void (communityRestUntil = Date.now() + ms);
+
+/**
+ * Whether the computer works right now: `ok` for other people's jobs (the person's lending rules), `own` for the
+ * person's own jobs (second video test, 2026-12-09: pause, hours, battery and "in use" are for others only; the
+ * owner's own renders always come, unless the computer itself cannot take them: disk or memory nearly full, another
+ * Blender already running on a computer with 16 GB or less).
+ */
+export async function lendingAllowed(rules: LendingRules, now = new Date()): Promise<{ ok: boolean; reason?: string; own: boolean }> {
   // A machine BitPull rents for someone (BitPull in the browser, cloud agents) never lends to others.
-  if (process.env.BITPULL_CLOUD_AGENT) return { ok: false, reason: "lending_off" };
-  if (!rules.enabled) return { ok: false, reason: "lending_off" };
-  if (rules.paused) return { ok: false, reason: "paused" };
+  if (process.env.BITPULL_CLOUD_AGENT) return { ok: false, reason: "lending_off", own: false };
   const free = await freeDiskBytes();
-  if (free !== null && free < MIN_FREE_DISK_BYTES) return { ok: false, reason: "low_disk" };
-  if (!withinHours(rules.hours, now)) return { ok: false, reason: "outside_hours" };
-  if (rules.onlyOnAc && (await onAcPower()) === false) return { ok: false, reason: "on_battery" };
+  if (free !== null && free < MIN_FREE_DISK_BYTES) return { ok: false, reason: "low_disk", own: false };
+  // The tests never depend on the memory or the programs of the computer running them.
+  const real = !process.env.VITEST;
+  const pressure = real ? await memoryPressure() : "ok";
+  if (pressure === "critical") return { ok: false, reason: "memory_pressure", own: false };
+  if (real && totalmem() <= 16.5 * 1024 ** 3 && (await otherBlenders(ownBlenderPids)).length) return { ok: false, reason: "blender_running", own: false };
+  // Lending switched off altogether: the computer works for nobody, not even its owner (the person turned it off).
+  if (!rules.enabled) return { ok: false, reason: "lending_off", own: false };
+  if (rules.paused) return { ok: false, reason: "paused", own: true };
+  if (pressure === "warn" || Date.now() < communityRestUntil) return { ok: false, reason: "memory_pressure", own: true };
+  if (real && (await ownRenderRunning())) return { ok: false, reason: "own_render", own: true };
+  if (!withinHours(rules.hours, now)) return { ok: false, reason: "outside_hours", own: true };
+  if (rules.onlyOnAc && (await onAcPower()) === false) return { ok: false, reason: "on_battery", own: true };
   if (rules.idleMinutes > 0) {
     const idle = await idleSeconds();
-    if (idle !== null && idle < rules.idleMinutes * 60) return { ok: false, reason: "computer_in_use" };
+    if (idle !== null && idle < rules.idleMinutes * 60) return { ok: false, reason: "computer_in_use", own: true };
   }
-  return { ok: true };
+  return { ok: true, own: true };
 }
 
 // ---- capacity ------------------------------------------------------------------
@@ -190,15 +211,23 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   const installed = serving ? [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models())].filter(isShareable) : [];
   const free = await freeDiskBytes();
   const room = free === null ? 0 : Math.max(0, Math.floor((free - MIN_FREE_DISK_BYTES) / 1024 / 1024));
+  const limits = { rules: rules.maxMemoryMb, share: Math.floor((totalmem() / 1024 / 1024) * LENDABLE_MEMORY_SHARE), docker: dockerMb ? Math.max(0, dockerMb - DOCKER_MEMORY_MARGIN_MB) : Number.POSITIVE_INFINITY };
+  const memoryMb = Math.min(limits.rules, limits.share, limits.docker);
+  // Which of the three limits holds the memory back, so the panel and the waiting reasons can say it (2026-12-09).
+  const memoryLimitedBy = memoryMb === limits.docker && limits.docker < Math.min(limits.rules, limits.share) ? "docker" : memoryMb === limits.rules && limits.rules < limits.share ? "rules" : "share";
   return {
     cpus: Math.min(rules.maxCpus, cpus().length),
-    memoryMb: Math.min(rules.maxMemoryMb, Math.floor((totalmem() / 1024 / 1024) * LENDABLE_MEMORY_SHARE), dockerMb ? Math.max(0, dockerMb - DOCKER_MEMORY_MARGIN_MB) : Number.POSITIVE_INFINITY),
+    memoryMb,
+    memoryLimitedBy,
+    ...(dockerMb ? { dockerMb } : {}),
     // No limit unless the person set one: what the disk can spare above the 5 GB that always stay free.
     diskMb: rules.maxDiskGb ? Math.min(rules.maxDiskGb * 1024, room) : room,
     gpu: rules.gpu,
     gpuClasses: GPU_CLASSES_VERSION,
     models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
-    containers: rules.containers && !!sandbox,
+    // Docker that does not answer now (stopped, asleep) offers no containers, whatever the sandbox check said hours
+    // ago: a computer must never take a part it cannot run (second video test, 2026-12-09).
+    containers: rules.containers && !!sandbox && (sandbox.cli !== "docker" || process.env.VITEST === "true" || dockerMb !== null),
     isolation: sandbox?.isolation ?? "container",
     // Plain Docker on Linux: other people's container jobs never come here, only the owner's own (2026-12-07).
     communityContainers: rules.containers && communitySafe(sandbox),
@@ -233,6 +262,9 @@ function capped() {
 
 /** Results up to this size travel inside the encrypted result; larger ones as large files. */
 const INLINE_FILE_BYTES = 1_000_000;
+/** The same, when the job can send large files to BitPull's file storage. */
+const INLINE_WITH_FILES_BYTES = 256_000;
+const MAX_OUTPUT_WITH_FILES_BYTES = 1_000_000;
 
 /**
  * The job's results: small files inside the result, large ones uploaded encrypted with `large` when
@@ -257,14 +289,22 @@ export async function collectOutputs(dir: string, large?: ContainerJob["largeOut
       else if (e.isFile()) {
         const s = await lstat(join(d, e.name));
         if (!s.isFile()) continue;
-        if (s.size <= INLINE_FILE_BYTES && total + s.size <= MAX_OUTPUT_BYTES) {
+        // With BitPull's file storage on, only small files ride inside the result (it is kept in BitPull's database
+        // until the requester has it): frames go to the file storage (2026-12-09, a full database disk).
+        const inlineMax = large ? INLINE_WITH_FILES_BYTES : INLINE_FILE_BYTES;
+        const totalMax = large ? MAX_OUTPUT_WITH_FILES_BYTES : MAX_OUTPUT_BYTES;
+        if (s.size <= inlineMax && total + s.size <= totalMax) {
           total += s.size;
           out[p] = (await readFile(join(d, e.name))).toString("base64");
           continue;
         }
         const sent = large ? await large(p, join(d, e.name), s.size).catch(() => null) : null;
         if (sent) files.push(sent);
-        else skipped.push(p);
+        // File storage off or failing: still inside the result when it fits the usual limits.
+        else if (s.size <= INLINE_FILE_BYTES && total + s.size <= MAX_OUTPUT_BYTES) {
+          total += s.size;
+          out[p] = (await readFile(join(d, e.name))).toString("base64");
+        } else skipped.push(p);
       }
     }
   }
@@ -607,9 +647,16 @@ async function runNativeRender(spec: ContainerJob, blender: string, range: { sta
     const started = Date.now();
     const stdout = capped();
     const stderr = capped();
-    const args = ["-b", "--factory-startup", "--disable-autoexec", scene, "-P", script, "--", "--start", String(range.start), "--end", String(range.end), "--out", out, ...(range.device ? ["--device", range.device] : [])];
+    // Never every processor (the screen must stay responsive: 1–2 left free), never beyond what the part asked; on a
+    // computer with 8 GB or less the processors, not the graphics card (a kernel panic on 2026-12-09).
+    const cores = cpus().length;
+    const threads = Math.max(1, Math.min(spec.cpus || cores, cores - (cores > 4 ? 2 : 1)));
+    const device = smallComputer() && (!range.device || range.device === "auto") ? "cpu" : range.device;
+    const args = ["-b", "--factory-startup", "--disable-autoexec", "-t", String(threads), scene, "-P", script, "--", "--start", String(range.start), "--end", String(range.end), "--out", out, ...(device ? ["--device", device] : [])];
     const exitCode = await new Promise<number>((resolve, reject) => {
       const child = spawn(blender, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, cwd: workdir });
+      if (child.pid) ownBlenderPids.add(child.pid);
+      child.on("close", () => child.pid && ownBlenderPids.delete(child.pid));
       child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
       child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
       const kill = () => child.kill("SIGKILL");
@@ -648,6 +695,9 @@ async function waitForKey(ctx: AgentContext, jobId: string, signal: AbortSignal,
 
 /** Runs one claimed job end to end: key, decryption, sandbox or model, encrypted result. */
 export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sandbox | null, outerSignal: AbortSignal, keyWaitMs = KEY_WAIT_MS) {
+  // "I have it" at once (from 0.1.63): the server takes back, within 3 minutes, a part a computer took and never
+  // started (second video test, 2026-12-09: a part waited 2 hours on a Mac that could not run it).
+  if (job.kind === "container") await ctx.client.jobProgress(job.jobId, ctx.config.nodeId, "starting").catch(() => null);
   const key = await waitForKey(ctx, job.jobId, outerSignal, keyWaitMs);
   if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: outerSignal.aborted ? "stopped_by_owner" : "key_timeout" });
   let outcome: JobOutcome;
@@ -687,6 +737,23 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     };
   };
   if (beats) void beat();
+  // Memory watch (2026-12-09: a Mac with 8 GB froze during a render): every 5 s; critical twice in a row stops the
+  // job before the computer stalls, it goes back to the queue, and other people's jobs rest for 10 minutes.
+  let memoryStopped = false;
+  const swapBase = job.kind === "container" ? await swapUsedMb() : null;
+  let critical = 0;
+  const memWatch = job.kind === "container" && !process.env.VITEST
+    ? setInterval(() => {
+        void memoryPressure(swapBase).then((p) => {
+          critical = p === "critical" ? critical + 1 : 0;
+          if (critical >= 2 && !memoryStopped) {
+            memoryStopped = true;
+            restFromCommunity();
+            local.abort();
+          }
+        });
+      }, 5000)
+    : null;
   try {
     const secret = decryptJson<Record<string, unknown>>(key, job.payload);
     // What the coordinator checked and bills always wins over the requester's encrypted part.
@@ -737,13 +804,16 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
   } finally {
     release();
     if (beats) clearInterval(beats);
+    if (memWatch) clearInterval(memWatch);
     outerSignal.removeEventListener("abort", passAbort);
   }
+  if (memoryStopped) return reportWithRetry(ctx, job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "memory_pressure: this computer was running out of memory, the part was stopped before it froze" }).catch(() => undefined);
   if (canceled) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "canceled_by_requester" }).catch(() => undefined);
   // The computer slept during the job: said in the result, so nobody wonders why it took so long.
   if (outcome.ok && slept > 60 && outcome.result && typeof outcome.result === "object") outcome.result = { ...(outcome.result as object), computerSleptSeconds: Math.round(slept) };
-  if (!outcome.ok) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: outcome.error });
-  return ctx.client.reportJob(job.jobId, {
+  if (!outcome.ok) return reportWithRetry(ctx, job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: outcome.error });
+  // Finished work is never thrown away because BitPull's server is briefly down: the report is tried again.
+  return reportWithRetry(ctx, job.jobId, {
     nodeId: ctx.config.nodeId,
     ok: true,
     result: encryptJson(key, outcome.result),
@@ -751,6 +821,25 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     commitment: resultCommitment(key, comparable(outcome.result)),
     usage: outcome.usage,
   });
+}
+
+/** A server or network error that may pass: worth trying the same report again. */
+export const transient = (err: unknown) => /^http_5\d\d|fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket|network|timeout|aborted/i.test((err as Error)?.message ?? "");
+
+/**
+ * Sends a job's result, trying again for up to `maxMs` (15 minutes) while BitPull's server or the network is down
+ * (second video test, 2026-12-09: finished frames were lost when the server answered 502). A refusal (4xx) is final.
+ */
+export async function reportWithRetry(ctx: AgentContext, jobId: string, body: Parameters<AgentContext["client"]["reportJob"]>[1], maxMs = 15 * 60_000, waitMs = 5_000) {
+  const end = Date.now() + maxMs;
+  for (let wait = waitMs; ; wait = Math.min(wait * 2, 60_000)) {
+    try {
+      return await ctx.client.reportJob(jobId, body);
+    } catch (err) {
+      if (!transient(err) || Date.now() + wait > end) throw err;
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
 }
 
 function comparable(result: unknown): unknown {
@@ -773,11 +862,14 @@ export interface WorkerStatus {
  */
 export function startWorker(
   ctx: AgentContext,
-  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string }>; sandbox?: () => Promise<Sandbox | null>; inferenceSlots?: number } = {},
+  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string; own?: boolean }>; sandbox?: () => Promise<Sandbox | null>; inferenceSlots?: number } = {},
 ) {
   const status: WorkerStatus = { state: "off", completed: 0 };
   let stopped = false;
-  const running = new Set<AbortController>();
+  // Each running job, and whether it is the owner's own (the pause button stops only other people's, 2026-12-09).
+  const running = new Map<AbortController, { mine: boolean; kind: string }>();
+  /** Slot number of the big computers' second render slot (own parts only). */
+  const OWN_EXTRA = 100;
   // Several questions at once (2026-12-06): as many as the computer can (hardware.ts inferenceSlots, Ollama's
   // OLLAMA_NUM_PARALLEL); a machine BitPull rents says it with BITPULL_WORKER_SLOTS. The first slot takes any job;
   // the others only questions to models, never a second container next to the first.
@@ -792,19 +884,24 @@ export function startWorker(
     while (!stopped) {
       try {
         const allowed = await checkRules();
-        if (!allowed.ok) {
-          Object.assign(status, { state: allowed.reason === "lending_off" ? "off" : "waiting", reason: allowed.reason, currentJob: undefined });
+        // Other people's jobs follow the lending rules; the owner's own come anyway, on the first slot (and the second
+        // render slot of a big computer), unless the computer itself cannot take them.
+        const ownOnly = !allowed.ok && allowed.own === true && (slot === 0 || slot === OWN_EXTRA);
+        const extraBusy = slot === OWN_EXTRA && ![...running.values()].some((r) => r.mine && r.kind === "container");
+        if ((!allowed.ok && !ownOnly) || extraBusy) {
+          if (slot !== OWN_EXTRA && !running.size) Object.assign(status, { state: allowed.reason === "lending_off" ? "off" : "waiting", reason: allowed.reason, currentJob: undefined });
         } else {
           const sandbox = await getSandbox();
           cleared ??= clearJobLeftovers(sandbox?.cli === "docker").then(() => undefined);
           await cleared;
           // Another slot may be working: the computer is "waiting" only when none is.
-          if (!running.size) Object.assign(status, { state: "waiting", reason: "no_jobs", currentJob: undefined });
+          if (!running.size) Object.assign(status, { state: "waiting", reason: ownOnly ? allowed.reason : "no_jobs", currentJob: undefined });
           status.sandbox = sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none";
-          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey, slot > 0 ? "inference" : undefined);
+          const only = slot === OWN_EXTRA ? "own_extra" : ownOnly ? "own" : slot > 0 ? "inference" : undefined;
+          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey, only);
           if (job) {
             const current = new AbortController();
-            running.add(current);
+            running.set(current, { mine: job.mine === true, kind: job.kind });
             Object.assign(status, { state: "working", reason: undefined, currentJob: { id: job.jobId, kind: job.kind, since: new Date().toISOString() } });
             try {
               await executeJob(ctx, job, sandbox, current.signal);
@@ -826,6 +923,9 @@ export function startWorker(
     for (; started < Math.max(1, Math.min(16, n)); started++) void loop(started);
   };
   grow(slots);
+  // A big computer (12+ processors, 24+ GB) takes a second part of its owner's render beside the first (2026-12-09:
+  // 96 parts in a row on one computer); the server gives it only when two fit in what the computer lends.
+  if (cpus().length >= 12 && totalmem() >= 24 * 1024 ** 3 && !opts.rules) void loop(OWN_EXTRA);
 
   return {
     status,
@@ -833,11 +933,11 @@ export function startWorker(
     setInferenceSlots: (n: number) => {
       if (!process.env.BITPULL_WORKER_SLOTS) grow(n);
     },
-    /** Stops the running jobs at once (used by the pause button). */
-    abortCurrent: () => running.forEach((c) => c.abort()),
+    /** Stops other people's running jobs at once (the pause button); the owner's own go on. */
+    abortCurrent: () => running.forEach((r, c) => !r.mine && c.abort()),
     stop: () => {
       stopped = true;
-      running.forEach((c) => c.abort());
+      running.forEach((_, c) => c.abort());
     },
   };
 }

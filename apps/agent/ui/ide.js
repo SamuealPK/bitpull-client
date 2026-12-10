@@ -5053,6 +5053,7 @@
   (async () => {
     drawIcons(document);
     await loadWords();
+    if (window.bitpullAccountGuard) window.bitpullAccountGuard({ api, t });
     await useIconTheme(store.get("iconTheme", "seti"), false);
     // Asked from the chat ("Integrations"): the Extensions view, on its Integrations tab.
     const openView = store.get("openView", null);

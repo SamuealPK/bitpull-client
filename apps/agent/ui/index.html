@@ -101,6 +101,14 @@
   .vv-pick { display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:8px; align-items:center; margin:6px 0; }
   .vv-pick img, .vv-pick .vv-sound { width:48px; height:48px; object-fit:cover; border-radius:8px; display:flex; align-items:center; justify-content:center; background:var(--bg); }
   .vv-shots { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:8px; }
+  #vv-new .field label, #vv-detail .field label { grid-template-columns:minmax(0,1fr); }
+  .sk-ask label.hint { display:flex; gap:8px; align-items:center; }
+  #vv-new .field label > input, #vv-new .field label > textarea, #vv-detail .field label > textarea { justify-self:stretch; width:100%; max-width:none; }
+  #vv-brief { min-height:110px; }
+  #vv-detail.vs-on .field:has(#vv-change-all) { display:none; }
+  .vv-more { margin:8px 0; } .vv-more summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  #vv-studio .spin { width:16px; height:16px; border-radius:50%; border:2px solid var(--line); border-top-color:var(--accent); animation:vs-spin 0.9s linear infinite; flex:none; }
+  @keyframes vs-spin { to { transform:rotate(360deg); } }
   .vv-shot { border:1px solid var(--line); border-radius:10px; padding:8px; background:var(--bg); }
   .vv-still { position:relative; cursor:crosshair; border-radius:8px; overflow:hidden; background:#000; min-height:60px; }
   .vv-still img { display:block; width:100%; }
@@ -179,7 +187,7 @@
   .sk-editor textarea { width:100%; min-height:320px; font:12.5px/1.45 ui-monospace,Menlo,monospace; }
   #sk-e-ai textarea { min-height:220px; }
   .sk-editor .row, .sk-ask .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .sk-ask .sheet { width:min(440px, 100%); }
+  .sk-ask .sheet { width:min(440px, 100%); background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:18px; box-shadow:0 12px 36px rgba(0,0,0,.35); text-align:start; display:flex; flex-direction:column; gap:10px; }
   .sk-stars { font-size:12px; color:var(--warn); white-space:nowrap; }
   .sk-acts { display:flex; gap:6px; align-items:center; }
   .sk-ask .sheet.sk-detail { width:min(640px, 100%); max-height:90vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
@@ -187,7 +195,7 @@
   .sk-rate { display:flex; gap:6px; margin:8px 0; }
   .sk-rate button { font-size:22px; padding:4px 10px; color:var(--warn); }
   .sk-reasons { display:flex; flex-direction:column; gap:4px; margin:8px 0; }
-  .sk-ask .field { display:flex; flex-direction:column; gap:5px; border:0; font-size:13px; color:var(--muted); }
+  .sk-ask .field { text-align:start; display:flex; flex-direction:column; gap:5px; border:0; font-size:13px; color:var(--muted); }
   .sk-ask textarea { width:100%; }
   .sched-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:8px; }
   .sched-head h2 { font-size:26px; margin:0; font-family:ui-serif, Georgia, serif; font-weight:500; }
@@ -453,6 +461,13 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
 .br-code{font-size:1.4em;letter-spacing:2px}
 .upd-note{position:fixed;right:14px;bottom:14px;z-index:9998;max-width:min(460px,calc(100vw - 28px));display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--surface);color:var(--text);border:1px solid var(--accent,#0891b2);border-left-width:4px;border-radius:10px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
 .upd-note span{flex:1 1 100%}
+
+  /* iPhone and iPad zoom the page into any field written smaller than 16px when it is tapped (owner, 2026-12-10: the
+     screen must stay still). On touch screens every field is 16px; pinch zoom stays possible. */
+  @media (pointer: coarse) {
+    input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]), select, textarea, [contenteditable="true"], [contenteditable=""] { font-size: 16px !important; }
+  }
+  
 </style>
 </head>
 <body>
@@ -659,17 +674,24 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
   </section>
   <section id="vv-main">
     <div id="vv-list">
-      <div class="vv-row"><h2 data-i18n="video.title" style="margin:0"></h2><button type="button" id="vv-new-btn" data-i18n="video.new" data-tip="tip.video.new"></button></div>
+      <div class="vv-row"><h2 data-i18n="video.title" style="margin:0"></h2><span><button type="button" class="secondary" id="vv-assets-btn" data-i18n="as.open" data-tip="as.tip.openpage"></button> <button type="button" id="vv-new-btn" data-i18n="video.new" data-tip="tip.video.new"></button></span></div>
       <p class="hint" data-i18n="video.hint"></p>
       <div id="vv-videos"></div>
     </div>
+    <div id="vv-assets" hidden>
+      <div class="vv-row"><button type="button" class="secondary" id="vv-assets-back" data-i18n="video.back" data-tip="tip.video.back"></button></div>
+      <div id="vv-assets-box"></div>
+    </div>
     <div id="vv-new" hidden>
       <h2 data-i18n="video.new"></h2>
+      <div id="vv-ideas" style="margin-bottom:8px"></div>
       <div class="field"><label><span data-i18n="video.name"></span> <input id="vv-name" maxlength="80"></label></div>
-      <div class="field"><label><span data-i18n="video.brief"></span><textarea id="vv-brief" rows="5" maxlength="8000"></textarea></label><p class="help" data-i18n="video.brief.help"></p></div>
+      <div class="field"><label><span data-i18n="video.brief"></span><textarea id="vv-brief" rows="5" maxlength="8000"></textarea></label><p class="help" data-i18n="video.brief.help"></p><button type="button" class="secondary" id="vv-describe" data-i18n="vs.describe.btn" data-tip="vs.tip.describe"></button></div>
       <div class="vv-row">
-        <label><span data-i18n="video.length"></span> <select id="vv-seconds"><option value="10">10 s</option><option value="20" selected>20 s</option><option value="30">30 s</option><option value="60">60 s</option></select></label>
+        <label><span data-i18n="video.length"></span> <input type="number" id="vv-seconds" min="1" max="3600" step="0.5" value="20" list="vv-seconds-list" style="width:90px"> s<datalist id="vv-seconds-list"><option value="5"><option value="10"><option value="15"><option value="20"><option value="30"><option value="45"><option value="60"><option value="90"><option value="120"><option value="300"></datalist></label>
         <label><span data-i18n="video.quality"></span> <select id="vv-quality"><option value="full-hd" data-i18n="video.quality.fullhd"></option><option value="hd" data-i18n="video.quality.hd"></option><option value="draft" data-i18n="video.quality.draft"></option></select></label>
+        <label><span data-i18n="video.shape"></span> <select id="vv-aspect" data-tip="tip.video.shape"><option value="16:9" data-i18n="video.shape.wide"></option><option value="9:16" data-i18n="video.shape.tall"></option><option value="1:1" data-i18n="video.shape.square"></option><option value="4:5" data-i18n="video.shape.portrait"></option><option value="21:9" data-i18n="video.shape.cinema"></option><option value="custom" data-i18n="video.shape.custom"></option></select></label>
+        <span id="vv-custom" hidden><input type="number" id="vv-w" min="16" max="7680" step="2" value="1080" style="width:80px" aria-label="width"> × <input type="number" id="vv-h" min="16" max="7680" step="2" value="1920" style="width:80px" aria-label="height"> px</span>
       </div>
       <p class="hint" data-i18n="video.pick.hint"></p>
       <div id="vv-picked"></div>
@@ -679,12 +701,15 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div id="vv-detail" hidden>
       <div class="vv-row"><button type="button" class="secondary" id="vv-back" data-i18n="video.back" data-tip="tip.video.back"></button><h2 id="vv-d-title" style="margin:0"></h2></div>
       <video id="vv-player" controls hidden></video>
+      <div id="vv-studio"></div>
       <p class="hint" id="vv-d-state"></p>
+      <details class="vv-more"><summary data-i18n="vs.more"></summary>
       <div class="vv-row">
         <button type="button" id="vv-open" data-i18n="video.open" data-tip="tip.video.open"></button>
         <button type="button" class="secondary" id="vv-render" data-i18n="video.render" data-tip="tip.video.render"></button>
         <button type="button" class="secondary" id="vv-make" data-i18n="video.make" data-tip="tip.video.make"></button>
       </div>
+      </details>
       <div class="field"><label><span data-i18n="video.change.all"></span><textarea id="vv-change-all" rows="2" maxlength="4000"></textarea></label><button type="button" class="secondary" id="vv-change-all-btn" data-i18n="video.change.send" data-tip="tip.video.change.send"></button></div>
       <h2 data-i18n="video.shots" style="margin-top:12px"></h2>
       <p class="hint" data-i18n="video.shots.hint"></p>
@@ -701,6 +726,10 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
     <p class="status missing" id="docker-memory" hidden></p>
+    <div class="status missing" id="mynet-ask" hidden>
+      <p id="mynet-ask-text"></p>
+      <div class="row"><button type="button" id="mynet-ask-yes" data-i18n="mynet.ask.yes" data-tip="tip.mynet.ask.yes"></button> <button type="button" class="secondary" id="mynet-ask-no" data-i18n="mynet.ask.no" data-tip="tip.mynet.ask.no"></button></div>
+    </div>
     <div class="status missing" id="lend-on-notice" hidden>
       <p data-i18n="lend.on_notice.text"></p>
       <div class="row"><button type="button" id="lend-on-ok" data-i18n="lend.on_notice.ok" data-tip="tip.lend.on_notice.ok"></button> <button type="button" class="secondary" id="lend-on-off" data-i18n="lend.on_notice.off" data-tip="tip.lend.on_notice.off"></button></div>
@@ -768,7 +797,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="field"><label><span data-i18n="rules.memory"></span> <input type="number" name="maxMemoryMb" min="256" step="256"></label><p class="help" data-i18n="rules.memory.help"></p><p class="help" id="rules-memory-max"></p></div>
       <div class="field"><label><span data-i18n="rules.disk"></span> <input type="number" name="maxDiskGb" min="1" step="1" data-i18n-placeholder="rules.disk.none"></label><p class="help" data-i18n="rules.disk.help"></p><p class="help" id="rules-disk-max"></p></div>
       <div class="field"><label><span data-i18n="rules.gpu"></span> <select name="gpu"><option value="none" data-i18n="rules.gpu.none"></option><option value="consumer" data-i18n="rules.gpu.consumer"></option><option value="high" data-i18n="rules.gpu.high"></option><option value="power" data-i18n="rules.gpu.power"></option><option value="ultra" data-i18n="rules.gpu.ultra"></option><option value="datacenter" data-i18n="rules.gpu.datacenter"></option><option value="a100" data-i18n="rules.gpu.a100"></option><option value="h100" data-i18n="rules.gpu.h100"></option><option value="h200" data-i18n="rules.gpu.h200"></option><option value="b200" data-i18n="rules.gpu.b200"></option></select></label><p class="help" data-i18n="rules.gpu.help"></p><p class="help" id="rules-gpu-found"></p></div>
-      <div class="field"><label><span data-i18n="rules.containers"></span> <input type="checkbox" name="containers"></label><p class="help" data-i18n="rules.containers.help"></p></div>
+      <div class="field"><label><span data-i18n="rules.containers"></span> <input type="checkbox" name="containers"></label><p class="help" data-i18n="rules.containers.help"></p><p class="help" data-i18n="rules.containers.why"></p></div>
       <div class="field"><label><span data-i18n="rules.models"></span> <input type="checkbox" name="serveModels"></label><p class="help" data-i18n="rules.models.help"></p></div>
       <div class="field"><label><span data-i18n="rules.idle"></span> <input type="number" name="idleMinutes" min="0"></label><p class="help" data-i18n="rules.idle.help"></p></div>
       <div class="field"><label><span data-i18n="rules.ac"></span> <input type="checkbox" name="onlyOnAc"></label><p class="help" data-i18n="rules.ac.help"></p></div>
@@ -777,6 +806,11 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="field"><label><span data-i18n="rules.cache"></span> <input type="number" name="cacheMax" min="0"></label><p class="help" data-i18n="rules.cache.help"></p></div>
       <div class="row"><button type="submit" data-i18n="rules.save" data-tip="tip.rules.save"></button></div>
       <div class="msg" id="rules-msg"></div>
+      <div class="status missing" id="docker-raise" hidden>
+        <p id="docker-raise-text"></p>
+        <div class="row"><button type="button" id="docker-raise-yes" data-i18n="docker.raise.yes" data-tip="tip.docker.raise.yes"></button> <button type="button" class="secondary" id="docker-raise-no" data-i18n="docker.raise.no" data-tip="tip.docker.raise.no"></button></div>
+        <div class="msg" id="docker-raise-msg"></div>
+      </div>
     </form>
   </section>
 
@@ -927,6 +961,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
 </main>
 </div>
 <script src="/ui/modelpicker.js"></script>
+<script src="/ui/account-guard.js"></script>
 <script>
 const LANGS = { en: "English", zh: "中文", hi: "हिन्दी", es: "Español", ar: "العربية", fr: "Français", bn: "বাংলা", pt: "Português", ru: "Русский", id: "Bahasa Indonesia", de: "Deutsch", it: "Italiano" };
 const $ = (id) => document.getElementById(id);
@@ -1250,7 +1285,9 @@ function render() {
   $("worker-detail").textContent = w.currentJob
     ? t("lend.running", { kind: t(w.currentJob.kind === "inference" ? "jobs.model" : "jobs.container"), time: new Date(w.currentJob.since).toLocaleTimeString(lang) })
     : t("lend.detail", { reason: w.reason && !w.reason.startsWith("error") ? t(`lend.reason.${w.reason}`) : (w.reason || ""), n: w.completed, cpus: s.capacity.cpus, ram: fmt(s.capacity.memoryMb / 1024) }) +
-      (s.capacity.containers ? t("lend.detail.sandbox", { name: w.sandbox || "" }) : "") + (s.capacity.models.length ? t("lend.detail.models", { n: s.capacity.models.length }) : "");
+      (s.capacity.containers ? t("lend.detail.sandbox", { name: w.sandbox || "" }) : "") + (s.capacity.models.length ? t("lend.detail.models", { n: s.capacity.models.length }) : "") +
+      // Paused or outside the rules: other people's jobs wait, the person's own (their renders) still run here.
+      (s.lendingNow && !s.lendingNow.ok && s.lendingNow.own ? " " + t("lend.own_still") : "");
   // What the network actually sees of this computer, and why nothing can run when that is the case.
   const seen = s.me && (s.me.nodes || []).find((x) => x.id === s.nodeId);
   const usable = s.capacity.containers || s.capacity.models.length > 0;
@@ -1331,7 +1368,7 @@ function explain(err) {
   if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
   { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
-  { const vd = /\b((?:video|media)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) return t(`video.err.${vd[1]}`); }
+  { const vd = /\b((?:video|media|assets?|library|sounds?|voice|music|studio)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) { const why = /^(asset_code_refused|asset_preview_failed)$/.test(vd[1]) ? m.slice(vd.index + vd[1].length).replace(/^[:\s]+/, "").slice(0, 300) : ""; return t(`video.err.${vd[1]}`) + (why ? ` (${why})` : ""); } }
   { const pc = /pcfiles_([a-z_]+)/.exec(m); if (pc && t(`pc.err.${pc[1]}`) !== `pc.err.${pc[1]}`) return t(`pc.err.${pc[1]}`); }
   if (/voice_preparing/.test(m)) return t("voice.err.preparing");
   if (/voice_no_model/.test(m)) return t("voice.err.nomodel", { where: `${t("view.panel")} › ${t("models.title")}` });
@@ -1395,7 +1432,14 @@ function renderMyNetwork(s) {
   const html = nodes.length ? nodes.map((n) => {
     const name = n.name || n.id.slice(0, 8);
     const usable = n.capacity && (n.capacity.containers || (n.capacity.models || []).length > 0);
-    const facts = [n.id === s.nodeId ? t("mynet.this") : "", t(n.online ? "mynet.online" : "mynet.offline"), n.inNetwork ? t("mynet.member") : "", usable ? "" : t("mynet.cannot"), n.keyPrint ? t("mynet.key", { key: n.keyPrint }) : ""].filter(Boolean).join(" · ");
+    // One line with all a person needs about each computer (2026-12-09): cores, memory lent, Blender, what limits it.
+    const c = n.capacity;
+    const facts = [n.id === s.nodeId ? t("mynet.this") : "", t(n.online ? "mynet.online" : "mynet.offline"), t(n.inNetwork ? "mynet.member" : "mynet.outside"),
+      c ? t("mynet.cpu_ram", { cpus: c.cpus, gb: fmt((c.memoryMb || 0) / 1024) }) : "",
+      c && c.nativeBlender ? t("mynet.blender", { v: c.nativeBlender }) : "",
+      c && c.memoryLimitedBy === "docker" ? t("mynet.docker_limit", { gb: fmt((c.dockerMb || 0) / 1024) }) : "",
+      c && (c.containers || c.nativeBlender) && c.memoryMb < 2048 ? t("mynet.low_mem") : "",
+      usable || (c && c.nativeBlender) ? "" : t("mynet.cannot"), n.keyPrint ? t("mynet.key", { key: n.keyPrint }) : ""].filter(Boolean).join(" · ");
     // The server hands out a key for this computer that is not its own: say it plainly (2026-12-07).
     if (n.keyMismatch) return `<li><span><strong>${esc(name)}</strong><br><span class="status missing">${esc(t("mynet.key.mismatch"))}</span></span></li>`;
     const tip = n.inNetwork ? "tip.mynet.remove" : "tip.mynet.add";
@@ -1404,7 +1448,24 @@ function renderMyNetwork(s) {
   // Rewritten only when something changed: the refresh must not swallow a click.
   if (html !== myNetHtml) { myNetHtml = html; $("mynet").innerHTML = html; }
   $("mynet-key").textContent = s.ownKeyPrint ? t("mynet.key.own", { key: s.ownKeyPrint }) : "";
+  // A computer of this account that is not in the network (a new login, 2026-12-09): asked once, here and on it.
+  let skipped = [];
+  try { skipped = JSON.parse(localStorage.getItem("bp_net_skip") || "[]"); } catch {}
+  const outside = nodes.find((n) => !n.inNetwork && n.online && !skipped.includes(n.id));
+  $("mynet-ask").hidden = !outside;
+  if (outside) {
+    $("mynet-ask-text").textContent = t(outside.id === s.nodeId ? "mynet.ask.this" : "mynet.ask.other", { name: outside.name || outside.id.slice(0, 8) });
+    $("mynet-ask").dataset.node = outside.id;
+  }
 }
+$("mynet-ask-yes").addEventListener("click", () => act($("mynet-ask-yes"), $("mynet-msg"), async () => { await api("/api/network", { id: $("mynet-ask").dataset.node, inNetwork: true }); await refresh(); }));
+$("mynet-ask-no").addEventListener("click", () => {
+  let skipped = [];
+  try { skipped = JSON.parse(localStorage.getItem("bp_net_skip") || "[]"); } catch {}
+  skipped.push($("mynet-ask").dataset.node);
+  try { localStorage.setItem("bp_net_skip", JSON.stringify(skipped.slice(-50))); } catch {}
+  $("mynet-ask").hidden = true;
+});
 /** A model run by several of the person's computers together. */
 let myGroup = null, groupModels = [], teamCopies = [];
 let groupHtml = "";
@@ -1543,9 +1604,24 @@ $("rules").addEventListener("submit", (e) => {
     await api("/api/settings", { cacheMax: Number(f.cacheMax.value), lending: { enabled: f.enabled.checked, maxCpus: Number(f.maxCpus.value), maxMemoryMb: Number(f.maxMemoryMb.value), maxDiskGb: f.maxDiskGb.value.trim() === "" ? null : Number(f.maxDiskGb.value),
       gpu: f.gpu.value, containers: f.containers.checked, serveModels: f.serveModels.checked, idleMinutes: Number(f.idleMinutes.value), onlyOnAc: f.onlyOnAc.checked, keepAwake: f.keepAwake.checked, hours } });
     rulesDirty = false;
+    // More memory than Docker has (2026-12-09, owner): ask, and with a yes BitPull raises Docker's own limit.
+    const want = Number(f.maxMemoryMb.value);
+    const have = state && state.capacity && state.capacity.dockerMb;
+    if (f.containers.checked && have && want > have - 384) {
+      $("docker-raise").dataset.want = String(want + 384);
+      $("docker-raise-text").textContent = t("docker.raise.ask", { have: fmt(have / 1024), want: fmt((want + 384) / 1024) });
+      $("docker-raise-msg").textContent = "";
+      $("docker-raise").hidden = false;
+    }
     refresh();
   }, t("rules.saved"));
 });
+$("docker-raise-no").addEventListener("click", () => ($("docker-raise").hidden = true));
+$("docker-raise-yes").addEventListener("click", () => act($("docker-raise-yes"), $("docker-raise-msg"), async () => {
+  const r = await api("/api/docker/memory", { mb: Number($("docker-raise").dataset.want) });
+  await refresh();
+  return r;
+}, (r) => t(`docker.raise.${r.result === "ok" || r.result === "done" ? "done" : r.result === "restart" ? "restart" : "failed"}`, { gb: fmt((r.wantMb || 0) / 1024) })));
 
 $("lend-on-ok").addEventListener("click", async () => { await api("/api/lending/notice-seen", {}); await refresh(); });
 $("lend-on-off").addEventListener("click", async () => { await api("/api/lending/notice-seen", { turnOff: true }); await refresh(); });
@@ -1647,7 +1723,7 @@ async function refreshSetup() {
   const progress = (x) => x ? (x.state === "running" ? `<progress max="100" value="${x.progress || 0}"></progress><div class="status">${esc(x.label)} ${x.progress ? x.progress + "%" : ""}</div>`
     : x.state === "failed" ? `<div class="status missing">${esc(x.detail || "")}</div>`
     : `<div class="status ok">${esc(x.detail && /[\\/]/.test(x.detail) ? t("setup.opened", { file: x.detail.split(/[\\/]/).pop() }) : t("setup.done"))}</div>`) : "";
-  const NAMES = { docker: "Docker", ollama: "Ollama", "apple-container": "Apple Container", nvidia: "NVIDIA" };
+  const NAMES = { docker: "Docker", ollama: "Ollama", "apple-container": "Apple Container", nvidia: "NVIDIA", blender: "Blender" };
   const install = (id, label) => {
     const inst = st.installers[id];
     if (!inst) return "";
@@ -1671,6 +1747,13 @@ async function refreshSetup() {
   rows.push(row(t("setup.model.title"), st.ollama.models.length > 0, st.ollama.models.join(", "), t("setup.model.none"),
     st.ollama.running ? `<button data-pull="${esc(rec.name)}" data-tip="tip.setup.pull" data-tip-vars="${esc(JSON.stringify({ model: rec.name, size: rec.sizeGb }))}">${esc(t("setup.model.download", { model: rec.name, size: rec.sizeGb }))}</button>${progress(task("model-" + rec.name))}` : `<div class="status">${esc(t("setup.model.need_ollama"))}</div>`,
     t("setup.model.help", { ram: st.ramGb, model: rec.name })));
+  // Blender for the person's own videos (2026-12-09): the build made for this computer, opened once by hand on a Mac.
+  if (st.blender) {
+    const b = st.blender;
+    rows.push(row("Blender", b.installed, b.version ? t("setup.blender.have", { v: b.version }) : t("setup.status.installed"), t("setup.status.missing"),
+      b.supported ? install("blender", t("setup.blender.download", { v: b.wanted })) + progress(task("download-blender")) : `<div class="status">${esc(t("setup.blender.none"))}</div>`,
+      t(st.os === "darwin" ? "setup.blender.help_mac" : st.os === "win32" ? "setup.blender.help_win" : "setup.blender.help_linux", { v: b.wanted })));
+  }
   if (st.nvidia !== null)
     rows.push(row(t("setup.nvidia.title"), st.nvidia, t("setup.status.found"), t("setup.status.not_found"), install("nvidia", t("setup.nvidia.get")), t("setup.nvidia.help")));
   $("setup").innerHTML = rows.join("") + `<div class="row"><button class="secondary" id="recheck" data-tip="tip.setup.recheck">${esc(t("setup.recheck"))}</button></div>`;
@@ -3176,15 +3259,37 @@ async function addFiles(files) {
   msg.textContent = "";
   await loadVideos();
 }
-$("vv-add").addEventListener("click", () => $("vv-file").click());
+// From a phone (2026-12-10): the computer's files first, the phone's one tap away; on the computer, its own picker.
+$("vv-add").addEventListener("click", async () => {
+  if (!onPhone) return $("vv-file").click();
+  const { pickPcFiles } = await import("/ui/pcfiles.js");
+  const r = await pickPcFiles({ api, t, alt: t("pc.from.phone") });
+  if (r === "alt") return $("vv-file").click();
+  if (!r) return;
+  for (const path of r.paths) {
+    $("vv-lib-msg").className = "msg";
+    $("vv-lib-msg").textContent = t("video.adding", { name: path.split(/[\\/]/).pop() });
+    try { await api("/api/video/media/pc", { path }); $("vv-lib-msg").textContent = ""; } catch (err) { $("vv-lib-msg").className = "msg error"; $("vv-lib-msg").textContent = explain(err); }
+  }
+  await loadVideos();
+});
 $("vv-file").addEventListener("change", () => { addFiles([...$("vv-file").files]); $("vv-file").value = ""; });
 $("vv-drop").addEventListener("dragover", (e) => { e.preventDefault(); $("vv-drop").classList.add("over"); });
 $("vv-drop").addEventListener("dragleave", () => $("vv-drop").classList.remove("over"));
 $("vv-drop").addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); $("vv-drop").classList.remove("over"); addFiles([...e.dataTransfer.files]); });
-function vvShow(part) { for (const id of ["vv-list", "vv-new", "vv-detail"]) $(id).hidden = id !== part; renderMedia(); }
-$("vv-new-btn").addEventListener("click", () => { vv.picked = []; $("vv-name").value = ""; $("vv-brief").value = ""; renderPicked(); vvShow("vv-new"); $("vv-name").focus(); });
+function vvShow(part) { for (const id of ["vv-list", "vv-new", "vv-detail", "vv-assets"]) $(id).hidden = id !== part; renderMedia(); }
+/** Resources for videos (2026-12-09): assets.js, loaded the first time it opens. */
+let assetsPage = null;
+$("vv-assets-btn").addEventListener("click", async () => {
+  vvShow("vv-assets");
+  if (!window.BitPullAssets) await new Promise((r) => { const s = document.createElement("script"); s.src = "/ui/assets.js"; s.onload = r; s.onerror = r; document.body.append(s); });
+  if (!assetsPage && window.BitPullAssets) assetsPage = window.BitPullAssets.mount($("vv-assets-box"), { api, t, explain, fileUrl: vvUrl, videos: async () => (await api("/api/video")).videos });
+  assetsPage?.load();
+});
+$("vv-assets-back").addEventListener("click", () => vvShow("vv-list"));
+$("vv-new-btn").addEventListener("click", () => { vvStudioLib().then((L) => L?.ideas($("vv-ideas"), t, vvFill)); vv.picked = []; $("vv-name").value = ""; $("vv-brief").value = ""; renderPicked(); vvShow("vv-new"); $("vv-name").focus(); });
 $("vv-cancel").addEventListener("click", () => vvShow("vv-list"));
-$("vv-back").addEventListener("click", () => { clearInterval(vv.timer); vvShow("vv-list"); loadVideos().catch(() => {}); });
+$("vv-back").addEventListener("click", () => { clearInterval(vv.timer); vvStudio?.stop(); vvShow("vv-list"); loadVideos().catch(() => {}); });
 function vvToggle(m) {
   const i = vv.picked.findIndex((p) => p.mediaId === m.id);
   if (i >= 0) vv.picked.splice(i, 1);
@@ -3200,7 +3305,7 @@ function renderPicked() {
     if (!m) continue;
     const row = document.createElement("div");
     row.className = "vv-pick";
-    const roles = p.kind === "image" ? ["character", "setting", "style", "object", "other"] : ["music", "voice", "sound"];
+    const roles = p.kind === "image" ? ["character", "setting", "style", "object", "logo", "other"] : ["music", "voice", "sound"];
     row.innerHTML = `${m.kind === "image" ? "<img alt=\"\">" : "<div class=\"vv-sound\">♪</div>"}<div><div>${esc(m.name)}</div><div class="vv-row" style="margin:2px 0"><select aria-label="${esc(t("video.role"))}" data-tip="tip.video.role">${roles.map((r) => `<option value="${r}"${r === p.role ? " selected" : ""}>${esc(t(`video.role.${r}`))}</option>`).join("")}</select>${p.kind === "audio" ? `<label class="hint">${esc(t("video.start"))} <input type="number" min="0" step="0.5" value="${p.startSec}" style="width:70px" data-k="startSec"></label><label class="hint">${esc(t("video.volume"))} <input type="number" min="0" max="2" step="0.1" value="${p.volume}" style="width:60px" data-k="volume"></label>` : ""}</div></div><button type="button" class="secondary" data-tip="tip.video.unpick" aria-label="${esc(t("video.unpick"))}">×</button>`;
     if (m.kind === "image") vvUrl(vvPath(m)).then((u) => { if (u) row.querySelector("img").src = u; });
     row.querySelector("select").addEventListener("change", (e) => (p.role = e.target.value));
@@ -3211,22 +3316,80 @@ function renderPicked() {
 }
 /** Opens Projects on the video's folder with the request written, ready to send with the model the person chooses. */
 const vvToProjects = (folder, prompt) => location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}&folder=${encodeURIComponent(folder)}&prompt=${encodeURIComponent(prompt)}`);
+$("vv-aspect").addEventListener("change", () => ($("vv-custom").hidden = $("vv-aspect").value !== "custom"));
 $("vv-create").addEventListener("click", () => act($("vv-create"), $("vv-new-msg"), async () => {
   const r = await api("/api/video/new", {
     title: $("vv-name").value.trim(),
     brief: $("vv-brief").value.trim(),
     seconds: Number($("vv-seconds").value),
     quality: $("vv-quality").value,
+    ...($("vv-aspect").value === "custom" ? { width: Number($("vv-w").value), height: Number($("vv-h").value) } : { aspect: $("vv-aspect").value }),
     references: vv.picked.filter((p) => p.kind === "image").map((p) => ({ mediaId: p.mediaId, role: p.role })),
     sounds: vv.picked.filter((p) => p.kind === "audio").map((p) => ({ mediaId: p.mediaId, role: p.role, startSec: p.startSec, volume: p.volume })),
   });
-  vvToProjects(r.folder, r.prompt);
+  const L = await vvStudioLib();
+  const where = L ? await L.afterCreate(t) : "projects";
+  if (where === "projects") return vvToProjects(r.folder, r.prompt);
+  await openVideo(r.folder, { startNow: true });
 }, t("video.created")));
-async function openVideo(folder) {
+// Ideas to start from, and help to describe (2026-12-10).
+const vvFill = (o) => {
+  if (o.title && !$("vv-name").value.trim()) $("vv-name").value = o.title;
+  if (o.brief) $("vv-brief").value = o.brief;
+  if (o.aspect) { $("vv-aspect").value = o.aspect; $("vv-custom").hidden = true; }
+  if (o.seconds) $("vv-seconds").value = o.seconds;
+};
+$("vv-describe").addEventListener("click", () => vvStudioLib().then((L) => L?.describe(t, vvFill)));
+/** videostudio.js, loaded the first time it is needed, once the page's session lets /ui/ files through. */
+let vvStudioLoading = null;
+function vvStudioLib() {
+  if (window.BitPullVideoStudio) return Promise.resolve(window.BitPullVideoStudio);
+  vvStudioLoading ||= fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": token || "" } }).catch(() => null).then(() => new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/videostudio.js"; sc.onload = r; sc.onerror = r; document.body.append(sc); })).then(() => window.BitPullVideoStudio || null);
+  return vvStudioLoading;
+}
+/** The Video page's own chat (videostudio.js): the same agent as Projects, in plain words. */
+let vvStudio = null;
+const vvStudioBox = async () => {
+  await vvStudioLib();
+  if (!vvStudio && window.BitPullVideoStudio) vvStudio = window.BitPullVideoStudio.mount($("vv-studio"), {
+    api, t, explain, lang, fileUrl: vvUrl,
+    toProjects: async (folder) => { const r = await api("/api/video/info", { folder }); vvToProjects(folder, r.prompt || ""); },
+    onVideo: () => drawVideo(true).catch(() => {}),
+    download: vvDownload, share: vvShare,
+  });
+  return vvStudio;
+};
+/** The finished video as a file: saved by the browser (also on a phone controlling this computer). */
+async function vvVideoFile() {
+  const r = await api("/api/video/info", { folder: vv.current });
+  if (!r.video) throw new Error("video_not_ready");
+  const blob = await (await fetch(await vvUrl(r.video))).blob();
+  return new File([blob], `${(r.film.title || "video").replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "video"}.mp4`, { type: "video/mp4" });
+}
+async function vvDownload() {
+  try {
+    const f = await vvVideoFile();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(f);
+    a.download = f.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  } catch (e) { $("vv-d-msg").textContent = explain(e); }
+}
+async function vvShare() {
+  try {
+    const f = await vvVideoFile();
+    if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: f.name });
+    else { await vvDownload(); $("vv-d-msg").textContent = t("vs.share.fallback"); }
+  } catch (e) { if (e && e.name !== "AbortError") $("vv-d-msg").textContent = explain(e); }
+}
+async function openVideo(folder, o = {}) {
   vv.current = folder;
   vv.mark = {};
   vvShow("vv-detail");
   await drawVideo();
+  vvStudioBox().then((b) => b?.show(folder, o)).catch(() => {});
   clearInterval(vv.timer);
   vv.timer = setInterval(() => { if (!document.hidden && !$("vv-detail").hidden) drawVideo(true).catch(() => {}); }, 5000);
 }
@@ -3245,7 +3408,7 @@ async function drawVideo(quiet) {
     ? run.state === "failed" ? t("video.state.failed", { error: run.error || "" })
       : run.state === "done" ? t("video.state.done")
       : run.state === "assembling" ? t("video.state.assembling")
-      : t("video.state.rendering", { list: run.shots.map((s) => `${s.id} ${s.framesDone}/${s.frames || "?"}`).join(" · ") })
+      : t("video.state.rendering", { list: `${Math.min(100, Math.round((100 * run.shots.reduce((n, s) => n + (s.framesDone || 0), 0)) / Math.max(1, run.shots.reduce((n, s) => n + (s.frames || 0), 0))))}%` })
     : f.shots.length ? t("video.state.shots", { n: f.shots.length }) : t("video.state.empty");
   if (quiet && document.activeElement && document.activeElement.closest && document.activeElement.closest("#vv-shots")) return;
   const box = $("vv-shots");
@@ -3272,10 +3435,15 @@ async function drawVideo(quiet) {
       const text = card.querySelector("textarea").value.trim();
       if (!text) throw new Error("video_change_missing");
       const c = await api("/api/video/change", { folder: vv.current, shot: s.id, text, ...(vv.mark[s.id] ? { at: vv.mark[s.id] } : {}) });
-      vvToProjects(vv.current, c.prompt);
+      await vvChange(c, text);
     }, t("video.change.sent")));
     box.append(card);
   }
+}
+/** A change: to the Video page's chat when the video is made here, otherwise to Projects. The person sees only their words. */
+async function vvChange(c, text) {
+  if (vvStudio && vvStudio.started()) return vvStudio.send(`${text}\n\nIMPORTANT: this person is not technical. Details for you:\n${c.prompt}`);
+  vvToProjects(vv.current, c.prompt);
 }
 $("vv-open").addEventListener("click", async () => { const r = await api("/api/video/info", { folder: vv.current }); vvToProjects(vv.current, r.prompt || ""); });
 $("vv-render").addEventListener("click", () => act($("vv-render"), $("vv-d-msg"), async () => { await api("/api/video/render", { folder: vv.current, placement: "mine" }); await drawVideo(); }, t("video.render.started")));
@@ -3284,7 +3452,7 @@ $("vv-change-all-btn").addEventListener("click", () => act($("vv-change-all-btn"
   const text = $("vv-change-all").value.trim();
   if (!text) throw new Error("video_change_missing");
   const c = await api("/api/video/change", { folder: vv.current, shot: null, text });
-  vvToProjects(vv.current, c.prompt);
+  await vvChange(c, text);
 }, t("video.change.sent")));
 const startChat = () => { updateOccasion(); showSched(false); showSkills(false); chat = null; chatGroupForNew = null; $("chat-view").classList.remove("side"); renderChat(); renderChatHint(); $("chat-input").focus(); };
 $("chat-new").addEventListener("click", startChat);
@@ -3952,6 +4120,8 @@ window.addEventListener("scroll", hideTip, { passive: true });
   let saved = null;
   try { saved = (await api("/api/language")).language; } catch {}
   await loadLang(langFromApp || saved || firstLang((l) => !!LANGS[l]), !!langFromApp && langFromApp !== saved);
+  // No confirmed account, nothing usable; nothing closed either (account-guard.js).
+  if (window.bitpullAccountGuard) window.bitpullAccountGuard({ api, t });
   refresh();
   refreshAiLog();
   setInterval(refreshAiLog, 15000);

@@ -32,6 +32,7 @@ import {
   runJob,
   jobStatus,
   cancelJobs,
+  computersText,
   searchRepos,
   ToolError,
   type AgentContext,
@@ -71,7 +72,8 @@ async function control(ctx: AgentContext, path: string, body?: unknown): Promise
       method: body === undefined ? "GET" : "POST",
       headers: { "content-type": "application/json", "x-bitpull-token": ctx.config.controlToken },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000),
+      // video_wait waits for a render on purpose (up to 55 minutes): one call instead of dozens (2026-12-09).
+      signal: AbortSignal.timeout(path === "/api/video/wait" ? 56 * 60_000 : 60_000),
     });
   } catch {
     throw new ToolError("The BitPull app is not running on this computer. Ask the user to open it, then try again.");
@@ -238,7 +240,7 @@ export const MCP_GROUPS: McpGroup[] = [
     tool: "bitpull_video",
     about: "Videos like the short \"Keep Warm\" (everything built in Blender by code you write) from the person's description and their own images and sounds, kept in a media library that every video can use; rendered free on their computers and put together into one MP4.",
     notes: "Start with video_new (or videos to see the library), then open the folder and follow the make-film skill: plan the shots in film.json, build them, show one preview still per shot, render with video_render when the person agrees. A change on one shot: video_change, then change and render only that shot.",
-    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
+    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
   },
   {
     tool: "bitpull_repos",
@@ -401,7 +403,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "bitpull_status",
     {
-      description: "State of BitPull on this computer: account, credits, lending on/off and why, lending rules, what this computer offers, connected network, authorised folders. `assistantLogin` says whether the login THIS assistant's tools use works now (checked with BitPull); when it is false, use bitpull_login.",
+      description: "State of BitPull on this computer: account, credits, lending on/off and why, lending rules, what this computer offers, each of the person's computers (online, in the network, cores, memory, Blender), authorised folders. `assistantLogin` says whether the login THIS assistant's tools use works now (checked with BitPull); when it is false, use bitpull_login.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -424,6 +426,8 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
           folders: s.folders,
           publishedRepos: s.repos.map((r: { name: string; path: string }) => ({ name: r.name, path: r.path })),
           network: s.network,
+          // Each of the person's computers, by name (2026-12-09: only totals were shown before).
+          computers: s.me?.nodes ? computersText(s.me.nodes.map((n: any) => ({ ...n, thisComputer: n.id === ctx.config.nodeId, canRun: true }))) : [],
         };
       }),
   );

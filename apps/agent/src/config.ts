@@ -104,6 +104,8 @@ export interface Config {
   language?: string;
   /** How long to wait for answers from the network's AI models (minutes); the person or their AI sets it. */
   answerWaitMinutes?: number;
+  /** Where videos made on the Video page are created when the person said "remember" (2026-12-10): own computers or the community. */
+  videoPlacement?: "mine" | "auto";
   /** Where group models go, in order of preference; ~/.bitpull is always the last choice. */
   modelFolders?: string[];
   /** The AI in the chat: whether it may use the app, and whether its own changes need no click. */

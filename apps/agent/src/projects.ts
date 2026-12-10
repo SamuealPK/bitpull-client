@@ -169,7 +169,11 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("view_image"), path: z.string().min(1).max(1000), question: z.string().max(2000).optional() }),
   z.object({ action: z.literal("video_render"), shots: z.array(z.string().max(40)).max(200).optional() }),
   z.object({ action: z.literal("video_status") }),
-  z.object({ action: z.literal("make_video") }),
+  z.object({ action: z.literal("video_wait"), minutes: z.number().int().min(1).max(55).optional() }),
+  z.object({ action: z.literal("video_stop") }),
+  z.object({ action: z.literal("video_check") }),
+  z.object({ action: z.literal("video_resources") }),
+  z.object({ action: z.literal("make_video"), allowIncomplete: z.boolean().optional() }),
   z.object({ action: z.literal("click"), ref: z.number().int().min(1).optional(), text: z.string().max(200).optional() }),
   z.object({ action: z.literal("type"), ref: z.number().int().min(1).optional(), text: z.string().max(200).optional(), value: z.string().max(20_000), enter: z.boolean().optional() }),
   z.object({ action: z.literal("scroll"), direction: z.enum(["up", "down"]).default("down") }),
@@ -507,8 +511,12 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"scroll","direction":"down"}
 {"action":"screenshot"}   (a picture of the preview, described to you by a model that sees images)
 {"action":"video_render","shots":["s2"]}   (in a BitPull video folder, with film.json: renders the shots named — or all — on the person's own computers, free, then puts the video together with its sounds; follow it with video_status)
-{"action":"video_status"}   (how the video's render is going: frames done per shot, where each part runs, why it waits)
-{"action":"make_video"}   (puts the rendered shots and the sounds together again into output/<name>.mp4, without rendering)
+{"action":"video_status"}   (how the video's render is going, in a few lines: frames per shot, where parts run, why one waits)
+{"action":"video_wait","minutes":30}   (waits until the render ends or needs attention, then the same short status: use it instead of asking video_status again and again)
+{"action":"video_stop"}   (stops the video's render, wherever it was started; frames already made stay)
+{"action":"video_resources"}   (before planning: the person's computers that can render, this computer's Blender, a rough render time, the options to offer — one call)
+{"action":"video_check"}   (the finished video checked: length, size and tracks against film.json, missing frames, and output/contact-sheet.png with 9 frames of all shots — then look at that one picture with view_image)
+{"action":"make_video"}   (puts the rendered shots and the sounds together again into output/<name>.mp4, without rendering; refuses when frames are missing and says which, unless "allowIncomplete":true)
 {"action":"view_image","path":"previews/s1.png","question":"Does the chick look like the reference?"}   (a picture file — in the project or in an authorised folder, such as the media library — described by a model that sees images, answering your question; for references and render previews)
 {"action":"create_service","service":"supabase"}   (a database: supabase or neon; Redis: upstash. On the person's connected account, or "instant":true for a free temporary neon/upstash one. Keys go to .env.local; you get their names. A new Supabase project also gets every file of supabase/migrations. "migrate":true applies only the new migration files to the Supabase project the folder already has. The person approves.)
 {"action":"use_connector","service":"stripe"}   (an outside service the site or app needs — payments, email, maps, AI, SMS… — from the person's connectors in their BitPull account: its keys go to .env.local, which you cannot read; you get the variable names, public keys also with the framework's prefix (VITE_…, NEXT_PUBLIC_…). Write the code with those names: secret keys only in server code. "not_connected": the person is asked to connect it; go on with the rest and try again later. Use it by yourself whenever a request needs such a service.)
@@ -823,7 +831,7 @@ interface Pending {
 }
 
 /** What the agent may do in Plan mode: read and look, never change. */
-const PLAN_ACTIONS = new Set(["list_dir", "read_file", "search", "find_code", "look", "screenshot", "view_image", "video_status", "use_skill"]);
+const PLAN_ACTIONS = new Set(["list_dir", "read_file", "search", "find_code", "look", "screenshot", "view_image", "video_status", "video_wait", "video_check", "video_resources", "use_skill"]);
 // ---- native tool calling (as Cursor's agents): the actions as tools, the words as the answer -------------
 
 /** The actions as tools, each described by its examples above: one source for both ways of answering. */
@@ -2673,6 +2681,10 @@ export class ProjectManager {
         return this.screenshot(s);
       case "video_render":
       case "video_status":
+      case "video_wait":
+      case "video_stop":
+      case "video_check":
+      case "video_resources":
       case "make_video": {
         // A BitPull video (films.ts, 2026-12-08): rendered only on the person's own computers, so nothing is spent.
         const films = await import("./films.js");
@@ -2681,10 +2693,14 @@ export class ProjectManager {
         await this.log(s, a.action, {});
         if (a.action === "video_render") {
           const run = await films.renderFilm(this.ctx, s.work, { shots: a.shots, placement: "mine" });
-          return `Rendering ${run.shots.map((x) => x.id).join(", ")} on your computers; the video is put together when they are done. Check with video_status.`;
+          return `Rendering ${run.shots.map((x) => x.id).join(", ")} on your computers, two shots at a time; the video is put together when every frame is there. Wait for it with video_wait.`;
         }
-        if (a.action === "make_video") return `Video ready: ${await films.makeVideo(s.work)}`;
-        return JSON.stringify((await films.filmStatus(s.work)).run ?? { state: "no render started" });
+        if (a.action === "make_video") return `Video ready: ${await films.makeVideo(s.work, { allowIncomplete: a.allowIncomplete })}`;
+        if (a.action === "video_wait") return films.waitFilm(s.work, a.minutes ?? 30);
+        if (a.action === "video_check") return films.checkVideo(s.work);
+        if (a.action === "video_resources") return films.videoResources(this.ctx, s.work);
+        if (a.action === "video_stop") return (await films.stopFilm(this.ctx, s.work)) ? "Render stopped; the frames already made stay." : "No render of this video is running.";
+        return films.filmStatusText(s.work);
       }
       case "view_image": {
         // A picture on disk (2026-12-08: references and render previews of a video), described for the agent.

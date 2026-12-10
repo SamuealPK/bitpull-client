@@ -13,6 +13,8 @@ import type { NewFile } from "./client.js";
 /** Parts in flight at once: fast on a good line, without holding too much in memory. */
 const PARALLEL = 3;
 const TRIES = 4;
+/** One part (at most a few tens of MB) gets 5 minutes, then it is tried again. */
+const PART_TIMEOUT_MS = 5 * 60_000;
 
 /** A large file of a job, as written in the job's encrypted part. */
 export interface JobFileRef {
@@ -59,7 +61,8 @@ export async function uploadFile(key: Buffer, local: string, file: NewFile, fetc
       hashes[n] = createHash("sha256").update(buf).digest();
       const body = encryptPart(key, buf, `${file.id}/${n}`);
       await retry(async () => {
-        const res = await fetcher(file.urls[n]!, { method: "PUT", body: new Uint8Array(body), headers: { "content-type": "application/octet-stream" } });
+        // Never waits forever: a stuck upload kept finished frames in "sending_results" for 45 minutes (2026-12-09).
+        const res = await fetcher(file.urls[n]!, { method: "PUT", body: new Uint8Array(body), headers: { "content-type": "application/octet-stream" }, signal: AbortSignal.timeout(PART_TIMEOUT_MS) });
         if (!res.ok) throw new Error(`upload failed: ${res.status}`);
       });
     });
@@ -79,7 +82,7 @@ export async function downloadFile(key: Buffer, urls: string[], ref: Pick<JobFil
     const hashes: Buffer[] = new Array(urls.length);
     await pool(urls.length, async (n) => {
       const blob = await retry(async () => {
-        const res = await fetcher(urls[n]!);
+        const res = await fetcher(urls[n]!, { signal: AbortSignal.timeout(PART_TIMEOUT_MS) });
         if (!res.ok) throw new Error(`download failed: ${res.status}`);
         return Buffer.from(await res.arrayBuffer());
       });

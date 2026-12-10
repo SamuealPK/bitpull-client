@@ -4,8 +4,12 @@ import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { bitpullHome } from "./config.js";
 
 const exec = promisify(execFile);
+
+/** The Blender version BitPull renders with (its image, and the one it installs on a computer). */
+export const BLENDER_FOR_RENDERS = "5.3.1";
 
 /** This computer's Blender, if it has one. */
 export async function findBlender(): Promise<string | null> {
@@ -53,4 +57,64 @@ export async function installedBlender(): Promise<{ path: string; version: strin
   }
   versionCache = { at: Date.now(), value };
   return value;
+}
+
+// ---- the first use of the graphics card (2026-12-09) ----------------------------------------------------------------
+// On a Mac, Cycles compiles its Metal programs the first time a Blender version uses the graphics card: more than 20
+// minutes on an M2 before the first frame, which looks like a freeze. BitPull does it once, in the background, with a
+// tiny render, as soon as it finds Blender; until then it says that the first render takes longer.
+
+const WARM_SCRIPT = `
+import bpy
+s = bpy.context.scene
+s.render.engine = "CYCLES"
+prefs = bpy.context.preferences.addons["cycles"].preferences
+prefs.compute_device_type = "METAL"
+prefs.get_devices()
+for d in prefs.devices:
+    d.use = True
+s.cycles.device = "GPU"
+s.cycles.samples = 1
+s.render.resolution_x = s.render.resolution_y = 32
+s.render.filepath = "/tmp/bitpull-warm"
+bpy.ops.render.render(write_still=False)
+`;
+
+type WarmState = Record<string, string>;
+const warmFile = () => join(bitpullHome(), "blender-warm.json");
+let warming: Promise<void> | null = null;
+
+/** "done" once this Blender version has used the graphics card here, "warming" while it does, "no" before. */
+export async function gpuWarmState(): Promise<"done" | "warming" | "no" | "not_needed"> {
+  if (process.platform !== "darwin") return "not_needed";
+  const b = await installedBlender();
+  if (!b) return "not_needed";
+  const { readFile } = await import("node:fs/promises");
+  const state = (await readFile(warmFile(), "utf8").then((t) => JSON.parse(t) as WarmState).catch(() => ({}) as WarmState))[b.version];
+  return state ? "done" : warming ? "warming" : "no";
+}
+
+/** Starts the one-time graphics card preparation in the background (macOS, more than 8 GB, Blender found). */
+export function warmBlenderGpu(): void {
+  if (warming || process.platform !== "darwin" || process.env.BITPULL_BLENDER === "none") return;
+  warming = (async () => {
+    const { totalmem } = await import("node:os");
+    // 8 GB or less: renders there use the processors, the graphics card is never prepared.
+    if (totalmem() <= 8.5 * 1024 ** 3) return;
+    if ((await gpuWarmState()) !== "no") return;
+    const b = await installedBlender();
+    if (!b) return;
+    const { writeFile, readFile, mkdir } = await import("node:fs/promises");
+    const { dirname } = await import("node:path");
+    try {
+      // Low priority: the person keeps using the computer meanwhile.
+      await exec("nice", ["-n", "15", b.path, "-b", "--factory-startup", "--python-expr", WARM_SCRIPT], { timeout: 90 * 60_000, maxBuffer: 16 * 1024 * 1024 });
+      const all = await readFile(warmFile(), "utf8").then((t) => JSON.parse(t) as WarmState).catch(() => ({}) as WarmState);
+      all[b.version] = new Date().toISOString();
+      await mkdir(dirname(warmFile()), { recursive: true });
+      await writeFile(warmFile(), JSON.stringify(all, null, 2));
+    } catch {
+      /* tried again at the next start */
+    }
+  })().finally(() => (warming = null));
 }

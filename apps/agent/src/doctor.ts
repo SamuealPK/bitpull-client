@@ -42,6 +42,8 @@ export async function doctor(cfg: Config) {
         return st.ollama.running ? item("ok") : st.ollama.installed ? item("not_running", "Ollama is installed but not running: open the Ollama app or run `ollama serve`.") : item("missing");
       case "lemonade":
         return !st.lemonade.supported ? item("not_available") : st.lemonade.running ? item("ok") : st.lemonade.installed ? item("not_running", st.lemonade.error ?? "The engine is installed but did not start.") : item("missing");
+      case "blender":
+        return st.blender.installed ? (st.blender.version && st.blender.version !== st.blender.wanted ? item("ok", `Blender ${st.blender.version} is installed; BitPull renders with ${st.blender.wanted}: a scene saved with a newer version may look different.`) : item("ok")) : item("missing");
       case "nvidia-driver":
         return st.nvidia ? item("ok") : item("missing", "No NVIDIA card or driver found (not needed for AMD or Intel graphics).");
       case "ai-tool":

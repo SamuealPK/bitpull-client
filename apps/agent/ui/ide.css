@@ -654,3 +654,9 @@ body:has(#ide.vscode) #sb-pos, body:has(#ide.vscode) #sb-lang, body:has(#ide.vsc
 }
 #ide.phone #collab-btn, #ide.phone #toggle-preview, #ide.phone #settings-btn { display: none !important; }
 #ide.phone #top-menu { display: inline-flex !important; }
+
+/* iPhone and iPad zoom the page into any field written smaller than 16px when it is tapped (owner, 2026-12-10: the
+   screen must stay still). On touch screens every field is 16px; pinch zoom stays possible. */
+@media (pointer: coarse) {
+  input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]), select, textarea, [contenteditable="true"], [contenteditable=""] { font-size: 16px !important; }
+}

@@ -23,7 +23,7 @@ import { runChat, termModels, pickModel, modelLine } from "./termchat.js";
 import { runCode } from "./termcode.js";
 import { installLemonade, lemonade } from "./lemonade.js";
 import { extendPath, pullModel, listTasks } from "./setup.js";
-import { askOpenModel, rentedQuote, DRAFT_INSTRUCTIONS, myNetwork, prepareDraft, publishRepo, runJob, setInNetwork, type AgentContext } from "./tools.js";
+import { askOpenModel, computersText, rentedQuote, DRAFT_INSTRUCTIONS, myNetwork, prepareDraft, publishRepo, runJob, setInNetwork, type AgentContext } from "./tools.js";
 import { startupPrinter } from "./startbars.js";
 import { gbText } from "./jobfiles.js";
 import { SCHEDULE_HELP, scheduleCommand } from "./schedulecli.js";
@@ -110,7 +110,7 @@ Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
   bitpull trust-repo <id>        accept a repo's new signing key (its author moved to another computer)
   bitpull render <scene.blend>    render a Blender scene: on your own computers for free (Macs too), or on others' for credits [--frames 1-250] [--mine] [--gpu high] [--max-credits N] [--yes]
-  bitpull video render|status|make [--shots s1,s2]   in a BitPull video folder: render the shots on your computers (free), see how it goes, put it together
+  bitpull video resources|render|status|wait|stop|check|make [--shots s1,s2]   in a BitPull video folder: render the shots on your computers (free), see how it goes in a few lines, wait for it, stop it, put it together (--allow-incomplete)
   bitpull job status <id> [--save <folder>]   where a job runs, why it waits, its last output, what went wrong
   bitpull job cancel <id>…        stop jobs (waiting ones never start, running ones stop within 30 s)
                                   (--mine: only on the computers of your network)
@@ -272,7 +272,38 @@ async function deviceLogin(cfg: Config, via?: string) {
   console.log("Logged in. If the BitPull app is open it picks up the login within 30 seconds.");
 }
 
+/** "1.2.3" > "1.2.0"? Anything that is not three numbers is older. */
+const newerVersion = (a: string, b: string) => {
+  const p = (v: string) => (/^\d+\.\d+\.\d+/.test(v) ? v.split(".").slice(0, 3).map((x) => Number.parseInt(x, 10)) : [-1, -1, -1]);
+  const [x, y] = [p(a), p(b)];
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i]! > y[i]!;
+  return false;
+};
+
+/**
+ * One BitPull per computer (2026-12-09, owner): the copy installed with npm hands every command to the app's own
+ * when the app is newer (second video test: "bitpull" ran npm's 0.1.61 without `video` while the app had 0.1.62).
+ * Returns true when the command ran there.
+ */
+async function handToApp(argv: string[]): Promise<boolean> {
+  if (process.env.BITPULL_DELEGATED || !/node_modules|npm-dist/.test(process.argv[1] ?? "")) return false;
+  try {
+    const app = (JSON.parse(await readFile(join(bitpullHome(), "agent.json"), "utf8")) as { version?: string }).version ?? "";
+    const shim = join(bitpullHome(), "bin", platform() === "win32" ? "bitpull.cmd" : "bitpull");
+    const { existsSync } = await import("node:fs");
+    if (!newerVersion(app, agentVersion()) || !existsSync(shim)) return false;
+    const { spawnSync } = await import("node:child_process");
+    const r = spawnSync(shim, argv, { stdio: "inherit", env: { ...process.env, BITPULL_DELEGATED: "1" }, shell: platform() === "win32" });
+    if (r.error) return false;
+    process.exitCode = r.status ?? 1;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function main(argv: string[]): Promise<void> {
+  if (await handToApp(argv)) return;
   extendPath();
   const [first, arg, ...rest] = argv;
   // The usual spellings of other programs: --version, -v, --help, -h.
@@ -699,6 +730,8 @@ async function main(argv: string[]): Promise<void> {
       const control = await startControlServer(ctx, node, undefined, { onLogout: () => setTimeout(() => void stop(), 300) });
       // Lets the desktop app tell whether the running agent matches its own version (after an update).
       await writeFile(join(bitpullHome(), "agent.json"), JSON.stringify({ pid: process.pid, version: agentVersion() }));
+      // The "bitpull" launcher of the app, always there: an older copy from npm hands its commands to it.
+      void import("./clishim.js").then((m) => m.ensureCliShim()).catch(() => undefined);
       // Tab completion ready by itself after an install or an update: Ollama and the code model, if missing.
       void autoSetupCompletion(ctx.config, () => ctx.save(), agentVersion()).catch(() => undefined);
       console.log(`BitPull is running. Dashboard: ${dashboardUrl(cfg)}`);
@@ -769,11 +802,45 @@ async function main(argv: string[]): Promise<void> {
       const folder = resolvePath(((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--folder")) ?? ".");
       await films.readFilm(folder);
       if (arg === "status") {
-        console.log(JSON.stringify((await films.filmStatus(folder)).run ?? { state: "no render started in this process: renders started elsewhere show in the app's Video page" }, null, 2));
+        console.log(flag(rest, "--json") ? JSON.stringify((await films.filmStatus(folder)).run, null, 2) : await films.filmStatusText(folder));
+        return;
+      }
+      if (arg === "wait") {
+        const m = Number(((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--minutes")) ?? 30);
+        console.log(await films.waitFilm(folder, Number.isFinite(m) ? m : 30));
+        return;
+      }
+      if (arg === "resources") {
+        console.log(await films.videoResources(ctx, folder));
+        return;
+      }
+      if (arg === "check") {
+        console.log(await films.checkVideo(folder));
+        return;
+      }
+      // Resources (2026-12-09): reuse a character or a place instead of writing it again.
+      if (arg === "assets") {
+        const a = await import("./assets.js");
+        const fi = rest.indexOf("--folder");
+        const [what, ...words] = rest.filter((x, i) => !x.startsWith("--") && !(fi >= 0 && i === fi + 1));
+        if (what === "search") {
+          const r = await a.searchShared(ctx, { q: words.join(" ") });
+          console.log(r.assets.map(a.assetLine).join("\n") || "Nothing found.");
+        } else if (what === "free") console.log((await a.searchLibraries(ctx, { q: words.join(" ") })).items.map((i) => `${i.provider} ${i.id} · ${i.title} (${i.kind})`).join("\n") || "Nothing found.");
+        else if (what === "mine") console.log((await a.listAssets()).map((x) => `${x.name} · ${x.title} (${x.category}, ${x.from})`).join("\n") || "No resources yet.");
+        else if (what === "get" && words[0]) console.log(JSON.stringify(await a.getAsset(ctx, words[0])));
+        else if (what === "take" && words[1]) console.log(JSON.stringify(await a.takeFromLibrary(words[0]!, words[1])));
+        else if (what === "use" && words[0]) console.log((await a.useAssetInVideo(folder, words[0])).code);
+        else if (what === "save" && words[0]) console.log(JSON.stringify(await a.saveAssetFromVideo(folder, words[0])));
+        else throw new Error("Usage: bitpull video assets search <words> · free <words> · mine · get <id> · take <polyhaven|ambientcg> <id> · use <name> · save <name>");
+        return;
+      }
+      if (arg === "stop") {
+        console.log((await films.stopFilm(ctx, folder)) ? "Render stopped; the frames already made stay." : "No render of this video is running.");
         return;
       }
       if (arg === "make") {
-        console.log(`Video ready: ${await films.makeVideo(folder)}`);
+        console.log(`Video ready: ${await films.makeVideo(folder, { allowIncomplete: flag(rest, "--allow-incomplete") })}`);
         return;
       }
       if (arg === "render") {
@@ -781,15 +848,16 @@ async function main(argv: string[]): Promise<void> {
         const run = await films.renderFilm(ctx, folder, { shots, placement: flag(rest, "--auto") ? "auto" : "mine" });
         let last = "";
         while (run.state === "rendering" || run.state === "assembling") {
-          const line = `${run.state} · ${run.shots.map((x) => `${x.id} ${x.framesDone}/${x.frames || "?"}`).join(" · ")}`;
-          if (line !== last) console.error((last = line));
-          await new Promise((r) => setTimeout(r, 3000));
+          // The same short status as video_status, with why a part waits, printed only when it changes.
+          const text = await films.filmStatusText(folder).catch(() => `${run.state} · ${run.shots.map((x) => `${x.id} ${x.framesDone}/${x.frames || "?"}`).join(" · ")}`);
+          if (text !== last) console.error((last = text));
+          await new Promise((r) => setTimeout(r, 5000));
         }
         console.error(run.state === "done" ? `Video ready: ${run.video}` : `Render ${run.state}: ${run.error ?? ""}`);
         process.exitCode = run.state === "done" ? 0 : 1;
         return;
       }
-      throw new Error("Usage, in a BitPull video folder: bitpull video render [--shots s1,s2] · bitpull video status · bitpull video make");
+      throw new Error("Usage, in a BitPull video folder: bitpull video resources · bitpull video render [--shots s1,s2] · bitpull video status · bitpull video wait [--minutes 30] · bitpull video stop · bitpull video check · bitpull video make [--allow-incomplete] · bitpull video assets search|free|mine|get|take|use|save");
     }
     case "job": {
       requireLogin(cfg);
@@ -843,9 +911,7 @@ async function main(argv: string[]): Promise<void> {
       if (arg && !change) throw new Error("Usage: bitpull network [add|remove <computer>]   (<computer>: this, a name or an id)");
       if (change && !rest[0]) throw new Error(`Usage: bitpull network ${arg} <computer>   (<computer>: this, a name or an id)`);
       const list = change ? await setInNetwork(ctx, rest[0]!, arg === "add") : await myNetwork(ctx);
-      for (const n of list) {
-        console.log(`${n.inNetwork ? "✓" : "·"} ${n.name ?? "computer"} ${n.id.slice(0, 8)}${n.thisComputer ? " (this computer)" : ""} · ${n.online ? "online" : "offline"}${n.canRun ? "" : " · nothing to offer"}`);
-      }
+      for (const line of computersText(list)) console.log(line);
       console.log('\n✓ = in your network: it runs your jobs first, for free. Add one with "bitpull network add <computer>".');
       return;
     }
@@ -952,7 +1018,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-const COMMANDS = ["allow", "ask", "balance", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version"];
+const COMMANDS = ["allow", "ask", "balance", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
 
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);

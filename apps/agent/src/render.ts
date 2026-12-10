@@ -30,7 +30,7 @@ import { answerKeyRequests, explainJob, openJob, submitEncrypted, ToolError, typ
 const exec = promisify(execFile);
 
 /** The Blender version of BitPull's image: a scene saved by a newer Blender may not open there. */
-export const RENDER_BLENDER = "5.3.1";
+export const RENDER_BLENDER = BLENDER_FOR_RENDERS;
 export const RENDER_IMAGE = `${BLENDER_IMAGE_REPO}:${RENDER_BLENDER}`;
 /** What a frame may take by default on a graphics card (the approved budget); a higher limit gives every frame more time. */
 const ASSUMED_SECONDS_PER_FRAME = 60;
@@ -68,6 +68,7 @@ export interface SceneInfo {
 }
 
 export { findBlender } from "./blenderlocal.js";
+import { BLENDER_FOR_RENDERS } from "./blenderlocal.js";
 import { findBlender } from "./blenderlocal.js";
 
 const INSPECT = `
@@ -304,7 +305,27 @@ export interface RenderState {
   error?: string;
   startedAt: string;
   finishedAt?: string;
+  /** The process that follows it (from 0.1.63): a render whose process is gone is not running. */
+  pid?: number;
 }
+
+/**
+ * Whether this computer is rendering for its owner right now (any process): it then lends nothing to others, so a
+ * job of someone else never lands in the middle of the owner's own render (second video test, 2026-12-09).
+ */
+export async function ownRenderRunning(): Promise<boolean> {
+  if (running.size) return true;
+  const day = Date.now() - 24 * 3600_000;
+  return (await renderStates()).some((r) => !r.finishedAt && ["uploading", "rendering", "assembling"].includes(r.state) && Date.parse(r.startedAt) > day && !!r.pid && pidAlive(r.pid));
+}
+const pidAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const stateFile = () => join(bitpullHome(), "renders", "renders.json");
 async function saveStates(all: RenderState[]) {
@@ -321,6 +342,11 @@ export async function renderStates(): Promise<RenderState[]> {
 
 /** Renders running in this app, so their state can be read and stopped. */
 const running = new Map<string, { state: RenderState; stop: () => void }>();
+/**
+ * A stop asked from another process (the app stopping a render the terminal started, 2026-12-09: `render_stop`
+ * answered `stopped: false`): a file the render's own loop checks every few seconds.
+ */
+const stopFile = (id: string) => join(bitpullHome(), "renders", `stop-${id.replace(/[^a-z0-9-]/gi, "")}`);
 
 /** Starts a planned render in the background; the state says how far it is (`renderStatus`). */
 export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?: (s: RenderState) => void): Promise<RenderState> {
@@ -336,6 +362,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
     spent: 0,
     outputDir: plan.outputDir,
     startedAt: new Date().toISOString(),
+    pid: process.pid,
   };
   let stopped = false;
   const all = await renderStates();
@@ -389,11 +416,24 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
       await mkdir(join(plan.outputDir, "frames"), { recursive: true });
       // Follow every part: hand over the key when a computer takes one, save its frames when it is done.
       while (!stopped && state.parts.some((p) => p.jobId && !["done", "failed", "canceled"].includes(p.status))) {
-        for (const p of state.parts) {
-          if (!p.jobId || ["done", "failed", "canceled"].includes(p.status)) continue;
-          let job: JobView;
+        if (existsSync(stopFile(state.id))) {
+          stopped = true;
+          break;
+        }
+        // All open parts in one request (their results only for the ones that ended).
+        const open = state.parts.filter((p) => p.jobId && !["done", "failed", "canceled"].includes(p.status));
+        let views: Map<string, JobView>;
+        try {
+          views = new Map((await ctx.client.jobsByIds(open.map((p) => p.jobId!))).jobs.map((j) => [j.id, j]));
+        } catch (err) {
+          if (err instanceof ApiError && err.status < 500) throw err;
+          views = new Map();
+        }
+        for (const p of open) {
+          let job = views.get(p.jobId!);
+          if (!job) continue;
           try {
-            job = await ctx.client.getJob(p.jobId);
+            if (job.status === "done" || job.status === "failed") job = await ctx.client.getJob(p.jobId!);
           } catch (err) {
             if (err instanceof ApiError && err.status < 500) throw err;
             continue;
@@ -416,7 +456,9 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
               await submitPart(p);
               continue;
             }
-            const saved = await saveFrames(ctx, plan.outputDir, key, r);
+            const saved = await saveFrames(ctx, plan.outputDir, key, r, p.range);
+            // Saved on this computer: BitPull's server need not keep the result any longer (lighter database).
+            void ctx.client.jobReceived(p.jobId!).catch(() => undefined);
             p.cost = Number(job.cost ?? 0);
             state.spent = round2(state.spent + p.cost);
             const report = Object.entries(r?.outputs ?? {}).find(([k]) => k.startsWith("render-report"));
@@ -426,9 +468,20 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
                 p.seconds = round2((rep.frames ?? []).reduce((n, f) => n + f.seconds, 0));
               } catch {}
             }
-            if (r?.exitCode !== 0 || !saved) {
+            const want = p.range[1] - p.range[0] + 1;
+            if (r?.exitCode === 0 && saved > 0 && saved < want && (p.tries ?? 0) < 2) {
+              // Some frames never arrived (too big to send, or skipped): the part again, never a video with holes (2026-12-09).
+              p.tries = (p.tries ?? 0) + 1;
+              p.cost = round2((p.cost ?? 0) + Number(job.cost ?? 0));
+              state.spent = round2(state.spent + Number(job.cost ?? 0));
+              await submitPart(p);
+              continue;
+            }
+            if (r?.exitCode !== 0 || saved < want) {
               p.status = "failed";
-              p.error = explainJob(opened).problem ?? ((r?.stderr ?? "").split("\n").filter(Boolean).slice(-3).join(" ").slice(0, 300) || "Blender did not write the frames.");
+              p.error = saved && saved < want
+                ? `Only ${saved} of the ${want} frames ${p.range[0]}–${p.range[1]} arrived.`
+                : (explainJob(opened).problem ?? ((r?.stderr ?? "").split("\n").filter(Boolean).slice(-3).join(" ").slice(0, 300) || "Blender did not write the frames."));
             } else state.framesDone += saved;
             // The approved budget: if the parts done so far show the rest would cost more, the rest stops.
             const doneParts = state.parts.filter((x) => x.status === "done");
@@ -446,7 +499,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
           }
         }
         await save();
-        await new Promise((r) => setTimeout(r, 3000));
+        await new Promise((r) => setTimeout(r, 5000));
       }
       if (stopped) {
         for (const p of state.parts) if (p.jobId && !["done", "failed", "canceled"].includes(p.status)) await ctx.client.cancelJob(p.jobId).catch(() => undefined);
@@ -468,6 +521,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
       state.finishedAt = new Date().toISOString();
       await save();
       running.delete(state.id);
+      await rm(stopFile(state.id), { force: true }).catch(() => undefined);
       if (plan.scene.packed) await rm(plan.scene.packed, { force: true }).catch(() => undefined);
     }
   })();
@@ -479,18 +533,23 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
 const partSeconds = (frames: number, secondsPerFrame: number) => Math.ceil(frames * secondsPerFrame + PART_START_SECONDS);
 
 /** Saves a part's frames (small ones come inline, big ones as encrypted files); returns how many frames arrived. */
-async function saveFrames(ctx: AgentContext, outputDir: string, key: Buffer, r: { outputs?: Record<string, string>; files?: { path: string; id: string; bytes: number; partBytes: number; sha256?: string }[] } | null): Promise<number> {
+async function saveFrames(ctx: AgentContext, outputDir: string, key: Buffer, r: { outputs?: Record<string, string>; files?: { path: string; id: string; bytes: number; partBytes: number; sha256?: string }[] } | null, range?: [number, number]): Promise<number> {
   const dir = join(outputDir, "frames");
   let n = 0;
+  // Only frames of this part count: a part "done" with fewer frames than asked is done again.
+  const inRange = (path: string) => {
+    const m = /^frame_(\d+)\.[a-z0-9]+$/i.exec(path);
+    return !!m && (!range || (Number(m[1]) >= range[0] && Number(m[1]) <= range[1]));
+  };
   for (const [path, b64] of Object.entries(r?.outputs ?? {})) {
-    if (!/^frame_\d+\.[a-z0-9]+$/i.test(path)) continue;
+    if (!inRange(path)) continue;
     const dest = placeIn(dir, path);
     if (!dest) continue;
     await writeFile(dest, Buffer.from(b64, "base64"));
     n++;
   }
   for (const f of r?.files ?? []) {
-    if (!/^frame_\d+\.[a-z0-9]+$/i.test(f.path)) continue;
+    if (!inRange(f.path)) continue;
     const dest = placeIn(dir, f.path);
     if (!dest) continue;
     const links = await ctx.client.getFile(f.id);
@@ -565,10 +624,22 @@ export async function renderStatus(id?: string): Promise<RenderState | RenderSta
   return list.map((r) => running.get(r.id)?.state ?? r).slice(-5);
 }
 
-export function stopRender(id: string): boolean {
+/**
+ * Stops a render wherever it was started (this app, the terminal, another AI): in this process at once; otherwise its
+ * own loop sees the stop file within seconds, and its open parts are canceled here too, so nothing keeps running even
+ * if that process is gone. Returns false only when no render has this id or it already ended.
+ */
+export async function stopRender(id: string, ctx?: AgentContext): Promise<boolean> {
   const r = running.get(id);
-  if (!r) return false;
-  r.stop();
+  if (r) {
+    r.stop();
+    return true;
+  }
+  const saved = (await renderStates()).find((x) => x.id === id);
+  if (!saved || ["done", "failed", "stopped"].includes(saved.state)) return false;
+  await mkdir(dirname(stopFile(id)), { recursive: true });
+  await writeFile(stopFile(id), new Date().toISOString());
+  if (ctx) for (const p of saved.parts) if (p.jobId && !["done", "failed", "canceled"].includes(p.status)) await ctx.client.cancelJob(p.jobId).catch(() => undefined);
   return true;
 }
 

@@ -62,7 +62,7 @@ import { PcFiles } from "./pcfiles.js";
 import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, skillUpdatePreview, uninstallSkill, useSkill } from "./skillstore.js";
 import { answering, chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
 import { z } from "zod";
-import { ApiError } from "./client.js";
+import { ApiError, CoordinatorClient } from "./client.js";
 import { autoJob, setCodeGuard, startAuto } from "./siteauto.js";
 import { actionByName, ApprovalQueue, mcpNeedsApproval } from "./actions.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
@@ -76,7 +76,7 @@ import { WebSyncManager } from "./websync.js";
 import { addByAddress, addConnector, addIntegration, connectorList, finishLogin, integrations, login as integrationLogin, publicView, searchRegistry, setLoginReturn, testIntegration, updateIntegration } from "./mcpintegrations.js";
 import { cachedIcon, extensionContributions, installedExtensions, installExtension, resolveColorTheme, searchExtensions, uninstallExtension } from "./extensions.js";
 import { configurations as debugConfigurations, DebugManager, launchTemplate } from "./debug.js";
-import { logoutComputer } from "./devicelogin.js";
+import { logoutComputer, startDeviceLogin, waitDeviceLogin } from "./devicelogin.js";
 import type { RunningNode } from "./node.js";
 import { RentedStarts } from "./rentedstart.js";
 import { askOpenModel, rentedQuote, chatModels, groupPreview, myNetwork, prepareDraft, publishRepo, setInNetwork, startGroup, startTeamCopy, teamCode, ToolError, type AgentContext } from "./tools.js";
@@ -88,16 +88,26 @@ import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
-import { addMedia, askChange, createFilm, filmFolder, filmStatus, listFilms, listMedia, makeVideo, MEDIA_DIR, removeMedia, renderFilm, updateMedia, VIDEOS_DIR, viewableFile } from "./films.js";
+import { addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, MEDIA_DIR, removeMedia, renderFilm, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
+import { ASSETS_DIR, getAsset, listAssets, makeAssetPreviews, publishAsset, removeAsset, saveAssetFromVideo, searchLibraries, searchShared, takeFromLibrary, useAssetInVideo } from "./assets.js";
+import { makeMusic, makeVoice, searchSounds, takeSound } from "./videoaudio.js";
+import { readStudio, studioEstimate, studioSend, studioStart, studioState } from "./videostudio.js";
 const VideoNew = z.object({
   title: z.string().min(1).max(80),
   brief: z.string().min(1).max(8000),
-  references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
+  references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "logo", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
   sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() })).max(20).optional(),
-  seconds: z.number().min(2).max(600).optional(),
+  seconds: z.number().min(1).max(3600).optional(),
   quality: z.enum(["draft", "hd", "full-hd"]).optional(),
+  aspect: z.enum(["16:9", "9:16", "1:1", "4:5", "21:9"]).optional(),
+  width: z.number().int().min(16).max(7680).optional(),
+  height: z.number().int().min(16).max(7680).optional(),
 });
+const AssetSearch = z.object({ q: z.string().max(120).optional(), category: z.string().max(20).optional(), sort: z.enum(["popular", "rating", "new", "price"]).optional(), free: z.boolean().optional(), offset: z.number().int().min(0).max(10_000).optional() });
+const AssetPublish = z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/), price: z.number().int().min(0).max(100_000_000).optional(), author: z.string().trim().min(1).max(40).optional() });
+const VideoVoice = z.object({ text: z.string().min(1).max(20_000), voice: z.string().max(40).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
+const VideoMusic = z.object({ prompt: z.string().min(1).max(2000), seconds: z.number().min(5).max(600).optional(), lyrics: z.string().max(4000).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional() });
 const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(["mine", "auto"]).optional(), maxCredits: z.number().positive().max(100_000).optional() });
 const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(["mine", "auto"]).optional() }).strict();
@@ -303,11 +313,64 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     if (c instanceof CollabHost) await c.stop();
     else c?.leave();
   };
+  // ---- the account behind this app (2026-12-09, second video test: the panel opened with no valid account) ----
+  // ok: confirmed by BitPull's server. ended: the server refused the session (it is removed here; everything open —
+  // projects, chats, terminals, renders — keeps running, and a new login takes over where it was). unreachable: the
+  // server or the network is down: the session is kept and checked again. none: never logged in.
+  let account: { state: "ok" | "ended" | "unreachable" | "none"; email?: string; at: number; me?: Awaited<ReturnType<typeof ctx.client.me>> } = { state: "unreachable", at: 0 };
+  const checkAccount = async (force = false) => {
+    if (!force && Date.now() - account.at < 10_000) return account;
+    if (!ctx.config.token) return (account = { state: account.state === "ended" ? "ended" : "none", at: Date.now() });
+    try {
+      const me = await ctx.client.me();
+      account = { state: "ok", email: me.email, at: Date.now(), me };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        // Refused for good: removed here, without stopping anything that runs (never a lost session).
+        delete ctx.config.token;
+        ctx.client = new CoordinatorClient(ctx.config.coordinatorUrl);
+        await ctx.save().catch(() => undefined);
+        account = { state: "ended", email: account.email, at: Date.now() };
+      } else account = { state: "unreachable", email: account.email, at: Date.now() };
+    }
+    return account;
+  };
+  let relogin: { state: "waiting" | "done" | "failed"; url?: string; code?: string; error?: string; abort?: AbortController } | null = null;
+
   const routes: Record<string, (body: any) => Promise<unknown>> = {
+    "GET /api/account": async () => {
+      const a = await checkAccount();
+      return { account: a.state, ...(a.email ? { email: a.email } : {}), ...(relogin ? { relogin: { state: relogin.state, url: relogin.url, code: relogin.code, error: relogin.error } } : {}) };
+    },
+    // Logs in again from the panel itself (the person approves on the website, no password here): nothing closes.
+    "POST /api/relogin": async (b) => {
+      relogin?.abort?.abort();
+      const abort = new AbortController();
+      const start = await startDeviceLogin(ctx.config, b.via === "github" || b.via === "google" ? b.via : undefined);
+      relogin = { state: "waiting", url: start.verificationUrl, code: start.userCode, abort };
+      openInBrowser(start.verificationUrl);
+      const mine = relogin;
+      void waitDeviceLogin(ctx.config, start, abort.signal)
+        .then(async (token) => {
+          const before = account.email;
+          ctx.config.token = token;
+          ctx.client = new CoordinatorClient(ctx.config.coordinatorUrl, token);
+          await ctx.save();
+          const a = await checkAccount(true);
+          mine.state = "done";
+          // Another account on this computer: the app starts again for it (its work belongs to the other one).
+          if (before && a.email && a.email !== before) setTimeout(() => hooks.onLogout?.(), 500);
+        })
+        .catch((err: Error) => {
+          mine.state = "failed";
+          mine.error = err.message;
+        });
+      return { url: start.verificationUrl, code: start.userCode };
+    },
     "GET /api/status": async () => {
       // All at once: one after the other they made each refresh of the page wait three round trips.
       const [me, jobs, network, fileLimits, lendingNow, local, machine] = await Promise.all([
-        ctx.client.me().catch(() => null),
+        checkAccount(true).then((a) => a.me ?? null).catch(() => null),
         ctx.client.listJobs().catch(() => ({ jobs: [] })),
         ctx.client.network().catch(() => null),
         Promise.resolve().then(() => ctx.client.fileLimits()).catch(() => null),
@@ -326,6 +389,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const meShown = me && Array.isArray(me.nodes) ? { ...me, nodes: me.nodes.map((n) => ({ ...n, keyPrint: n.boxKey ? fingerprint(n.boxKey) : null, ...(n.id === ctx.config.nodeId && ownKey && n.boxKey && n.boxKey !== ownKey ? { keyMismatch: true } : {}) })) } : me;
       return {
         me: meShown,
+        account: account.state,
         ownKeyPrint: ownPrint,
         network,
         node: node.status,
@@ -426,6 +490,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       } catch (err) {
         throw new ToolError((err as Error).message);
       }
+    },
+    // Docker's own memory, raised to what the person lends (approved in the panel, 2026-12-09).
+    "POST /api/docker/memory": async (b) => {
+      const mb = Number(b.mb);
+      if (!Number.isFinite(mb) || mb < 1024 || mb > 1_048_576) throw new ToolError("invalid_request");
+      const { raiseDockerMemory } = await import("./dockermemory.js");
+      return raiseDockerMemory(mb);
     },
     "POST /api/lending/window": async (b) => {
       const o = z.object({ hours: z.number().min(0.25).max(MAX_WINDOW_HOURS).optional(), until: z.string().max(40).optional(), stayAwake: z.boolean().optional() }).strict().parse(b);
@@ -626,7 +697,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { id: st.id, text: `${planText(plan)}\nStarted: follow it with render_status (id ${st.id}).` };
     },
     "POST /api/render/status": async (b) => renderStatus(typeof b.id === "string" ? b.id : undefined),
-    "POST /api/render/stop": async (b) => ({ stopped: stopRender(String(b.id ?? "")) }),
+    "POST /api/render/stop": async (b) => ({ stopped: await stopRender(String(b.id ?? ""), ctx) }),
     // 18+ models, turned on by the person in the app as on their account page (owner's request, 2026-11-29):
     // they confirm they are an adult and accept the rules; never by an AI (NOT_FOR_AI).
     "GET /api/rented/unrestricted": async () => ctx.client.unrestricted(),
@@ -1241,6 +1312,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await ensureVideoFolders();
       return item;
     },
+    /** A file of this computer chosen from a phone (pcfiles.js, 2026-12-10): only where the phone may look. */
+    "POST /api/video/media/pc": async (b) => {
+      const path = await pcFiles.allowed(String(b.path ?? ""));
+      const item = await addMedia(ctx, { path, name: typeof b.name === "string" ? b.name : undefined }, { chosenByPerson: true });
+      await ensureVideoFolders();
+      return item;
+    },
     "POST /api/video/media/update": async (b) => updateMedia(String(b.id ?? ""), { name: typeof b.name === "string" ? b.name : undefined, note: typeof b.note === "string" ? b.note : undefined }),
     "POST /api/video/media/remove": async (b) => removeMedia(String(b.id ?? "")),
     "POST /api/video/new": async (b) => {
@@ -1265,7 +1343,73 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const r = VideoRender.parse(b);
       return renderFilm(ctx, await filmFolder(ctx, r.folder), r);
     },
-    "POST /api/video/make": async (b) => ({ video: await makeVideo(await filmFolder(ctx, String(b.folder ?? ""))) }),
+    "POST /api/video/make": async (b) => ({ video: await makeVideo(await filmFolder(ctx, String(b.folder ?? "")), { allowIncomplete: b.allowIncomplete === true }) }),
+    "POST /api/video/status": async (b) => ({ status: await filmStatusText(await filmFolder(ctx, String(b.folder ?? ""))) }),
+    "POST /api/video/wait": async (b) => ({ status: await waitFilm(await filmFolder(ctx, String(b.folder ?? "")), Number(b.minutes) || 30) }),
+    "POST /api/video/resources": async (b) => ({ resources: await videoResources(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
+    // ---- videos for everyone (2026-12-10): the Video page's own chat, the same agent as Projects underneath ----
+    "POST /api/video/studio/estimate": async (b) => studioEstimate(ctx, await filmFolder(ctx, String(b.folder ?? ""))),
+    "GET /api/video/studio/prefs": async () => ({ placement: ctx.config.videoPlacement ?? null }),
+    "POST /api/video/studio/start": async (b) => {
+      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(["mine", "auto"]), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
+      return studioStart(ctx, projects, await filmFolder(ctx, o.folder), o);
+    },
+    "POST /api/video/studio/state": async (b) => studioState(projects, await filmFolder(ctx, String(b.folder ?? "")), Number(b.after) || 0, Math.min(15_000, Number(b.wait) || 0)),
+    "POST /api/video/studio/send": async (b) => studioSend(projects, await filmFolder(ctx, String(b.folder ?? "")), z.string().trim().min(1).max(8000).parse(b.text)),
+    "POST /api/video/studio/answer": async (b) => {
+      const st = await readStudio(await filmFolder(ctx, String(b.folder ?? "")));
+      if (!st) throw new ToolError("studio_not_started");
+      return projects.approve({ id: st.session, action: String(b.id ?? ""), approved: b.yes === true });
+    },
+    "POST /api/video/studio/stop": async (b) => {
+      const folder = await filmFolder(ctx, String(b.folder ?? ""));
+      const st = await readStudio(folder);
+      if (st) await projects.stopRun({ id: st.session }).catch(() => undefined);
+      await stopFilm(ctx, folder).catch(() => false);
+      return { stopped: true };
+    },
+    // ---- resources for videos (2026-12-09): BitPull's list, free libraries, "My resources", sounds, voice, music ----
+    "POST /api/assets/search": async (b) => searchShared(ctx, AssetSearch.parse(b)),
+    "GET /api/assets/categories": async () => ctx.client.assetCategories(),
+    "POST /api/assets/item": async (b) => ctx.client.assetItem(String(b.id ?? "")),
+    "POST /api/assets/get": async (b) => getAsset(ctx, String(b.id ?? "")),
+    "GET /api/assets/mine": async () => {
+      const [local, mine, got] = await Promise.all([listAssets(), ctx.client.assetsMine().catch(() => null), ctx.client.assetsGot().catch(() => null)]);
+      return { local, published: mine?.assets ?? [], earned: mine?.earned ?? 0, got: got?.assets ?? [], dir: ASSETS_DIR() };
+    },
+    "POST /api/assets/use": async (b) => useAssetInVideo(await filmFolder(ctx, String(b.folder ?? "")), String(b.name ?? "")),
+    "POST /api/assets/save": async (b) => saveAssetFromVideo(await filmFolder(ctx, String(b.folder ?? "")), String(b.name ?? "")),
+    "POST /api/assets/previews": async (b) => makeAssetPreviews(join(ASSETS_DIR(), String(b.name ?? "").replace(/[^a-z0-9-]/g, ""))),
+    "POST /api/assets/publish": async (b) => {
+      const p = AssetPublish.parse(b);
+      return publishAsset(ctx, p.name, p);
+    },
+    "POST /api/assets/unpublish": async (b) => ctx.client.assetUnpublish(String(b.id ?? "")),
+    "POST /api/assets/remove": async (b) => removeAsset(String(b.name ?? "")),
+    "POST /api/assets/rate": async (b) => ctx.client.assetRate(String(b.id ?? ""), Number(b.stars)),
+    "POST /api/assets/report": async (b) => ctx.client.assetReport(String(b.id ?? ""), String(b.reason ?? ""), typeof b.note === "string" ? b.note.slice(0, 500) : undefined),
+    "POST /api/assets/library": async (b) => searchLibraries(ctx, { q: typeof b.q === "string" ? b.q.slice(0, 100) : "", kind: typeof b.kind === "string" ? b.kind : undefined, provider: typeof b.provider === "string" ? b.provider : undefined }),
+    "POST /api/assets/library/take": async (b) => takeFromLibrary(String(b.provider ?? ""), String(b.id ?? "")),
+    "POST /api/video/sounds": async (b) => searchSounds({ q: String(b.q ?? ""), kind: b.kind === "music" ? "music" : b.kind === "sound" ? "sound" : undefined, page: Number(b.page) || 1 }),
+    "POST /api/video/sounds/take": async (b) => {
+      const item = await takeSound(ctx, String(b.id ?? ""), typeof b.name === "string" ? b.name.slice(0, 80) : undefined);
+      await ensureVideoFolders();
+      return item;
+    },
+    "POST /api/video/voice": async (b) => {
+      const v = VideoVoice.parse(b);
+      const r = await makeVoice(ctx, v);
+      await ensureVideoFolders();
+      return r;
+    },
+    "POST /api/video/music": async (b) => {
+      const m = VideoMusic.parse(b);
+      const r = await makeMusic(ctx, m);
+      await ensureVideoFolders();
+      return r;
+    },
+    "POST /api/video/check": async (b) => ({ check: await checkVideo(await filmFolder(ctx, String(b.folder ?? ""))) }),
+    "POST /api/video/stop": async (b) => ({ stopped: await stopFilm(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
     "POST /api/sites/new": async (b) => {
       const figma = b.from === "figma" ? figmaUrl(b.figma) : null;
       if (b.from === "figma" && !figma) throw new ToolError("figma_link_invalid");

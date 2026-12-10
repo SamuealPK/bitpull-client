@@ -7,7 +7,7 @@
 export type Os = "darwin" | "win32" | "linux";
 
 export interface Requirement {
-  id: "bitpull" | "account" | "docker" | "apple-container" | "gvisor" | "ollama" | "lemonade" | "nvidia-driver" | "ai-tool";
+  id: "bitpull" | "account" | "docker" | "apple-container" | "gvisor" | "ollama" | "blender" | "lemonade" | "nvidia-driver" | "ai-tool";
   name: string;
   /** required: BitPull does not work without it. optional: unlocks the feature in `enables`. */
   level: "required" | "optional";
@@ -146,6 +146,28 @@ export function requirementsFor(os: Os, arch: "arm64" | "x64"): Requirement[] {
     docs: "https://docs.ollama.com",
     notes: "Then download a model the computer can run: `bitpull doctor` lists the catalogue with sizes and memory needs; `bitpull pull <model>`.",
   });
+
+  // Blender for the person's own video renders (2026-12-09): the official build for this computer, when there is one.
+  const blenderBuild = os === "darwin" ? (arch === "arm64" ? "macos-arm64.dmg" : null) : os === "win32" ? `windows-${arch === "arm64" ? "arm64" : "x64"}.msi` : arch === "x64" ? "linux-x64.tar.xz" : null;
+  if (blenderBuild) {
+    list.push({
+      id: "blender",
+      name: "Blender 5.3",
+      level: "optional",
+      enables: "rendering your own videos and Blender scenes on this computer, free (lending does not need it: other people's renders run in Docker)",
+      terms: "Free, open source (GPL).",
+      needsAdmin: os !== "darwin",
+      install:
+        os === "win32"
+          ? ["winget install -e --id BlenderFoundation.Blender --accept-package-agreements --accept-source-agreements"]
+          : os === "darwin"
+            ? ["brew install --cask blender", "open -a Blender   # once, by the person: macOS lets other programs use it only after this first opening"]
+            : ["sudo snap install blender --classic"],
+      check: os === "darwin" ? "test -x /Applications/Blender.app/Contents/MacOS/Blender" : "blender --version",
+      docs: `https://download.blender.org/release/Blender5.3/blender-5.3.1-${blenderBuild}`,
+      notes: "The BitPull app's \"Set up this computer\" downloads the build made for this computer (Apple silicon, Windows x64 or ARM). There is no Blender 5 build for Intel Macs or Linux on ARM: renders there use BitPull's Docker image.",
+    });
+  }
 
   const lemonadeOk = (os === "darwin" && arch === "arm64") || (os !== "darwin" && arch === "x64");
   if (lemonadeOk) {
