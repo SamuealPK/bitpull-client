@@ -34,7 +34,11 @@ export interface CloudTask {
   modelName: string;
   paid: boolean;
   rented: boolean;
-  source: { kind: "github"; repo: string; branch: string; token: string | null } | { kind: "bundle"; branch: string; url: string | null; repo: string | null };
+  source:
+    | { kind: "github"; repo: string; branch: string; token: string | null }
+    | { kind: "bundle"; branch: string; url: string | null; repo: string | null }
+    /** GitLab, Bitbucket, Azure DevOps (2026-12-11): an https clone address with the person's token, and the token for the request. */
+    | { kind: "git"; host: "gitlab" | "bitbucket" | "azure"; repo: string; branch: string; cloneUrl: string; token: string };
   snapshot: { url: string } | null;
   saveSnapshot: { url: string; maxBytes: number } | null;
   setup: string | null;
@@ -153,6 +157,15 @@ export async function prepareProject(t: CloudTask, d: WorkerDeps, say: (text: st
       say(`Cloning ${t.source.repo} (${t.source.branch})…`);
       await git(d.root, "clone", "--quiet", "--branch", t.source.branch, url, dir);
     }
+  } else if (t.source.kind === "git") {
+    if (have) {
+      await git(dir, "remote", "set-url", "origin", t.source.cloneUrl);
+      await git(dir, "fetch", "--quiet", "origin", t.source.branch);
+      await git(dir, "checkout", "--quiet", "-B", t.source.branch, `origin/${t.source.branch}`);
+    } else {
+      say(`Cloning ${t.source.repo} (${t.source.branch})…`);
+      await git(d.root, "clone", "--quiet", "--branch", t.source.branch, t.source.cloneUrl, dir);
+    }
   } else {
     if (!t.source.url) throw new Error("the project's copy is not available");
     const file = join(tmpdir(), "bitpull-project.bundle");
@@ -215,6 +228,19 @@ async function deliver(t: CloudTask, d: WorkerDeps, dir: string, summary: string
           result.prUrl = pr.html_url;
           rep.say("notice", {}, `Pull request: ${pr.html_url}`);
         } else rep.say("error", {}, `! pull request: ${pr.message ?? res.status}`);
+      }
+    }
+  } else if (t.source.kind === "git") {
+    await git(dir, "push", "--quiet", "--force-with-lease", "origin", `${t.branchName}:refs/heads/${t.branchName}`);
+    rep.say("pushed", {}, `· pushed ${t.branchName}`);
+    if (t.createPr) {
+      const url = await openRequestOn(d, t.source, { title: t.title.slice(0, 200), head: t.branchName, base: t.source.branch, body: `${summary.slice(0, 60_000)}\n\n---\nMade by a BitPull cloud agent (${t.modelName}).` }).catch((err: Error) => {
+        rep.say("error", {}, `! merge request: ${err.message}`);
+        return null;
+      });
+      if (url) {
+        result.prUrl = url;
+        rep.say("notice", {}, `Merge request: ${url}`);
       }
     }
   } else {
@@ -329,4 +355,27 @@ export async function cloudWorkerMain(): Promise<number> {
   cfg.token = token;
   const root = process.env.BITPULL_CLOUD_ROOT ?? "/workspace";
   return runCloudWorker({ client: new CoordinatorClient(cfg.coordinatorUrl, token), root, download, upload, http: fetch, config: cfg });
+}
+
+/** A merge/pull request on GitLab, Bitbucket or Azure DevOps, with the token the task brought (2026-12-11). */
+export async function openRequestOn(d: Pick<WorkerDeps, "http">, src: { host: "gitlab" | "bitbucket" | "azure"; repo: string; token: string }, o: { title: string; head: string; base: string; body: string }): Promise<string> {
+  const headers = { authorization: `Bearer ${src.token}`, "content-type": "application/json", accept: "application/json" };
+  const post = async (url: string, body: unknown) => {
+    const res = await d.http(url, { method: "POST", headers, body: JSON.stringify(body) });
+    const j = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) throw new Error(String(j.message ?? j.error?.message ?? res.status).slice(0, 200));
+    return j;
+  };
+  if (src.host === "gitlab") {
+    const j = await post(`https://gitlab.com/api/v4/projects/${encodeURIComponent(src.repo)}/merge_requests`, { source_branch: o.head, target_branch: o.base, title: o.title, description: o.body });
+    return String(j.web_url ?? "");
+  }
+  if (src.host === "bitbucket") {
+    const j = await post(`https://api.bitbucket.org/2.0/repositories/${src.repo}/pullrequests`, { title: o.title, description: o.body, source: { branch: { name: o.head } }, destination: { branch: { name: o.base } } });
+    return String(j.links?.html?.href ?? "");
+  }
+  const [org, project, name] = src.repo.split("/");
+  const base = `https://dev.azure.com/${encodeURIComponent(org!)}/${encodeURIComponent(project!)}/_apis/git/repositories/${encodeURIComponent(name!)}`;
+  const j = await post(`${base}/pullrequests?api-version=7.1`, { sourceRefName: `refs/heads/${o.head}`, targetRefName: `refs/heads/${o.base}`, title: o.title, description: o.body.slice(0, 4000) });
+  return `https://dev.azure.com/${org}/${project}/_git/${name}/pullrequest/${j.pullRequestId}`;
 }

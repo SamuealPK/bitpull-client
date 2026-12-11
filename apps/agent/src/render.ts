@@ -1,3 +1,4 @@
+import { markFile } from "./aimark.js";
 /**
  * Blender renders on BitPull (owner's request, 2026-12-06): "it must be extremely simple". In Projects the person
  * says "render it on BitPull" and the AI calls one action; in a terminal, `bitpull render scene.blend`.
@@ -511,6 +512,8 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
         state.state = "assembling";
         await save();
         state.video = (await makeVideo(join(plan.outputDir, "frames"), join(plan.outputDir, `${basename(plan.file, extname(plan.file))}.mp4`), plan.scene.fps).catch(() => null)) ?? undefined;
+        // Marked as AI-generated in its metadata (EU AI Act art. 50, 2026-12-11).
+        if (state.video) await markFile(state.video);
         state.state = "done";
       }
     } catch (err) {

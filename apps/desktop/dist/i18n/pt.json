@@ -34,5 +34,6 @@
   "err.denied": "O login foi recusado no site.",
   "err.expired": "O login demorou demais. Tente de novo.",
   "tip.github": "Abre bitpull.cloud no navegador para entrar com sua conta GitHub. Nenhuma senha é digitada no app.",
-  "tip.google": "Abre bitpull.cloud no navegador para entrar com sua conta Google. Nenhuma senha é digitada no app."
+  "tip.google": "Abre bitpull.cloud no navegador para entrar com sua conta Google. Nenhuma senha é digitada no app.",
+  "err.two_step": "Esta conta usa verificação em duas etapas: termine no navegador que acabou de abrir, onde o código é pedido, e aprove este computador…"
 }

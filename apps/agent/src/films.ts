@@ -1,3 +1,4 @@
+import { markFile } from "./aimark.js";
 /**
  * Videos made from a description and the person's own images and sounds (owner's request, 2026-12-08), the way the
  * short "Keep Warm" was made: everything in Blender built by code that the person's AI writes (models, fur, rig,
@@ -41,6 +42,8 @@ export interface MediaItem {
   bytes: number;
   /** What it is, in the person's words ("the chick", "rain on a window"): the AI reads it. */
   note?: string;
+  /** A voice made by BitPull: the text it reads, for subtitles (2026-12-11). */
+  transcript?: string;
   added: string;
 }
 
@@ -57,12 +60,24 @@ export interface FilmFile {
   /** Picture and length the person asked for. */
   format: { width: number; height: number; fps: number; seconds: number };
   /** Written by the AI as it builds the film (make-film skill): one Blender scene per shot. */
-  shots: { id: string; title: string; file: string; preview?: string; status?: "planned" | "built" | "rendered"; seconds?: number }[];
+  shots: { id: string; title: string; file: string; preview?: string; status?: "planned" | "built" | "rendered"; seconds?: number; /** "Make it realistic": the AI clip used instead of the render (2026-12-11). */ realistic?: string }[];
   /** Changes the person asked, one shot at a time; the AI marks them done. */
   changes: { id: string; shot: string | null; text: string; at?: { x: number; y: number }; when: string; done: boolean }[];
   /** The finished video, relative to the video's folder. */
   video?: string;
+  /**
+   * Basic timeline (gap analysis, 2026-12-11): the shots in the order they are put together, each cut at the start
+   * and end (seconds) and with a dissolve into the next one (seconds). Shots not in it are left out. Absent = every
+   * shot in film order, whole, with straight cuts.
+   */
+  timeline?: TimelineItem[];
   updated: string;
+}
+export interface TimelineItem {
+  shot: string;
+  cutStart?: number;
+  cutEnd?: number;
+  fade?: number;
 }
 
 // ---- media library ---------------------------------------------------------------------------------------------
@@ -122,7 +137,7 @@ async function freeName(dir: string, wanted: string): Promise<string> {
  * Adds an image or a sound to the library, once, for every video: from a file on this computer (inside an authorised
  * folder, or chosen by the person in the app) or from the data the page read (a file dropped on it).
  */
-export async function addMedia(ctx: AgentContext, o: { name?: string; note?: string; path?: string; data?: string; fileName?: string }, opts: { chosenByPerson?: boolean } = {}): Promise<MediaItem> {
+export async function addMedia(ctx: AgentContext, o: { name?: string; note?: string; path?: string; data?: string; fileName?: string; transcript?: string }, opts: { chosenByPerson?: boolean } = {}): Promise<MediaItem> {
   let source: string | null = null;
   let bytes: Buffer | null = null;
   let original = o.fileName ?? "";
@@ -144,7 +159,7 @@ export async function addMedia(ctx: AgentContext, o: { name?: string; note?: str
   const file = await freeName(dir, original);
   if (bytes) await writeFile(join(dir, file), bytes);
   else await copyFile(source!, join(dir, file));
-  const item: MediaItem = { id: randomUUID().slice(0, 8), name: (o.name ?? "").trim().slice(0, 80) || basename(file, extname(file)), kind, file, bytes: size, ...(o.note?.trim() ? { note: o.note.trim().slice(0, 500) } : {}), added: new Date().toISOString() };
+  const item: MediaItem = { id: randomUUID().slice(0, 8), name: (o.name ?? "").trim().slice(0, 80) || basename(file, extname(file)), kind, file, bytes: size, ...(o.note?.trim() ? { note: o.note.trim().slice(0, 500) } : {}), ...(o.transcript?.trim() ? { transcript: o.transcript.trim().slice(0, 20_000) } : {}), added: new Date().toISOString() };
   await saveMedia([...(await listMedia()), item]);
   return item;
 }
@@ -281,7 +296,7 @@ export async function createFilm(o: {
   references?: FilmFile["references"];
   sounds?: FilmFile["sounds"];
   seconds?: number;
-  quality?: "draft" | "hd" | "full-hd";
+  quality?: "draft" | "hd" | "full-hd" | "4k"; fps?: 24 | 30 | 60;
   /** 16:9 (default), 9:16 for phones, 1:1, 4:5, 21:9; or `width`×`height` of one's own (2026-12-09). */
   aspect?: VideoAspect;
   width?: number;
@@ -310,7 +325,7 @@ export async function createFilm(o: {
     references: (o.references ?? []).slice(0, 20),
     sounds: (o.sounds ?? []).slice(0, 20).map((s) => ({ ...s, startSec: Math.max(0, Number(s.startSec) || 0), volume: Math.min(2, Math.max(0, Number(s.volume ?? 1))) })),
     // Any length the person writes, from 1 second to an hour (2026-12-09, owner: no fixed choices).
-    format: { width, height, fps: 24, seconds: Math.min(3600, Math.max(1, Math.round((Number(o.seconds) || 20) * 10) / 10)) },
+    format: { width, height, fps: [24, 30, 60].includes(Number((o as { fps?: number }).fps)) ? Number((o as { fps?: number }).fps) : 24, seconds: Math.min(3600, Math.max(1, Math.round((Number(o.seconds) || 20) * 10) / 10)) },
     shots: [],
     changes: [],
     updated: new Date().toISOString(),
@@ -337,7 +352,7 @@ export function videoSize(o: { quality?: string; aspect?: string; width?: number
     if (w < 16 || h < 16 || w > 7680 || h > 7680) throw new ToolError("video_size_invalid");
     return { width: even(w), height: even(h) };
   }
-  const short = o.quality === "draft" ? 480 : o.quality === "hd" ? 720 : 1080;
+  const short = o.quality === "draft" ? 480 : o.quality === "hd" ? 720 : o.quality === "4k" ? 2160 : 1080;
   const aspect = (VIDEO_ASPECTS as readonly string[]).includes(o.aspect ?? "") ? (o.aspect as VideoAspect) : "16:9";
   const [a, b] = aspect.split(":").map(Number) as [number, number];
   // 854×480 rather than 853: the size every player knows.
@@ -612,7 +627,7 @@ export async function waitFilm(folder: string, minutes = 20, pollMs = 10_000): P
 }
 
 /** The frames a shot rendered to (render.ts writes next to the scene). */
-const shotFrames = (folder: string, file: string) => join(folder, `${file.replace(/\.blend$/i, "")}-render`, "frames");
+export const shotFrames = (folder: string, file: string) => join(folder, `${file.replace(/\.blend$/i, "")}-render`, "frames");
 
 const ASSEMBLE = `
 import bpy, json, os, sys
@@ -622,20 +637,47 @@ s.sequence_editor_create()
 seq = s.sequence_editor.sequences if hasattr(s.sequence_editor, "sequences") else s.sequence_editor.strips
 frame = 1
 channel = 1
-for shot in args["shots"]:
+prev = None
+for n, item in enumerate(args["shots"]):
+    shot = item if isinstance(item, str) else item["dir"]
+    if not isinstance(item, str) and item.get("movie"):
+        # A clip made by "Make it realistic": used whole, in place of the rendered frames.
+        fade = 0 if prev is None else min(prev[1], prev[0].frame_final_duration - 1)
+        start = frame - fade
+        strip = seq.new_movie("shot%d" % n, item["movie"], 1 + (n % 2), start)
+        strip.transform.scale_x = strip.transform.scale_y = 1.0
+        if fade > 0:
+            try:
+                seq.new_effect("fade%d" % n, "CROSS", 3, start, length=fade, input1=prev[0], input2=strip)
+            except TypeError:
+                seq.new_effect("fade%d" % n, "CROSS", 3, start, frame_end=start + fade, seq1=prev[0], seq2=strip)
+        frame = start + strip.frame_final_duration
+        prev = (strip, item.get("fade", 0))
+        continue
     files = sorted(f for f in os.listdir(shot) if f.startswith("frame_"))
+    if not isinstance(item, str):
+        files = files[item.get("skipStart", 0): max(0, len(files) - item.get("skipEnd", 0))]
     if not files:
         continue
-    strip = seq.new_image("shot%d" % frame, os.path.join(shot, files[0]), 1, frame)
+    fade = 0 if isinstance(item, str) or prev is None else min(prev[1], len(files) - 1, prev[0].frame_final_duration - 1)
+    start = frame - fade
+    strip = seq.new_image("shot%d" % n, os.path.join(shot, files[0]), 1 + (n % 2), start)
     for f in files[1:]:
         strip.elements.append(f)
-    frame += len(files)
+    if fade > 0:
+        # A dissolve from the previous shot into this one, over the frames where they overlap.
+        try:
+            seq.new_effect("fade%d" % n, "CROSS", 3, start, length=fade, input1=prev[0], input2=strip)
+        except TypeError:
+            seq.new_effect("fade%d" % n, "CROSS", 3, start, frame_end=start + fade, seq1=prev[0], seq2=strip)
+    frame = start + len(files)
+    prev = (strip, 0 if isinstance(item, str) else item.get("fade", 0))
 end = frame - 1
 for i, snd in enumerate(args["sounds"]):
     start = 1 + int(round(snd["startSec"] * args["fps"]))
     if start > end:
         continue
-    a = seq.new_sound("sound%d" % i, snd["path"], 2 + i, start)
+    a = seq.new_sound("sound%d" % i, snd["path"], 4 + i, start)
     a.volume = snd["volume"]
 s.render.resolution_x, s.render.resolution_y = args["width"], args["height"]
 s.render.resolution_percentage = 100
@@ -693,7 +735,19 @@ export async function makeVideo(folder: string, o: { allowIncomplete?: boolean }
   // Never a video with holes without saying so (2026-12-09: a video was made while one shot had 67 of 72 frames).
   const missing = await missingFrames(folder);
   if (missing.length && !o.allowIncomplete) throw new ToolError(`Not every shot is complete: ${missing.join("; ")}. Render those shots again, or put it together anyway with allowIncomplete (--allow-incomplete).`);
-  const shots = film.shots.map((s) => shotFrames(folder, s.file)).filter((d) => existsSync(d));
+  const fps = film.format.fps;
+  const shots = film.timeline?.length
+    ? film.timeline.flatMap((t) => {
+        const s = film.shots.find((x) => x.id === t.shot);
+        const dir = s ? shotFrames(folder, s.file) : "";
+        if (!s || !existsSync(dir)) return [];
+        return [{ dir, ...(s.realistic && existsSync(join(folder, s.realistic)) ? { movie: join(folder, s.realistic) } : {}), skipStart: Math.round((t.cutStart ?? 0) * fps), skipEnd: Math.round((t.cutEnd ?? 0) * fps), fade: Math.round((t.fade ?? 0) * fps) }];
+      })
+    : film.shots.flatMap((s): (string | { dir: string; movie: string })[] => {
+        const dir = shotFrames(folder, s.file);
+        if (!existsSync(dir)) return [];
+        return s.realistic && existsSync(join(folder, s.realistic)) ? [{ dir, movie: join(folder, s.realistic) }] : [dir];
+      });
   if (!shots.length) throw new ToolError("No shot is rendered yet: render the video first.");
   const blender = await findBlender();
   if (!blender) throw new ToolError("Putting the video together needs Blender on this computer (blender.org).");
@@ -717,6 +771,8 @@ export async function makeVideo(folder: string, o: { allowIncomplete?: boolean }
   // Blender may add the frame range to the name: take what it wrote.
   const made = existsSync(out) ? name : (await readdir(join(folder, "output"))).find((f) => f.startsWith(name.replace(/\.mp4$/, "")) && f.endsWith(".mp4"));
   if (!made) throw new ToolError("Blender did not write the video.");
+  // AI-generated content is marked as such in the file's metadata (EU AI Act art. 50, 2026-12-11).
+  await markFile(join(folder, "output", made));
   const f = await readFilm(folder);
   f.video = join("output", made);
   await saveFilm(folder, f);
@@ -796,4 +852,17 @@ export async function viewableFile(path: string): Promise<{ path: string; type: 
   // The pictures of "My resources" too (2026-12-09).
   const roots = await Promise.all([MEDIA_DIR(), VIDEOS_DIR(), join(bitpullHome(), "assets")].map((r) => realpath(r).catch(() => r)));
   return real && roots.some((r) => isInside(r, real)) ? { path: real, type } : null;
+}
+
+/** Saves the timeline (order, cuts, dissolves); shots it names must exist. */
+export async function setTimeline(folder: string, items: TimelineItem[] | null): Promise<FilmFile> {
+  const film = await readFilm(folder);
+  if (items === null) delete film.timeline;
+  else {
+    const ids = new Set(film.shots.map((s) => s.id));
+    if (items.some((i) => !ids.has(i.shot))) throw new ToolError("timeline_unknown_shot");
+    film.timeline = items.map((i) => ({ shot: i.shot, ...(i.cutStart ? { cutStart: Math.max(0, i.cutStart) } : {}), ...(i.cutEnd ? { cutEnd: Math.max(0, i.cutEnd) } : {}), ...(i.fade ? { fade: Math.min(5, Math.max(0, i.fade)) } : {}) }));
+  }
+  await saveFilm(folder, film);
+  return film;
 }

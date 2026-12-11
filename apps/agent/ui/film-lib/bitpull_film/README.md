@@ -33,6 +33,9 @@ anim.bake([cube], range(1, 121), lambda f: setattr(cube, 'location', anim.spline
 - `anim.key`, `key_prop(obj, 'fade', f, v)`, `show_between(obj, 10, 40)`, `linearize`, `constant`
 - `anim.aim_at(head, target)`, `anim.damped_aim(...)` constraints
 - `anim.FootPlanter([(.1, 0), (-.1, 0)]).solve(root_xy, frames)` feet stay planted, step one at a time
+- `anim.lipsync(head, "//audio/line1.mp3", start_frame=48)` a talking character: give its mesh a shape key
+  "mouth_open" (the mouth fully open) and it follows the voice's loudness; without it a separate mouth/jaw object is
+  scaled on Z. Use it for every voice a character speaks (also in dubbed copies)
 
 ## audit: check before rendering
 Tag objects in the film code: `obj["audit"] = "solid"` (must not go through others), `"contact"` (feet: no
@@ -48,6 +51,9 @@ Exit code 1 lists the problems. In code: `audit.check_intersections / check_cont
 - `render.preview_still(scene, "previews/s1_120.png", samples=24, threads=4, frame=120)`
 - `blender -b shots/s1.blend -t 4 -P src/bitpull_film/render.py -- preview 120 out.png` or `-- frames 57 60`
 - Run one Blender at a time on small machines.
+- Resources by other people (assets/ taken from BitPull's shared resources) contain their Python code: build with
+  `bitpull blender …` instead of `blender …` (same arguments, paths inside this folder). It runs Blender in
+  BitPull's sandbox, without network, when such resources are there; otherwise it is the normal Blender.
 
 ## compat: Blender 4.x / 5.x
 - `compat.set_modifier_input(mod, "Radius", .02)` / `get_modifier_input` (5.x removed `mod["Socket_2"] = v`)

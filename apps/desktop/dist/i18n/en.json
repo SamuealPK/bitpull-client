@@ -34,5 +34,6 @@
   "err.denied": "The login was denied on the website.",
   "err.expired": "The login took too long. Try again.",
   "tip.github": "Opens bitpull.cloud in the browser to log in with your GitHub account. No password is typed in the app.",
-  "tip.google": "Opens bitpull.cloud in the browser to log in with your Google account. No password is typed in the app."
+  "tip.google": "Opens bitpull.cloud in the browser to log in with your Google account. No password is typed in the app.",
+  "err.two_step": "This account uses two-step verification: finish in the browser that just opened, where the code is asked, and approve this computer…"
 }

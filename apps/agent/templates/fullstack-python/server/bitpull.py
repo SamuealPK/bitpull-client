@@ -16,6 +16,8 @@ What the app gets, with no account to create:
   it raises AiError with .code and .status: "site_ai_off", "site_ai_no_credits" (402), "site_ai_monthly_cap",
   "site_ai_daily_cap", "site_ai_visitor_limit", "site_ai_busy" (429), "site_ai_too_long", "ai_needs_publish"...
   and a short .message that can be shown to the visitor. Works once the app is published with BitPull.
+  The law (EU AI Act, art. 50): a chatbot must tell visitors they are chatting with an AI: show a line such as
+  "You are chatting with an AI assistant" next to it, before the first message, in the visitors' language.
   (ai.chat(env, ...) is the same function, for code written like the JavaScript library.)
 
 - scheduled tasks: @cron.on("name") above an async function (env) registers a task; the owner chooses when it runs

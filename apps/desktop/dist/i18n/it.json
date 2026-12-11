@@ -34,5 +34,6 @@
   "err.denied": "L'accesso è stato rifiutato sul sito.",
   "err.expired": "L'accesso ha richiesto troppo tempo. Riprova.",
   "tip.github": "Apre bitpull.cloud nel browser per accedere con il tuo account GitHub. Nessuna password viene scritta nell'app.",
-  "tip.google": "Apre bitpull.cloud nel browser per accedere con il tuo account Google. Nessuna password viene scritta nell'app."
+  "tip.google": "Apre bitpull.cloud nel browser per accedere con il tuo account Google. Nessuna password viene scritta nell'app.",
+  "err.two_step": "Questo account usa la verifica in due passaggi: completa l'accesso nel browser appena aperto, dove ti viene chiesto il codice, e approva questo computer…"
 }

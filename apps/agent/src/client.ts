@@ -5,8 +5,12 @@ export interface AiModel {
   id: string;
   name: string;
   provider: string;
-  modality: "chat" | "image";
+  modality: "chat" | "image" | "video" | "model3d";
+  /** 3D models: credits for one model (2026-12-11). */
+  creditsPerModel?: number;
   creditsPerMillionInputTokens?: number;
+  /** Video models: credits for one second of video (2026-12-11). */
+  creditsPerSecond?: number;
   creditsPerMillionOutputTokens?: number;
   creditsPerImage?: number;
   maxOutputTokens: number;
@@ -109,6 +113,8 @@ export interface Capacity {
   models: string[];
   /** Only its owner's jobs may use these, such as a group of the owner's computers. */
   privateModels?: string[];
+  /** Group models whose files are complete here (2026-12-11). */
+  groupModelsCached?: string[];
   containers: boolean;
   isolation?: "vm" | "container";
   /** The graphics card works inside a job's container (checked here, from 0.1.60). */
@@ -155,7 +161,9 @@ export interface TeamView {
   /** Unused invitations this person made. */
   invites: { code: string; expiresAt: string }[];
   members: { id: string; label: string; you: boolean; owner: boolean; admin?: boolean; lends: boolean; invitedBy: string | null }[];
-  computers: { id: string; member: string; mine: boolean; name: string | null; memoryGb: number; online: boolean; boxKey: string | null; agentVersion: string | null; net: string | null }[];
+  computers: { id: string; member: string; mine: boolean; name: string | null; memoryGb: number; online: boolean; boxKey: string | null; agentVersion: string | null; net: string | null; cachedModels?: string[] }[];
+  /** A second copy of each model on other computers of the group (2026-12-11). */
+  reserveCopy?: boolean;
 }
 
 /** A group's company login (SSO): the TXT record to add proves the domain. */
@@ -394,7 +402,7 @@ export class CoordinatorClient {
   hostingStart(body: { site?: string; name: string; manifest: Record<string, { hash: string; size: number }> }) {
     return this.call<{ site: string; jwt: string; buckets: string[][]; uploadUrl: string }>("POST", "/v1/hosting/start", body, 60_000);
   }
-  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean; server?: { script: string; migrations: { name: string; sql: string }[]; language?: "js" | "python"; modules?: { name: string; text: string }[] } }) {
+  hostingFinish(body: { site: string; completion: string; files: number; bytes: number; spa: boolean; server?: { script: string; migrations: { name: string; sql: string }[]; language?: "js" | "python"; modules?: { name: string; text: string; binary?: boolean }[] } }) {
     return this.call<{ site: string; url: string; expiresAt?: string | null; backend?: { migrations: string[] } }>("POST", "/v1/hosting/finish", body, 300_000);
   }
   /** A hosted site's versions (Cloudflare's own history), and putting one back online. */
@@ -543,7 +551,7 @@ export class CoordinatorClient {
     return this.call<{ entries: { delta: number; reason: string; created_at: string }[] }>("GET", "/v1/ledger");
   }
 
-  heartbeat(body: { nodeId: string; address: string; publicKey: string; cacheMax: number; capacity?: Capacity | null; deviceHash?: string; name?: string; agentVersion?: string; boxKey?: string; groupStates?: Record<string, { state: string; detail?: string }> }) {
+  heartbeat(body: { nodeId: string; address: string; publicKey: string; cacheMax: number; capacity?: Capacity | null; deviceHash?: string; name?: string; agentVersion?: string; boxKey?: string; groupStates?: Record<string, { state: string; detail?: string }>; wakeMac?: string }) {
     return this.call<{ ok: true; cache: { repoId: string; version: string }[]; groups?: GroupOrder[]; teamStarts?: { teamId: string; model: string; custom?: unknown }[] }>("POST", "/v1/nodes/heartbeat", body);
   }
 
@@ -576,6 +584,21 @@ export class CoordinatorClient {
   createGroup(body: { model: string; custom?: { repo: string; file: string }; hostNodeId: string; workers: string[]; keys: Record<string, string>; teamId?: string }) {
     return this.call<{ id: string }>("POST", "/v1/groups", body);
   }
+  /** Reliability score of each of the person's computers (2026-12-11). */
+  nodeScores() {
+    return this.call<{ nodes: { id: string; name: string | null; score: number; done: number; failed: number; reputation: number }[] }>("GET", "/v1/nodes-scores");
+  }
+
+  /** Hours lent by all the person's computers and the next goal (2026-12-11). */
+  lendingGoal() {
+    return this.call<{ hours: number; goalHours: number; credits: number; reached: number }>("GET", "/v1/lending-goal");
+  }
+
+  /** "Ready by" of a group's model, for the morning warm-up (null turns it off). */
+  groupReady(id: string, ready: { at: string; days: number[]; tz: string } | null) {
+    return this.call<{ ok: true }>("POST", `/v1/groups/${encodeURIComponent(id)}/ready`, { ready });
+  }
+
   shareGroup(id: string, shared: boolean) {
     return this.call<{ ok: true }>("POST", `/v1/groups/${encodeURIComponent(id)}/share`, { shared });
   }
@@ -646,6 +669,45 @@ export class CoordinatorClient {
   }
   teamSso(teamId: string) {
     return this.call<{ sso: TeamSso | null }>("GET", `/v1/teams/${encodeURIComponent(teamId)}/sso`);
+  }
+  teamReserve(teamId: string, on: boolean) {
+    return this.call<{ reserveCopy: boolean }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/reserve`, { on });
+  }
+  /** The person's design kits of Crea con BitPull (brand in videos, 2026-12-11). */
+  designKits() {
+    return this.call<{ kits: { id: string; name: string; isDefault?: boolean }[] }>("GET", "/v1/design-kits");
+  }
+  designKit(id: string) {
+    return this.call<{ id: string; name: string; kit: { colors?: Record<string, string>; fonts?: { heading?: string; body?: string }; logo?: string; tone?: string } }>("GET", `/v1/design-kits/${encodeURIComponent(id)}`);
+  }
+  /** Approved team rules for the agent (team memory, 2026-12-11). */
+  teamMemory() {
+    return this.call<{ teams: { name: string; rules: string[] }[] }>("GET", "/v1/team-memory");
+  }
+  teamMemoryList(team: string) {
+    return this.call<{ rules: { id: string; text: string; status: string; mine: boolean }[]; canApprove: boolean }>("GET", `/v1/teams/${encodeURIComponent(team)}/memory`);
+  }
+  teamMemoryAdd(team: string, text: string) {
+    return this.call<{ id: string; status: string }>("POST", `/v1/teams/${encodeURIComponent(team)}/memory`, { text });
+  }
+  teamMemoryApprove(team: string, id: string) {
+    return this.call<{ ok: true }>("POST", `/v1/teams/${encodeURIComponent(team)}/memory/${encodeURIComponent(id)}/approve`, {});
+  }
+  teamMemoryRemove(team: string, id: string) {
+    return this.call<{ ok: true }>("DELETE", `/v1/teams/${encodeURIComponent(team)}/memory/${encodeURIComponent(id)}`);
+  }
+  /** The keys of one computer in BitPull's public key log (2026-12-11). */
+  async keyLogLookup(nodeId: string) {
+    const r = await this.call<{ entries: { seq: number; key: string; at: string }[] }>("GET", `/public/keylog/lookup?kind=node&id=${encodeURIComponent(nodeId)}`);
+    return r.entries;
+  }
+  /** A shared group's signed "zero bytes out" report of a month (2026-12-11). */
+  groupEgress(team: string, month: string) {
+    return this.call<{ report: { month: string; zeroBytesOut: boolean } }>("GET", `/v1/reports/egress?group=${encodeURIComponent(team)}&month=${encodeURIComponent(month)}`);
+  }
+  /** SAML 2.0 for a group's company login (2026-12-11). */
+  setTeamSsoSaml(team: string, o: { domain: string; idpEntityId: string; entryPoint: string; certificate: string }) {
+    return this.call<{ sso: unknown }>("POST", `/v1/teams/${encodeURIComponent(team)}/sso/saml`, o);
   }
   setTeamSso(teamId: string, body: { domain: string; issuer: string; clientId: string; clientSecret?: string }) {
     return this.call<{ sso: TeamSso }>("POST", `/v1/teams/${encodeURIComponent(teamId)}/sso`, body);
@@ -724,6 +786,34 @@ export class CoordinatorClient {
   aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean; tools?: { name: string; description: string; parameters: Record<string, unknown> }[] }) {
     return this.call<{ model: string; content: string; toolCalls?: { name: string; arguments: Record<string, unknown> }[]; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
       "POST", "/v1/ai/chat", body, 300_000);
+  }
+  /** TikTok, Instagram, YouTube (2026-12-11): the person's connected accounts, and a fresh token to upload a video. */
+  socialAccounts() {
+    return this.call<{ platforms: string[]; accounts: { platform: string; account: string | null }[] }>("GET", "/v1/social");
+  }
+  socialToken(platform: "tiktok" | "instagram" | "youtube") {
+    return this.call<{ token: string; id: string | null }>("POST", `/v1/social/${platform}/token`, {});
+  }
+  /** A 3D model from pictures by a paid model (Rodin, 2026-12-11). */
+  aiModel3d(body: { model: string; images: string[]; prompt?: string }) {
+    return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/ai/model3d", body, 180_000);
+  }
+  aiModel3dStatus(id: string) {
+    return this.call<{ id: string; status: string; cost?: number; glb?: string }>("GET", `/v1/ai/model3d/${encodeURIComponent(id)}`, undefined, 360_000);
+  }
+  /** BitPull's natural (paid) voices, and one read aloud (dubbing, 2026-12-11). */
+  aiVoices() {
+    return this.call<{ voices: { id: string; name: string }[] }>("GET", "/v1/ai/voices");
+  }
+  aiSpeech(body: { voice: string; text: string }) {
+    return this.call<{ audio: string; mime: string; cost: number }>("POST", "/v1/ai/speech", body, 120_000);
+  }
+  /** A video by a paid model ("Make it realistic", 2026-12-11): started, then asked for until done. */
+  aiVideo(body: { model: string; prompt: string; seconds: number; aspect?: string; resolution?: string; firstFrame?: string; lastFrame?: string; references?: string[] }) {
+    return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/ai/video", body, 120_000);
+  }
+  aiVideoStatus(id: string) {
+    return this.call<{ id: string; status: string; progress?: number | null; cost?: number; video?: string; error?: string }>("GET", `/v1/ai/video/${encodeURIComponent(id)}`, undefined, 360_000);
   }
   aiImages(body: { model: string; prompt: string; size?: string }) {
     return this.call<{ model: string; images: string[]; cost: number }>("POST", "/v1/ai/images", body, 300_000);

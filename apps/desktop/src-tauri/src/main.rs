@@ -310,7 +310,16 @@ fn bundled_agent() -> Option<PathBuf> {
 
 /// Runs the agent: the bundled executable in the released app, or the repository's
 /// TypeScript sources through a login shell during development.
+/// The agent, told where this app is (for the morning warm-up of group models, which starts the app on Windows).
 fn agent_command(args: &[&str]) -> Command {
+    let mut c = agent_command_bare(args);
+    if let Ok(exe) = std::env::current_exe() {
+        c.env("BITPULL_APP_PATH", exe);
+    }
+    c
+}
+
+fn agent_command_bare(args: &[&str]) -> Command {
     if let Some(exe) = bundled_agent() {
         let mut c = Command::new(exe);
         c.args(args);

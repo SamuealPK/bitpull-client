@@ -102,9 +102,20 @@ export function groupShares(needGb: number, computers: { id: string; memoryGb: n
   return { shares, fits: shares.length > 0 && shares.every((s) => s.fits) };
 }
 
-/** The engine (llama.cpp, MIT licence), one pinned build for every system. */
+/**
+ * The engine (llama.cpp, MIT licence). This build is the fallback; from 2026-12-11 the server follows llama.cpp's
+ * releases (GET /public/group-engine) so security fixes arrive without a new app: every computer of a group asks it
+ * when the group starts, so all run the same build. Fingerprints always come with it.
+ */
 export const GROUP_ENGINE_BUILD = "b12119";
-const ENGINE_FILES: Record<string, { file: string; sha256: string }> = {
+/** The files of one engine build per system (key: os-cpu, with -gpu for the Vulkan build). */
+export interface GroupEngine {
+  build: string;
+  files: Record<string, { file: string; sha256: string }>;
+}
+/** The keys the server must find in a new release before it switches to it. */
+export const GROUP_ENGINE_KEYS = ["darwin-arm64", "darwin-x64", "linux-x64", "win32-x64", "linux-x64-gpu", "win32-x64-gpu"] as const;
+export const ENGINE_FILES: Record<string, { file: string; sha256: string }> = {
   "darwin-arm64": { file: "macos-arm64.tar.gz", sha256: "51fc160bc6f6a6b53fef3c50d12b27314cfaf8fc37766fc605e0bd30d87a79b8" },
   "darwin-x64": { file: "macos-x64.tar.gz", sha256: "79cdaf30cfd10d6ebbb39f65ae95d542bf526730292698056f39443d9d3f7f29" },
   "linux-x64": { file: "ubuntu-x64.tar.gz", sha256: "b766529b1a5082c65b9dc5a5f1a78092c6e107344dc383c53a00b83da47c16a6" },
@@ -115,9 +126,10 @@ const ENGINE_FILES: Record<string, { file: string; sha256: string }> = {
 };
 
 /** The engine for a system; `gpu` asks for the build that uses the graphics card where there is one (Windows, Linux). */
-export function groupEngineAsset(os: string, cpu: string, gpu = false): { url: string; file: string; sha256: string } | null {
-  const a = (gpu ? ENGINE_FILES[`${os}-${cpu}-gpu`] : undefined) ?? ENGINE_FILES[`${os}-${cpu}`];
-  if (!a) return null;
-  const file = `llama-${GROUP_ENGINE_BUILD}-bin-${a.file}`;
-  return { url: `https://github.com/ggml-org/llama.cpp/releases/download/${GROUP_ENGINE_BUILD}/${file}`, file, sha256: a.sha256 };
+export function groupEngineAsset(os: string, cpu: string, gpu = false, engine: GroupEngine = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES }): { url: string; file: string; sha256: string; build: string } | null {
+  if (!/^b\d{3,6}$/.test(engine.build)) return null;
+  const a = (gpu ? engine.files[`${os}-${cpu}-gpu`] : undefined) ?? engine.files[`${os}-${cpu}`];
+  if (!a || !/^[0-9a-f]{64}$/.test(a.sha256) || !/^[a-z0-9.-]+$/.test(a.file)) return null;
+  const file = `llama-${engine.build}-bin-${a.file}`;
+  return { url: `https://github.com/ggml-org/llama.cpp/releases/download/${engine.build}/${file}`, file, sha256: a.sha256, build: engine.build };
 }

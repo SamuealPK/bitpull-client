@@ -116,7 +116,7 @@ export interface ServerPart {
   script: string;
   migrations: { name: string; sql: string }[];
   language?: "js" | "python";
-  modules?: { name: string; text: string }[];
+  modules?: { name: string; text: string; binary?: boolean }[];
 }
 
 /** Whether a folder is an "App with BitPull backend" (bitpull.json says so). */
@@ -135,8 +135,16 @@ async function serverPart(folder: string, say: (line: string) => void): Promise<
     const names = (await readdir(join(folder, "server")).catch(() => [] as string[])).filter((n) => /^[A-Za-z0-9_]+\.py$/.test(n)).sort();
     if (!names.includes("entry.py")) throw new ToolError("backend_bundle_failed");
     const modules = await Promise.all(names.map(async (name) => ({ name, text: await readFile(join(folder, "server", name), "utf8") })));
+    // External packages (2026-12-11): server/requirements.txt, pure-Python wheels from PyPI under python_modules/.
+    const req = await readFile(join(folder, "server", "requirements.txt"), "utf8").catch(() => "");
+    if (req.trim()) {
+      const { vendorPackages } = await import("./pyvendor.js");
+      const v = await vendorPackages(req);
+      modules.push(...v.modules);
+      say(`BitPull: Python packages ${v.packages.join(", ")}`);
+    }
     const migrations = await readMigrations();
-    say(`BitPull: Python server, ${modules.length} files, ${migrations.length} migrations`);
+    say(`BitPull: Python server, ${names.length} files, ${migrations.length} migrations`);
     return { script: "", language: "python", modules, migrations };
   }
   const out = join(folder, ".bitpull", "server");
@@ -627,6 +635,49 @@ async function createWorkersSubdomain(base: string, a: Account, say: (line: stri
   return undefined;
 }
 
+/**
+ * An app's backend on the person's OWN Cloudflare account (gap analysis, 2026-12-11): its D1 database and R2 bucket
+ * are made there (named after the app), the migrations are applied (remembered in the table _bitpull_migrations),
+ * and the server runs as the Worker beside the files, like on BitPull's hosting. What BitPull's servers give an app
+ * (sign-in through BitPull with Google/GitHub, emails, AI, error reports, scheduled tasks) needs BitPull's hosting:
+ * on the person's account the app uses its own sign-in (email and password, or its own Google/GitHub keys).
+ */
+async function ownBackend(base: string, a: Account, name: string, server: ServerPart, first: boolean, say: (line: string) => void) {
+  const acct = base.replace(/\/workers$/, "");
+  const h = bearer(a.token, { "content-type": "application/json" });
+  const dbName = `${name}-db`.slice(0, 60);
+  let d1 = ((await call(`${acct}/d1/database?name=${encodeURIComponent(dbName)}`, { headers: bearer(a.token) })).result as { uuid: string; name: string }[]).find((x) => x.name === dbName)?.uuid;
+  if (!d1) {
+    d1 = (await call(`${acct}/d1/database`, { method: "POST", headers: h, body: JSON.stringify({ name: dbName }) })).result.uuid as string;
+    say(`Cloudflare: database ${dbName} created`);
+  }
+  const bucket = `${name}-files`.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 63);
+  if (!(await call(`${acct}/r2/buckets/${bucket}`, { headers: bearer(a.token) }).catch(() => null))) {
+    await call(`${acct}/r2/buckets`, { method: "POST", headers: h, body: JSON.stringify({ name: bucket }) });
+    say(`Cloudflare: file storage ${bucket} created`);
+  }
+  const q = (sql: string, params: unknown[] = []) => call(`${acct}/d1/database/${d1}/query`, { method: "POST", headers: h, body: JSON.stringify({ sql, params }) });
+  await q("CREATE TABLE IF NOT EXISTS _bitpull_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
+  const done = new Set((((await q("SELECT name FROM _bitpull_migrations")).result?.[0]?.results ?? []) as { name: string }[]).map((r) => r.name));
+  const applied: string[] = [];
+  for (const m of [...server.migrations].sort((x, y) => x.name.localeCompare(y.name))) {
+    if (done.has(m.name)) continue;
+    await q(m.sql).catch((err: Error) => {
+      throw new ToolError(`backend_migration_failed: ${m.name}: ${err.message}`);
+    });
+    await q("INSERT INTO _bitpull_migrations (name, applied_at) VALUES (?, ?)", [m.name, new Date().toISOString()]);
+    applied.push(m.name);
+  }
+  say(applied.length ? `Cloudflare: database updated (${applied.join(", ")})` : "Cloudflare: database up to date");
+  return [
+    { name: "DB", type: "d1", id: d1 },
+    { name: "FILES", type: "r2_bucket", bucket_name: bucket },
+    // The app's sign-in secret: made once, then kept by Cloudflare across publications (keep_bindings).
+    ...(first ? [{ name: "AUTH_SECRET", type: "secret_text", text: randomBytes(32).toString("base64url") }] : []),
+    { name: "SITE_ID", type: "plain_text", text: `own:${name}` },
+  ];
+}
+
 async function publishCloudflare(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"], force = false) {
   const a = await account("cloudflare");
   const dir = await buildSite(folder, say);
@@ -645,11 +696,16 @@ async function publishCloudflare(folder: string, say: (line: string) => void, pr
   const session = (await call(`${base}/scripts/${name}/assets-upload-session`, { method: "POST", headers: bearer(a.token, { "content-type": "application/json" }), body: JSON.stringify({ manifest }) })).result as { jwt: string; buckets: string[][] };
   const completion = await uploadAssets(`${base}/assets/upload?base64=true`, session, byHash, say);
   const spa = !files.some((f) => f.rel === "404.html");
+  // An app with a backend: its server, database and files on this same account (2026-12-11).
+  const server = (await hasBackend(folder)) ? await serverPart(folder, say) : undefined;
+  const python = server?.language === "python";
+  const extra = server ? await ownBackend(base, a, name, server, previous?.provider !== "cloudflare", say) : [];
   const metadata = {
-    main_module: "worker.js",
+    main_module: python ? "entry.py" : "worker.js",
     compatibility_date: "2026-10-01",
-    assets: { jwt: completion, config: { not_found_handling: spa ? "single-page-application" : "404-page", html_handling: "auto-trailing-slash" } },
-    bindings: [{ name: "ASSETS", type: "assets" }],
+    ...(server ? { compatibility_flags: [python ? "python_workers" : "nodejs_compat"] } : {}),
+    assets: { jwt: completion, config: { not_found_handling: spa ? "single-page-application" : "404-page", html_handling: "auto-trailing-slash", ...(server ? { run_worker_first: ["/api/*", "/auth/*"] } : {}) } },
+    bindings: [{ name: "ASSETS", type: "assets" }, ...extra],
     // The Worker's secrets (connectors' keys, set after the upload) stay from one publication to the next.
     keep_bindings: ["secret_text"],
     // Each upload is a Cloudflare version: marked as BitPull's, with its size, for "Versions".
@@ -657,7 +713,8 @@ async function publishCloudflare(folder: string, say: (line: string) => void, pr
   };
   const form = new FormData();
   form.append("metadata", new Blob([JSON.stringify(metadata)], { type: "application/json" }));
-  form.append("worker.js", new Blob([WORKER], { type: "application/javascript+module" }), "worker.js");
+  if (python) for (const m of server!.modules ?? []) form.append(m.name, m.binary ? new Blob([new Uint8Array(Buffer.from(m.text, "base64"))], { type: "application/octet-stream" }) : new Blob([m.text], { type: "text/x-python" }), m.name);
+  else form.append("worker.js", new Blob([server ? server.script : WORKER], { type: "application/javascript+module" }), "worker.js");
   await call(`${base}/scripts/${name}`, { method: "PUT", headers: bearer(a.token), body: form, timeoutMs: 120_000 });
   const sub = await call(`${base}/subdomain`, { headers: bearer(a.token) }).catch(() => null);
   const subdomain = (sub?.result?.subdomain as string | undefined) ?? (await createWorkersSubdomain(base, a, say));
@@ -1268,8 +1325,9 @@ export function startPublish(folder: string, provider: Provider, o: { force?: bo
   if (provider !== "bitpull" && provider !== "cloudflare" && provider !== "vercel") throw new ToolError("not_a_hosting_provider");
   const host = provider;
   return track("publish", folder, provider, async (say) => {
-    // The backend included runs only on BitPull's hosting.
-    if (provider !== "bitpull" && (await hasBackend(folder))) throw new ToolError("backend_needs_bitpull_hosting");
+    // The backend included runs on BitPull's hosting or on the person's own Cloudflare (2026-12-11); Vercel has no
+    // D1 database nor R2 bucket for it (an app on Vercel uses Supabase or Neon instead).
+    if (provider === "vercel" && (await hasBackend(folder))) throw new ToolError("backend_needs_bitpull_hosting");
     const info = await siteInfo(folder);
     const previous = info.hosting;
     const force = o.force === true;

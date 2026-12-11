@@ -66,7 +66,15 @@ export async function reviewDiff(o: ReviewOptions): Promise<{ title: string; dif
   if ((await run("git", ["rev-parse", "--is-inside-work-tree"], cwd)).out.trim() !== "true") throw new ToolError("This folder is not a git repository: run bitpull review inside one.");
   let title: string;
   let diff: string;
-  if (o.pr) {
+  const host = o.pr ? await (await import("./githosts.js")).repoHost(cwd) : null;
+  if (o.pr && host && host.host !== "github" && host.host !== "other") {
+    // GitLab, Bitbucket, Azure DevOps (2026-12-11): with the person's own CLI or git login.
+    if (!/^\d{1,7}$/.test(o.pr)) throw new ToolError("--pr takes the pull request's number.");
+    const { readRequest } = await import("./githosts.js");
+    const info = await readRequest(cwd, host, o.pr);
+    title = `${host.host === "gitlab" ? "Merge request !" : "Pull request #"}${o.pr}: ${info.title} (${info.head} → ${info.base})${info.body ? `\n\nDescription:\n${info.body.slice(0, 4000)}` : ""}`;
+    diff = dropKeyFiles(info.diff);
+  } else if (o.pr) {
     if (!/^\d{1,7}$/.test(o.pr)) throw new ToolError("--pr takes the pull request's number.");
     const gh = await run("gh", ["pr", "view", o.pr, "--json", "title,body,baseRefName,headRefName"], cwd);
     if (gh.code !== 0) throw new ToolError(/not found|ENOENT|command not found/i.test(gh.err) || gh.code === 127 ? 'A pull request is read with the GitHub CLI: install it (https://cli.github.com) and run "gh auth login".' : `GitHub: ${gh.err.trim().slice(0, 300)}`);
@@ -320,6 +328,15 @@ export async function runReview(ctx: AgentContext, o: ReviewOptions): Promise<vo
     console.log(`${pr.title}\n\n${pr.body}`);
     if (r.cost) process.stderr.write(`\n${Math.round(r.cost * 1000) / 1000} credits.\n`);
     if (!o.create) return;
+    const { openRequest, repoHost } = await import("./githosts.js");
+    const host = await repoHost(cwd);
+    if (host && host.host !== "github" && host.host !== "other") {
+      if (!o.yes && !(await confirm(`Open this ${host.host === "gitlab" ? "merge" : "pull"} request on ${host.host === "gitlab" ? "GitLab" : host.host === "bitbucket" ? "Bitbucket" : "Azure DevOps"} with your account?`))) return;
+      const head = (await run("git", ["rev-parse", "--abbrev-ref", "HEAD"], cwd)).out.trim();
+      const base = (await baseBranch(cwd, o.base)).replace(/^origin\//, "");
+      console.log(await openRequest(cwd, host, { title: pr.title, body: pr.body, head, base }));
+      return;
+    }
     if (!o.yes && !(await confirm("Open this pull request on GitHub with your account (gh pr create)?"))) return;
     const code = await new Promise<number>((resolve) => {
       const p = spawn("gh", ["pr", "create", "--title", pr.title, "--body-file", "-"], { cwd, stdio: ["pipe", "inherit", "inherit"] });
@@ -358,6 +375,18 @@ export async function runReview(ctx: AgentContext, o: ReviewOptions): Promise<vo
   }
   if (!o.post) return;
   if (!o.pr) throw new ToolError("--post needs --pr <number>: the review is posted on that pull request.");
+  const footer0 = `\n\n---\n_${o.security ? "Security review" : "Review"} by ${m.name}, run with [BitPull](https://bitpull.cloud)._`;
+  {
+    const { commentRequest, repoHost } = await import("./githosts.js");
+    const host = await repoHost(o.cwd ?? process.cwd());
+    if (host && host.host !== "github" && host.host !== "other") {
+      if (!o.yes && !(await confirm(`Post this review on request ${o.pr} as a comment of your account?`))) return;
+      const all = found ? `${found.summary || "Review"}${found.findings.map((f) => `\n\n**${f.path}:${f.line}** — [${f.severity}] ${f.title}\n${f.body}`).join("")}` : r.text.trim();
+      await commentRequest(o.cwd ?? process.cwd(), host, o.pr, `${all}${footer0}`);
+      process.stderr.write(`Posted on request ${o.pr}.\n`);
+      return;
+    }
+  }
   if (!o.yes && !(await confirm(`Post this review on pull request #${o.pr} as a comment of your GitHub account?`))) return;
   const footer = `\n\n---\n_${o.security ? "Security review" : "Review"} by ${m.name}, run with [BitPull](https://bitpull.cloud)._`;
   // Each finding on its own line of the pull request, when GitHub accepts that line; the others in the summary.

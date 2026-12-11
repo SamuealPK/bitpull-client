@@ -503,3 +503,48 @@ export async function searchShared(ctx: AgentContext, o: { q?: string; category?
 /** One line per resource, for an AI that should not read the whole list. */
 export const assetLine = (a: RemoteAsset) =>
   `${a.id} · ${a.title} (${a.category}) by ${a.by} · ${a.price ? `${a.price} credits` : "free"} · ${a.rating == null ? "no stars yet" : `★ ${a.rating} (${a.ratings})`} · ${a.gets} gets · ${a.license}${a.stats?.polygons ? ` · ${a.stats.polygons} polygons` : ""}`;
+
+/**
+ * A 3D model made from a picture (gap analysis, 2026-12-11): Hyper3D's Rodin, a paid model of BitPull, makes a GLB
+ * with materials from one to five pictures; it becomes one of the person's own resources (category prop), used in a
+ * video with assets.use(name) like any other.
+ */
+export async function modelFromPictures(ctx: AgentContext, o: { name: string; title?: string; images: string[]; prompt?: string; model?: string; minutes?: number }) {
+  if (!safeName(o.name)) throw new ToolError("asset_name_invalid");
+  const models = (await ctx.client.aiModels()).models.filter((m) => m.modality === "model3d");
+  const model = o.model ? models.find((m) => m.id === o.model) : models[0];
+  if (!model) throw new ToolError("model3d_no_model");
+  const pics: string[] = [];
+  for (const id of o.images.slice(0, 5)) {
+    const { mediaById, mediaPath } = await import("./films.js");
+    const m = await mediaById(id);
+    if (!m || m.kind !== "image") throw new ToolError("media_not_found");
+    const type = /\.png$/i.test(m.file) ? "image/png" : /\.webp$/i.test(m.file) ? "image/webp" : "image/jpeg";
+    pics.push(`data:${type};base64,${(await readFile(mediaPath(m))).toString("base64")}`);
+  }
+  const started = await ctx.client.aiModel3d({ model: model.id, images: pics, ...(o.prompt ? { prompt: o.prompt } : {}) });
+  const until = Date.now() + (o.minutes ?? 20) * 60_000;
+  for (;;) {
+    const r = await ctx.client.aiModel3dStatus(started.id);
+    if (r.status === "failed") throw new ToolError("model3d_failed");
+    if (r.status === "done" && r.glb) {
+      const scratch = await mkdtemp(join(tmpdir(), "bitpull-model3d-"));
+      try {
+        const title = (o.title ?? o.name).slice(0, 80);
+        await mkdir(join(scratch, "files"), { recursive: true });
+        await writeFile(join(scratch, "files", "model.glb"), Buffer.from(r.glb, "base64"));
+        await writeFile(join(scratch, "asset.json"), JSON.stringify({ name: o.name, title: title.length >= 2 ? title : `${title} model`, description: `${title}: a 3D model made from pictures with Hyper3D Rodin.`, category: "prop", tags: ["3d model"], license: "use-only" }, null, 2));
+        await writeFile(join(scratch, "build.py"), `from bitpull_film import assets\n\n\ndef build():\n    """${title.replace(/"/g, "'")}: made from pictures (Rodin)."""\n    return assets.import_gltf("files/model.glb")\n`);
+        await writeFile(join(scratch, "README.md"), `# ${title}\n\nA 3D model made from pictures with Hyper3D Rodin (BitPull's paid models).\n\nIn a video: \`assets.use("${o.name}")\`.\n`);
+        await writeFile(join(scratch, META), JSON.stringify({ from: "mine" } satisfies Meta, null, 2));
+        await copyAsset(scratch, libraryFolder(o.name));
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+      return { name: o.name, cost: r.cost ?? 0, use: `assets.use("${o.name}")` };
+    }
+    if (r.status === "done") throw new ToolError("model3d_already_taken");
+    if (Date.now() > until) return { pending: started.id, name: o.name };
+    await new Promise((res) => setTimeout(res, 10_000));
+  }
+}

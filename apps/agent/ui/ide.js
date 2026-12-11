@@ -1241,7 +1241,7 @@
           if (lspSaid.has(key) || (state !== "installing" && state !== "failed")) return;
           lspSaid.add(key);
           const name = { typescript: "TypeScript", python: "Python", go: "Go", rust: "Rust" }[server] || server;
-          output(state === "installing" ? t("ide.lsp.installing", { name }) : t(`ide.lsp.failed.${detail === "needs_go" || detail === "needs_rust" ? detail : "other"}`, { name, msg: detail || "" }));
+          output(state === "installing" ? t("ide.lsp.installing", { name }) : t(`ide.lsp.failed.${["needs_go", "needs_rust", "needs_clangd", "needs_jdtls", "needs_dotnet"].includes(detail) ? detail : "other"}`, { name, msg: detail || "" }));
         },
       });
       lspOn = enabled;
@@ -2601,7 +2601,7 @@
   async function newSite() {
     const name = el("input", { type: "text", placeholder: t("ide.site.name.ph") });
     const desc = el("textarea", { rows: 4, placeholder: t("ide.site.desc.ph") });
-    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }), el("option", { value: "fullstack", text: t("ide.site.tpl.fullstack") }), el("option", { value: "fullstack-python", text: t("ide.site.tpl.fullstackpy") }), el("option", { value: "php", text: t("ide.site.tpl.php") }), el("option", { value: "app", text: t("ide.site.tpl.app") }), el("option", { value: "mobile", text: t("ide.site.tpl.mobile") }));
+    const tpl = el("select", {}, el("option", { value: "static", text: t("ide.site.tpl.static") }), el("option", { value: "react", text: t("ide.site.tpl.react") }), el("option", { value: "nextjs", text: t("ide.site.tpl.nextjs") }), el("option", { value: "vue", text: t("ide.site.tpl.vue") }), el("option", { value: "svelte", text: t("ide.site.tpl.svelte") }), el("option", { value: "astro", text: t("ide.site.tpl.astro") }), el("option", { value: "fullstack", text: t("ide.site.tpl.fullstack") }), el("option", { value: "fullstack-python", text: t("ide.site.tpl.fullstackpy") }), el("option", { value: "php", text: t("ide.site.tpl.php") }), el("option", { value: "app", text: t("ide.site.tpl.app") }), el("option", { value: "mobile", text: t("ide.site.tpl.mobile") }));
     const tplNote = el("p", { class: "muted small", hidden: true, text: t("ide.site.tpl.app.note") });
     tpl.addEventListener("change", () => { tplNote.hidden = tpl.value !== "app" && !tpl.value.startsWith("fullstack"); tplNote.textContent = t(tpl.value.startsWith("fullstack") ? "ide.site.tpl.fullstack.note" : "ide.site.tpl.app.note"); });
     // The gallery: a kind of site with a precise brief (the template follows from it).
@@ -2983,6 +2983,11 @@
         const q = await api("/api/sites/machine-quote", {});
         if (!(await confirmBox(t("php.title"), t("php.price", { hour: q.creditsPerHour, month: q.creditsPerMonth, have: Math.floor(q.paidCredits) }), t("ide.pub.go")))) return;
       } catch (err) { return output(explain(err)); }
+    }
+    // Vercel's free Hobby plan is for personal, non-commercial use only: asked once per site, before the first publish there.
+    if (go === "vercel" && !(site.hosting && site.hosting.provider === "vercel") && localStorage.getItem(`bp.vercel.ok.${folder}`) !== "1") {
+      if (!(await confirmBox(t("ide.pub.vercel.biz.title"), t("ide.pub.vercel.biz.text"), t("ide.pub.vercel.biz.ok")))) return openPublish();
+      localStorage.setItem(`bp.vercel.ok.${folder}`, "1");
     }
     if (!acc[go].connected) { if (!(await connectAccount(acc[go]))) return; }
     const plog = el("div", { class: "pub-log" });

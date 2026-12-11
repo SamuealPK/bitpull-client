@@ -1,15 +1,16 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readToolCalls, type ToolDef } from "./aitasks.js";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import net from "node:net";
-import { arch, platform } from "node:os";
+import { arch, freemem, platform } from "node:os";
+import { inWarmup, scheduleWake, wake, type GroupReady } from "./warmup.js";
 import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { GROUP_CUSTOM_PREFIX, GROUP_ENGINE_BUILD, groupEngineAsset, groupModel, GROUP_PREFIX, openJobKey, type GroupFile, type GroupModel } from "@bitpull/core";
+import { ENGINE_FILES, GROUP_CUSTOM_PREFIX, GROUP_ENGINE_BUILD, groupEngineAsset, type GroupEngine, groupModel, GROUP_MODELS, GROUP_PREFIX, openJobKey, type GroupFile, type GroupModel } from "@bitpull/core";
 import { bitpullHome } from "./config.js";
 import { freeDiskBytes, MIN_FREE_DISK_BYTES } from "./sandbox.js";
 import { startTunnel, type TunnelLink } from "./tunnel.js";
@@ -33,6 +34,10 @@ export interface GroupOrder {
   custom?: GroupModel;
   /** A separate relay server, with a ticket for each tunnel. */
   tunnel?: { url: string; tickets: Record<string, string> };
+  /** "Ready by" for the morning warm-up (2026-12-11). */
+  ready?: GroupReady;
+  /** Network cards of the group's other computers on this network, to wake before "ready by". */
+  wake?: string[];
 }
 
 export interface GroupState {
@@ -42,7 +47,7 @@ export interface GroupState {
   link?: TunnelLink;
 }
 
-const engineDir = (gpu = false) => join(bitpullHome(), "runtimes", `llama-${GROUP_ENGINE_BUILD}${gpu ? "-vulkan" : ""}`);
+const engineDir = (gpu = false, build = GROUP_ENGINE_BUILD) => join(bitpullHome(), "runtimes", `llama-${build}${gpu ? "-vulkan" : ""}`);
 
 /**
  * Whether to install the build that uses the graphics card (Vulkan: NVIDIA, AMD, Intel) instead of the processor
@@ -209,10 +214,35 @@ const run = (cmd: string, args: string[]) =>
   });
 
 /** The engine, installed once in ~/.bitpull/runtimes. No administrator rights needed. */
-export async function ensureEngine(onProgress: (percent: number) => void, gpu = false): Promise<string> {
-  const dir = engineDir(gpu);
+/**
+ * The llama.cpp build to use (2026-12-11): the one the server names, so security fixes arrive without a new app and
+ * every computer of a group runs the same build; the build inside the app when the server cannot be asked.
+ */
+export async function currentEngine(coordinatorUrl?: string, fetchFn: typeof fetch = fetch): Promise<GroupEngine> {
+  const fallback = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES };
+  if (!coordinatorUrl) return fallback;
+  try {
+    const res = await fetchFn(new URL("/public/group-engine", coordinatorUrl), { signal: AbortSignal.timeout(15_000) });
+    const e = (await res.json()) as GroupEngine;
+    return res.ok && typeof e?.build === "string" && e.files && typeof e.files === "object" ? e : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Older builds left in ~/.bitpull/runtimes after a new one is installed are removed (both CPU and graphics variants). */
+async function dropOldEngines(build: string) {
+  const root = join(bitpullHome(), "runtimes");
+  for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    const m = /^llama-(b\d+)(-vulkan)?$/.exec(e.name);
+    if (e.isDirectory() && m && m[1] !== build) await rm(join(root, e.name), { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function ensureEngine(onProgress: (percent: number) => void, gpu = false, engine: GroupEngine = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES }): Promise<string> {
+  const asset = groupEngineAsset(platform(), arch(), gpu, engine) ?? groupEngineAsset(platform(), arch(), gpu);
+  const dir = engineDir(gpu, asset?.build);
   if (await findExe(dir, exeName("llama-server"))) return dir;
-  const asset = groupEngineAsset(platform(), arch(), gpu);
   if (!asset) throw new Error("Group models are not available on this computer.");
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true });
@@ -226,6 +256,7 @@ export async function ensureEngine(onProgress: (percent: number) => void, gpu = 
     if (!exe) throw new Error(`${name} is missing from the engine`);
     if (platform() !== "win32") await chmod(exe, 0o755);
   }
+  if (asset) await dropOldEngines(asset.build);
   return dir;
 }
 
@@ -244,6 +275,27 @@ const inChosenFolder = (folder: string) => join(folder, "bitpull-group-models");
  * one of the folders stays there; a new one goes to the first folder with room, the person's first.
  * A chosen folder that is not there now, such as a disk not plugged in, is skipped.
  */
+/**
+ * Group models whose files are complete on this computer (2026-12-11): told to the server, so a copy of a group
+ * starts on a computer that already has the model instead of downloading it again from the internet.
+ */
+export function cachedGroupModels(folders: string[] = []): string[] {
+  const roots = [...folders.filter((f) => existsSync(f)).map(inChosenFolder), modelDir()];
+  return GROUP_MODELS.filter((m) =>
+    roots.some((root) => {
+      const dir = m.files.length > 1 ? join(root, m.files[0]!.sha256) : root;
+      return m.files.every((f) => {
+        const p = join(dir, m.files.length > 1 ? basename(new URL(f.url).pathname) : `${f.sha256}.gguf`);
+        try {
+          return statSync(p).size === f.bytes;
+        } catch {
+          return false;
+        }
+      });
+    }),
+  ).map((m) => m.id);
+}
+
 export async function ensureModel(model: GroupModel, onProgress: (percent: number) => void, folders: string[] = [], free = freeDiskBytes): Promise<string> {
   const { files } = model;
   const roots = [...folders.filter((f) => existsSync(f)).map(inChosenFolder), modelDir()];
@@ -325,6 +377,12 @@ export interface GroupOptions {
  * engine stops at once when the conversation's memory does not fit, and the next size is tried.
  */
 export const GROUP_CONTEXTS = [16_384, 8_192, 4_096];
+/** Contexts above 16k worth trying: those whose extra memory fits in what this computer has free beyond its part. */
+export function longerContexts(modelGb: number, partGb: number, freeGb: number): number[] {
+  if (modelGb <= 0) return [];
+  const share = Math.min(1, Math.max(0.05, partGb / modelGb));
+  return [65_536, 32_768].filter((ctx) => freeGb - partGb >= ((modelGb * ctx * 8) / 1024 ** 2) * share + 1);
+}
 
 const pidDir = () => join(bitpullHome(), "group-engines");
 
@@ -480,9 +538,32 @@ export class GroupManager {
     return [...this.running.values()].filter((r) => r.url && this.states.get(r.order.id)?.state === "ready").map((r) => r.order.model);
   }
 
+  /** Last day each group's computers were woken, and the "ready by" already given to the system (warm-up). */
+  private wokenOn = new Map<string, string>();
+  private scheduled = "";
+  /** The command macOS or Linux need once to wake by themselves before "ready by" (shown in the panel). */
+  wakeCommand: string | null = null;
+
+  /** Morning warm-up (2026-12-11): wakes the group's computers of this network, and schedules this one's own wake. */
+  private warmup(orders: GroupOrder[]) {
+    const ready = orders.find((o) => o.ready)?.ready ?? null;
+    const key = JSON.stringify(ready);
+    if (key !== this.scheduled) {
+      this.scheduled = key;
+      void scheduleWake(ready, process.env.BITPULL_APP_PATH ?? null).then((cmd) => (this.wakeCommand = cmd), () => undefined);
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    for (const o of orders) {
+      if (!o.ready || !o.wake?.length || this.wokenOn.get(o.id) === today || !inWarmup(o.ready)) continue;
+      this.wokenOn.set(o.id, today);
+      void wake(o.wake).catch(() => undefined);
+    }
+  }
+
   /** Brings what runs here in line with what the coordinator says. */
   sync(orders: GroupOrder[]) {
     for (const o of orders) this.latest.set(o.id, o);
+    this.warmup(orders);
     this.leftovers ??= stopLeftovers().catch(() => undefined);
     const allowed = this.ctx.config.lending.enabled && !this.ctx.config.lending.paused;
     const wanted = allowed ? orders : [];
@@ -537,7 +618,7 @@ export class GroupManager {
       const { program, modelFile } = this.options;
       // With a graphics card on Windows or Linux, the build that uses it (2026-12-07; before, the processor only).
       const gpu = !program && (await wantsGpuEngine());
-      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`), gpu);
+      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`), gpu, await currentEngine(config.coordinatorUrl));
       if (!alive()) return;
       const engine = async (name: "llama-server" | "ggml-rpc-server") => program?.(name) ?? { exe: (await findExe(dir, exeName(name)))!, args: [] as string[] };
       // This computer's part of the model, in GB: on the card when it fits there, otherwise in memory.
@@ -592,7 +673,10 @@ export class GroupManager {
       const { exe, args: first } = await engine("llama-server");
       // The largest context that fits: a size whose memory is missing stops the engine while it loads, and the next
       // one is tried (the other computers keep the parts they received in their cache, so it is quicker).
-      const contexts = this.options.contexts ?? GROUP_CONTEXTS;
+      // Longer conversations where the memory allows it (gap analysis, 2026-12-11): 32k or 64k tokens are tried first
+      // only when this computer has room for the extra conversation memory beyond its part of the model (estimated at
+      // 8 KB a token for each GB of model, spread over the computers like the model), so nobody swaps.
+      const contexts = this.options.contexts ?? [...longerContexts(model?.memoryGb ?? 0, partOf(o.workers.length), freemem() / 1024 ** 3), ...GROUP_CONTEXTS];
       let url = "";
       for (let i = 0; i < contexts.length && alive() && !url; i++) {
         const last = i === contexts.length - 1;

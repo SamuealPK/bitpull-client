@@ -247,3 +247,52 @@ class FootPlanter:
                     step[i] = (f, planted[i], (rx2 + self.rest[i][0], ry2 + self.rest[i][1]))
             out[f] = res
         return out
+
+
+def mouth_levels(samples, rate, fps, smooth_frames=1):
+    """How open a mouth is on each video frame (0..1), from the loudness of a voice's samples (a list or array of
+    floats, mono or the first channel). Quiet parts close it; the loudest frames open it fully."""
+    per = max(1, int(rate / fps))
+    n = len(samples) // per
+    levels = []
+    for i in range(n):
+        chunk = samples[i * per:(i + 1) * per]
+        s = 0.0
+        for v in chunk:
+            x = float(v[0]) if hasattr(v, '__len__') else float(v)
+            s += x * x
+        levels.append((s / max(1, len(chunk))) ** 0.5)
+    top = sorted(levels)[int(len(levels) * 0.95)] if levels else 1.0
+    top = top or 1.0
+    out = [min(1.0, l / top) for l in levels]
+    # Below a whisper the mouth stays closed; a little smoothing so it does not flicker.
+    out = [0.0 if v < 0.08 else v for v in out]
+    if smooth_frames > 0:
+        out = [sum(out[max(0, i - smooth_frames):i + smooth_frames + 1]) / len(out[max(0, i - smooth_frames):i + smooth_frames + 1]) for i in range(len(out))]
+    return out
+
+
+def lipsync(obj, sound_path, start_frame=1, key_name='mouth_open', gain=1.0, fps=None):
+    """Moves a character's mouth with a voice (no AI): the shape key `key_name` of `obj` (made by the modeller: the
+    mouth fully open) follows the voice's loudness frame by frame, from `start_frame`. Without that shape key the
+    object itself (a separate mouth or jaw) is scaled on its Z axis instead. Returns the number of frames keyed."""
+    import bpy
+    import aud
+    scene = bpy.context.scene
+    fps = fps or scene.render.fps
+    sound = aud.Sound(bpy.path.abspath(sound_path))
+    data = sound.data()
+    rate = sound.specs[0]
+    levels = mouth_levels(data, rate, fps)
+    keys_ = getattr(getattr(obj, 'data', None), 'shape_keys', None)
+    block = keys_.key_blocks.get(key_name) if keys_ else None
+    base_scale = obj.scale[2]
+    for i, v in enumerate(levels):
+        f = start_frame + i
+        if block is not None:
+            block.value = min(1.0, v * gain)
+            block.keyframe_insert('value', frame=f)
+        else:
+            obj.scale[2] = base_scale * (1.0 + 0.6 * min(1.0, v * gain))
+            obj.keyframe_insert('scale', index=2, frame=f)
+    return len(levels)

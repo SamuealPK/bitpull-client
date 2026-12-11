@@ -1,3 +1,4 @@
+import { markPng } from "./aimark.js";
 import { countUse, startUsageReports } from "./usage.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -172,7 +173,7 @@ export const MCP_GROUPS: McpGroup[] = [
     about: "New projects and sites, starting a site's preview, projects made with Crea con BitPull (browser or phone) and community templates.",
     notes: "start_preview returns a job: follow it with preview_job until it gives the address, then look at the site with bitpull_preview. A project opened with web_project_open stays in sync with the browser both ways while BitPull runs (web_project_sync).",
     old: [
-      "bitpull_new_project", "bitpull_new_site", "bitpull_start_preview", "bitpull_preview_job",
+      "bitpull_new_project", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_start_preview", "bitpull_preview_job",
       "bitpull_web_projects", "bitpull_web_project_open", "bitpull_web_project_sync",
       "bitpull_community_templates", "bitpull_template_copy", "bitpull_template_publish",
     ],
@@ -187,15 +188,15 @@ export const MCP_GROUPS: McpGroup[] = [
     tool: "bitpull_lending",
     about: "Lending this computer to others: rules, a lending window, pause, and how much AI work it does for others.",
     notes: "Lending lets other people's jobs run here, sandboxed: steps that open this computer to others wait for the person's approval.",
-    old: ["bitpull_set_lending_rules", "bitpull_lend_for_a_while", "bitpull_stop_lending_window", "bitpull_pause_lending", "bitpull_set_ai_limits"],
+    old: ["bitpull_set_lending_rules", "bitpull_lend_for_a_while", "bitpull_stop_lending_window", "bitpull_pause_lending", "bitpull_set_ai_limits", "bitpull_quiet_lending"],
   },
   {
     tool: "bitpull_groups",
-    about: "Groups of computers that run one large open model together: list, plan, start, stop, share, models of other groups, Hugging Face search, model folders. To ask the group's model use ask_group_model.",
+    about: "Groups of computers that run one large open model together: list, plan, start, stop, share, ready in the morning, models of other groups, Hugging Face search, model folders. To ask the group's model use ask_group_model.",
     defaultAction: "groups",
     old: [
       "bitpull_groups", "list_group_models", "bitpull_group_preview", "bitpull_start_group", "bitpull_stop_group", "bitpull_share_group",
-      "bitpull_search_hub", "bitpull_hub_files", "bitpull_add_model_folder", "bitpull_remove_model_folder",
+      "bitpull_search_hub", "bitpull_hub_files", "bitpull_add_model_folder", "bitpull_remove_model_folder", "bitpull_group_ready", "bitpull_group_reserve",
     ],
   },
   {
@@ -240,7 +241,7 @@ export const MCP_GROUPS: McpGroup[] = [
     tool: "bitpull_video",
     about: "Videos like the short \"Keep Warm\" (everything built in Blender by code you write) from the person's description and their own images and sounds, kept in a media library that every video can use; rendered free on their computers and put together into one MP4.",
     notes: "Start with video_new (or videos to see the library), then open the folder and follow the make-film skill: plan the shots in film.json, build them, show one preview still per shot, render with video_render when the person agrees. A change on one shot: video_change, then change and render only that shot.",
-    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
+    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
   },
   {
     tool: "bitpull_repos",
@@ -873,7 +874,8 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
         const files: string[] = [];
         for (const [i, b64] of r.images.entries()) {
           const file = join(dir, `${Date.now()}-${i}.png`);
-          await writeFile(file, Buffer.from(b64, "base64"));
+          // Marked as AI-generated in its metadata (EU AI Act art. 50, 2026-12-11).
+          await writeFile(file, markPng(Buffer.from(b64, "base64")));
           files.push(file);
         }
         return { files, creditsCharged: r.cost };

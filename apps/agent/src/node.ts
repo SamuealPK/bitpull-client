@@ -1,3 +1,4 @@
+import { refreshTeamRules } from "./teammemory.js";
 import { warmBlenderGpu } from "./blenderlocal.js";
 import { checkWindow } from "./lendwindow.js";
 import { appVersion } from "./updatenote.js";
@@ -125,6 +126,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     busy = true;
     try {
       const hb = await heartbeat(ctx);
+      void refreshTeamRules(ctx).catch(() => undefined);
       status.online = true;
       status.lastHeartbeat = new Date().toISOString();
       status.lastError = null;
@@ -156,6 +158,8 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   // A lending window: ended when its time comes, the computer kept awake meanwhile if asked.
   const windowTimer = setInterval(() => void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined), 60_000);
   windowTimer.unref();
+  // Private LoRA (2026-12-11): projects marked "nightly" train again between 2 and 5 when their code changed.
+  void import("./lora.js").then((l) => l.startNightly({ ollamaUrl: () => ctx.config.ollamaUrl })).catch(() => undefined);
   void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined);
   // The microphone ready with nothing to do: the speech engine and the Whisper that suits this computer are
   // installed in the background, a minute after the start so the app opens at full speed (owner, 2026-11-28).

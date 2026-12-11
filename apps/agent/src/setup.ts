@@ -168,8 +168,10 @@ export async function setupStatus(ollamaUrl: string) {
   const dockerCli = await has("docker", ["--version"], "docker");
   const dockerApp =
     (os === "darwin" && existsSync("/Applications/Docker.app")) || (os === "win32" && windowsCandidates().dockerApp.some((p) => existsSync(p)));
-  const dockerInstalled = dockerCli || dockerApp;
-  const dockerRunning = dockerCli && (await has("docker", ["info", "--format", "{{.ServerVersion}}"], "docker-engine"));
+  // Podman counts as the container engine where Docker is not installed (gap analysis, 2026-12-11).
+  const podmanRunning = !dockerCli && (await has("podman", ["info", "--format", "{{.Version.Version}}"], "podman"));
+  const dockerInstalled = dockerCli || dockerApp || podmanRunning;
+  const dockerRunning = (dockerCli && (await has("docker", ["info", "--format", "{{.ServerVersion}}"], "docker-engine"))) || podmanRunning;
   const ollamaRunning = (await fetch(new URL("/api/version", ollamaUrl), { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false));
   const ollamaInstalled =
     ollamaRunning ||

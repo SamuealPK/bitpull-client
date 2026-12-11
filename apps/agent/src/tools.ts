@@ -1,4 +1,6 @@
-import { checkKey, fingerprint } from "./knownkeys.js";
+import { markFile } from "./aimark.js";
+import { wakeMac } from "./warmup.js";
+import { checkKey, fingerprint, forgetKey } from "./knownkeys.js";
 import type { GpuClass } from "@bitpull/core";
 import type { ToolCall, ToolDef } from "./aitasks.js";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
@@ -94,6 +96,7 @@ export async function heartbeat(ctx: AgentContext) {
     name: hostname().slice(0, 80),
     boxKey: ctx.config.boxKeys.publicKey,
     ...(ctx.groups ? { groupStates: ctx.groups.reports() } : {}),
+    ...(wakeMac() ? { wakeMac: wakeMac() } : {}),
     // Development runs have no version number.
     ...(typeof __BITPULL_VERSION__ === "string" ? { agentVersion: __BITPULL_VERSION__ } : {}),
   });
@@ -134,7 +137,8 @@ export async function startTeamCopy(ctx: AgentContext, teamId: string, modelId: 
   if (!team) throw new ToolError("not_found");
   const busy = new Set((await ctx.client.groups()).groups.filter((g) => g.teamId === teamId).flatMap((g) => [g.hostNodeId, ...g.workers]));
   const free = team.computers.filter((c) => c.online && c.boxKey && !busy.has(c.id)).sort((a, b) => b.memoryGb - a.memoryGb);
-  const host = free.find((c) => c.id === ctx.config.nodeId) ?? free[0];
+  // A computer that already has the model's files is the host: nothing to download from the internet (2026-12-11).
+  const host = free.find((c) => c.cachedModels?.includes(modelId)) ?? free.find((c) => c.id === ctx.config.nodeId) ?? free[0];
   if (!host) throw new ToolError("group_needs_two");
   const chosen = [host];
   const fits = () => groupShares(model.memoryGb, chosen.map((c) => ({ id: c.id, memoryGb: c.memoryGb, host: c === host }))).fits;
@@ -449,6 +453,16 @@ export async function answerKeyRequests(ctx: AgentContext, job: JobView, key: Bu
     if (own === "changed") {
       console.error(`job ${job.id}: computer ${r.nodeId} asked with a key different from the one it had: the job's key was not given`);
       continue;
+    }
+    // A key seen for the first time must be in BitPull's public key log (2026-12-11): a key the server handed out in
+    // secret would not be there. If the log cannot be read, the job's key is not given now (asked again later).
+    if (own === "new") {
+      const logged = await ctx.client.keyLogLookup(r.nodeId).then((e) => e.some((x) => x.key === r.boxKey), () => false);
+      if (!logged) {
+        await forgetKey("node", r.nodeId, ctx.home ?? bitpullHome()).catch(() => undefined);
+        console.error(`job ${job.id}: computer ${r.nodeId} asked with a key that is not in BitPull's public key log: the job's key was not given`);
+        continue;
+      }
     }
     if (!holders.has(r.nodeId)) {
       if (holders.size >= MAX_KEY_HOLDERS) continue;
@@ -976,6 +990,8 @@ export async function useOpenModel(ctx: AgentContext, input: UseInput, waitMs = 
   for (const [i, b64] of (result.images ?? (result.audio ? [result.audio] : [])).entries()) {
     const file = join(dir, `${task}-${Date.now()}-${i}.${OUT_EXT[result.format ?? "png"] ?? "bin"}`);
     await writeFile(file, Buffer.from(b64, "base64"));
+    // Images, voice and music made by AI are marked as such in their metadata (EU AI Act art. 50, 2026-12-11).
+    await markFile(file);
     files.push(file);
   }
   const { images: _i, audio: _a, ...rest } = result;

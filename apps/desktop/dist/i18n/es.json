@@ -34,5 +34,6 @@
   "err.denied": "El inicio de sesión fue rechazado en la web.",
   "err.expired": "El inicio de sesión tardó demasiado. Inténtalo de nuevo.",
   "tip.github": "Abre bitpull.cloud en el navegador para entrar con tu cuenta de GitHub. No se escribe ninguna contraseña en la app.",
-  "tip.google": "Abre bitpull.cloud en el navegador para entrar con tu cuenta de Google. No se escribe ninguna contraseña en la app."
+  "tip.google": "Abre bitpull.cloud en el navegador para entrar con tu cuenta de Google. No se escribe ninguna contraseña en la app.",
+  "err.two_step": "Esta cuenta usa la verificación en dos pasos: termina en el navegador que se acaba de abrir, donde se pide el código, y aprueba este ordenador…"
 }

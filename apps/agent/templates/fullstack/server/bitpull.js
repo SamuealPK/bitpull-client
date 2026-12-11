@@ -18,6 +18,9 @@
  *   throws an AiError with .code and .status: "site_ai_off", "site_ai_no_credits" (402), "site_ai_monthly_cap",
  *   "site_ai_daily_cap", "site_ai_visitor_limit", "site_ai_busy" (429), "site_ai_too_long", "ai_needs_publish"...
  *   and a short .message that can be shown to the visitor. Works once the app is published with BitPull.
+ *   Pictures: const { image } = await ai.image(env, { prompt, size: "1024x1024", request }) (base64 PNG; same limits).
+ *   The law (EU AI Act, art. 50): a chatbot must tell visitors they are chatting with an AI: show a line such as
+ *   "You are chatting with an AI assistant" next to it, before the first message, in the visitors' language.
  *
  * - scheduled tasks: cron.on("name", async (env, ctx) => { ... }) at the top of server/index.js registers a task; the
  *   owner chooses when it runs in BitPull (project ⋯ › Tools › Scheduled tasks: every 5+ minutes, hourly, daily or
@@ -180,7 +183,32 @@ async function callAi(env, opts, stream) {
   return res;
 }
 
+/** A picture made by the app's AI: { image: base64 PNG, format: "png" }. Same rules and limits as ai.chat. */
+async function aiImage(env, opts) {
+  if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") throw new AiError("ai_needs_publish", 0, "AI works once the app is published with BitPull.");
+  const { prompt, size, request, text, voice, __speech } = opts || {};
+  if (!__speech && !prompt) throw new AiError("invalid_request", 400, "ai.image needs a prompt.");
+  if (__speech && !text) throw new AiError("invalid_request", 400, "ai.speak needs a text.");
+  const visitor = request && request.headers ? request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "" : "";
+  const body = JSON.stringify({ site: String(env.SITE_ID), ts: Date.now(), nonce: randomId(12), ...(__speech ? { kind: "speech", text: String(text).slice(0, 4000), ...(voice ? { voice: String(voice) } : {}) } : { prompt: String(prompt).slice(0, 2000), ...(size ? { size: String(size) } : {}) }), ...(visitor ? { visitor: String(visitor).split(",")[0].trim() } : {}) });
+  const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = b64u(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
+  let res;
+  try {
+    res = await fetch(`${env.BITPULL_URL}/public/site-ai/image`, { method: "POST", headers: { "content-type": "application/json", "x-bitpull-signature": sig }, body });
+  } catch {
+    throw new AiError("offline", 0, "The AI cannot be reached right now: try again in a moment.");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new AiError(data.error || `error_${res.status}`, res.status, data.message || "The AI cannot make the picture right now.");
+  return __speech ? { audio: data.audio, mime: data.mime } : { image: data.image, format: data.format || "png" };
+}
+
 export const ai = {
+  /** A picture (base64 PNG) from a description, paid by the app's owner like ai.chat. Label it "Generated with AI". */
+  image: aiImage,
+  /** A text read aloud by a natural voice: { audio: base64, mime }. voice: optional ("openai:alloy"…). */
+  speak: (env, opts) => aiImage(env, { ...(opts || {}), __speech: true }),
   /** The answer's text. Throws an AiError when BitPull refuses (see the top of this file). */
   async chat(env, opts) {
     const data = await (await callAi(env, opts, false)).json();
@@ -256,6 +284,29 @@ export async function isVerified(env, user) {
 const RESET_PAGE = (token, error = "") => `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>New password</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f4f7fb;color:#0f172a}form{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:24px;max-width:360px;width:90%}input,button{width:100%;box-sizing:border-box;font:inherit;padding:10px;margin-top:10px;border-radius:10px;border:1px solid #cbd5e1}button{background:#0891b2;color:#fff;border:0;font-weight:600}.e{color:#b91c1c}</style></head>
 <body><form method="post" action="/auth/reset"><h1 style="font-size:20px;margin:0">Choose a new password</h1>${error ? `<p class="e">${error}</p>` : ""}<input type="hidden" name="token" value="${String(token).replace(/[^\w-]/g, "")}"><input type="password" name="password" minlength="8" maxlength="200" required autocomplete="new-password" placeholder="New password (at least 8 characters)"><button type="submit">Save and sign in</button></form></body></html>`;
+
+/** The app's own OAuth app for a provider, when its owner set one in the app's connectors (2026-12-11). */
+function ownProvider(env, name) {
+  if (name === "google" && env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET)
+    return {
+      name, id: env.GOOGLE_CLIENT_ID, secret: env.GOOGLE_CLIENT_SECRET, scope: "openid email profile",
+      authorize: "https://accounts.google.com/o/oauth2/v2/auth", token: "https://oauth2.googleapis.com/token",
+      profile: async (t) => { const p = await (await fetch("https://openidconnect.googleapis.com/v1/userinfo", { headers: { authorization: `Bearer ${t}` } })).json(); return p.email_verified === false ? null : { sub: String(p.sub || ""), email: p.email, name: p.name }; },
+    };
+  if (name === "github" && env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET)
+    return {
+      name, id: env.GITHUB_CLIENT_ID, secret: env.GITHUB_CLIENT_SECRET, scope: "read:user user:email",
+      authorize: "https://github.com/login/oauth/authorize", token: "https://github.com/login/oauth/access_token",
+      profile: async (t) => {
+        const h = { authorization: `Bearer ${t}`, "user-agent": "app", accept: "application/vnd.github+json" };
+        const u = await (await fetch("https://api.github.com/user", { headers: h })).json();
+        const emails = await (await fetch("https://api.github.com/user/emails", { headers: h })).json().catch(() => []);
+        const e = Array.isArray(emails) ? emails.find((x) => x.primary && x.verified) : null;
+        return { sub: String(u.id || ""), email: e ? e.email : null, name: u.name || u.login };
+      },
+    };
+  return null;
+}
 
 /**
  * Sign-in routes, under /auth/:
@@ -336,6 +387,45 @@ export async function handleAuth(request, env) {
     const r = await fetch(`${env.BITPULL_URL}/public/auth/providers?site=${encodeURIComponent(env.SITE_ID)}`).catch(() => null);
     const data = r && r.ok ? await r.json().catch(() => null) : null;
     return json({ providers: Array.isArray(data?.providers) ? data.providers : [] });
+  }
+  // The app's own Google or GitHub sign-in (2026-12-11): with the owner's own OAuth app in the app's connectors
+  // (GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET), visitors see only the
+  // app's name, on Google's or GitHub's screen, and come straight back here: no BitPull page in between.
+  const own = ownProvider(env, route.replace(/\/callback$/, ""));
+  if (own && !route.endsWith("/callback")) {
+    const state = randomId(24);
+    const u = new URL(own.authorize);
+    u.searchParams.set("client_id", own.id);
+    u.searchParams.set("redirect_uri", `${url.origin}/auth/${own.name}/callback`);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("scope", own.scope);
+    u.searchParams.set("state", state);
+    const cookie = `bp_oauth_state=${state}; Path=/auth/; HttpOnly; ${localHttp(request) ? "" : "Secure; "}SameSite=Lax; Max-Age=600`;
+    return new Response(null, { status: 302, headers: { location: u.toString(), "set-cookie": cookie } });
+  }
+  if (own && route.endsWith("/callback")) {
+    const state = url.searchParams.get("state") || "";
+    const clear = `bp_oauth_state=; Path=/auth/; HttpOnly; ${localHttp(request) ? "" : "Secure; "}SameSite=Lax; Max-Age=0`;
+    if (!state || cookieOf(request, "bp_oauth_state") !== state || !url.searchParams.get("code")) return new Response(null, { status: 302, headers: { location: `${url.origin}/?signin=failed`, "set-cookie": clear } });
+    const tok = await fetch(own.token, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ client_id: own.id, client_secret: own.secret, code: url.searchParams.get("code"), redirect_uri: `${url.origin}/auth/${own.name}/callback`, grant_type: "authorization_code" }) }).then((r) => r.json()).catch(() => null);
+    const access = tok && tok.access_token;
+    let profile = null;
+    if (access) profile = await own.profile(access).catch(() => null);
+    if (!profile || !profile.sub) return new Response(null, { status: 302, headers: { location: `${url.origin}/?signin=failed`, "set-cookie": clear } });
+    let user = await env.DB.prepare("SELECT id FROM _bp_users WHERE provider = ? AND subject = ?").bind(own.name, profile.sub).first();
+    if (!user && profile.email) {
+      user = await env.DB.prepare("SELECT id FROM _bp_users WHERE email = ?").bind(profile.email.toLowerCase()).first();
+      if (user) await env.DB.prepare("UPDATE _bp_users SET provider = ?, subject = ? WHERE id = ?").bind(own.name, profile.sub, user.id).run();
+    }
+    if (!user) {
+      const id = randomId();
+      await env.DB.prepare("INSERT INTO _bp_users (id, email, name, password_hash, salt, provider, subject, created_at) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)").bind(id, profile.email ? profile.email.toLowerCase() : null, profile.name || null, own.name, profile.sub, Date.now()).run();
+      user = { id };
+    }
+    const headers = new Headers({ location: `${url.origin}/` });
+    headers.append("set-cookie", clear);
+    headers.append("set-cookie", await startSession(request, env, user.id));
+    return new Response(null, { status: 302, headers });
   }
   if (route === "google" || route === "github" || route === "apple" || route === "microsoft" || route === "phone") {
     if (env.SITE_ID === "local") return new Response("Sign-in with Google, GitHub, Apple, Microsoft or a phone number works once the app is published with BitPull. Use email and password while you build it.", { status: 400 });

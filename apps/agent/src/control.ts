@@ -99,7 +99,8 @@ const VideoNew = z.object({
   references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "logo", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
   sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() })).max(20).optional(),
   seconds: z.number().min(1).max(3600).optional(),
-  quality: z.enum(["draft", "hd", "full-hd"]).optional(),
+  quality: z.enum(["draft", "hd", "full-hd", "4k"]).optional(),
+  fps: z.union([z.literal(24), z.literal(30), z.literal(60)]).optional(),
   aspect: z.enum(["16:9", "9:16", "1:1", "4:5", "21:9"]).optional(),
   width: z.number().int().min(16).max(7680).optional(),
   height: z.number().int().min(16).max(7680).optional(),
@@ -173,10 +174,21 @@ const MessageText = z.union([z.string(), z.array(z.object({ type: z.string(), te
 
 const ChatBody = z.object({
   model: z.string().optional(),
+  // Tool calls (2026-12-11): an assistant turn that called tools and the "tool" turns with their results become text
+  // the model reads; the tools themselves go to the model as native tools.
   messages: z
-    .array(z.object({ role: z.enum(["system", "developer", "user", "assistant"]), content: MessageText.nullish().transform((c) => c ?? "") }))
+    .array(z.object({ role: z.enum(["system", "developer", "user", "assistant", "tool"]), content: MessageText.nullish().transform((c) => c ?? ""), tool_calls: z.array(z.object({ id: z.string().optional(), function: z.object({ name: z.string(), arguments: z.string().optional() }) }).passthrough()).optional(), tool_call_id: z.string().optional() }))
     .min(1)
-    .transform((list) => list.map((m) => ({ role: m.role === "developer" ? ("system" as const) : m.role, content: m.content }))),
+    .transform((list) =>
+      list.map((m) =>
+        m.role === "tool"
+          ? { role: "user" as const, content: `Result of tool call ${m.tool_call_id ?? ""}:\n${m.content}` }
+          : m.role === "assistant" && m.tool_calls?.length
+            ? { role: "assistant" as const, content: `${m.content ? `${m.content}\n` : ""}${m.tool_calls.map((c) => `Called tool ${c.function.name} (${c.id ?? ""}) with ${c.function.arguments ?? "{}"}`).join("\n")}` }
+            : { role: m.role === "developer" ? ("system" as const) : (m.role as "system" | "user" | "assistant"), content: m.content },
+      ),
+    ),
+  tools: z.array(z.object({ type: z.string().optional(), function: z.object({ name: z.string().max(64), description: z.string().max(2000).optional(), parameters: z.record(z.string(), z.unknown()).optional() }) })).max(64).optional(),
   max_tokens: z.number().int().min(1).max(32_000).nullish().transform((v) => v ?? undefined),
   max_completion_tokens: z.number().int().min(1).max(32_000).nullish().transform((v) => v ?? undefined),
   temperature: z.number().min(0).max(2).nullish().transform((v) => v ?? undefined),
@@ -511,6 +523,30 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       void node.tick();
       return { window: w, lending: ctx.config.lending };
     },
+    // Quiet lending (2026-12-11): calibration, limits, and the NVIDIA power limit while lending.
+    "GET /api/lending/quiet": async () => {
+      const { DEFAULT_QUIET, readTemps, tooWarm } = await import("./quiet.js");
+      const quiet = { ...DEFAULT_QUIET, ...ctx.config.lending.quiet };
+      const temps = await readTemps();
+      return { quiet, temps, silent: quiet.on && !tooWarm(temps, quiet) };
+    },
+    "POST /api/lending/quiet": async (b) => {
+      const o = z.object({ on: z.boolean().optional(), cpuMaxC: z.number().min(40).max(100).nullable().optional(), gpuMaxC: z.number().min(40).max(95).nullable().optional(), gpuPowerShare: z.number().min(0.4).max(1).optional() }).strict().parse(b);
+      const { DEFAULT_QUIET, readTemps, setGpuPower } = await import("./quiet.js");
+      const quiet = { ...DEFAULT_QUIET, ...ctx.config.lending.quiet, ...o };
+      ctx.config.lending.quiet = quiet;
+      await ctx.save();
+      const powerLimited = await setGpuPower(quiet.on ? quiet.gpuPowerShare : null);
+      void node.tick();
+      return { quiet, powerLimited, hasNvidia: (await readTemps()).gpuC !== null };
+    },
+    "POST /api/lending/quiet/calibrate": async () => {
+      const { DEFAULT_QUIET, calibrate } = await import("./quiet.js");
+      const c = await calibrate();
+      ctx.config.lending.quiet = { ...DEFAULT_QUIET, ...ctx.config.lending.quiet, cpuMaxC: c.cpuMaxC, gpuMaxC: c.gpuMaxC, calibratedAt: c.calibratedAt };
+      await ctx.save();
+      return { ...c, quiet: ctx.config.lending.quiet };
+    },
     "POST /api/lending/window/stop": async () => {
       const ended = endWindow(ctx.config);
       await ctx.save();
@@ -680,9 +716,25 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { ok: true };
     },
     "POST /api/ask": async (b) => askOpenModel(ctx, { messages: [{ role: "user", content: String(b.prompt ?? "") }], tier: b.tier, model: b.model || undefined, placement: b.placement === "mine" ? "mine" : "auto" }),
-    "GET /api/groups": async () => ({ speed: ctx.groups?.speed() ?? null, models: GROUP_MODELS.map((m) => ({ id: m.id, name: m.name, family: m.family, license: m.license, frontier: !!m.frontier, gb: Math.round(m.bytes / 1e8) / 10, memoryGb: m.memoryGb })), ...(await ctx.client.groups().then((r) => ({ groups: r.groups, hours: r.hours ?? null }))) }),
+    "GET /api/groups": async () => ({ speed: ctx.groups?.speed() ?? null, wakeCommand: ctx.groups?.wakeCommand ?? null, models: GROUP_MODELS.map((m) => ({ id: m.id, name: m.name, family: m.family, license: m.license, frontier: !!m.frontier, gb: Math.round(m.bytes / 1e8) / 10, memoryGb: m.memoryGb })), ...(await ctx.client.groups().then((r) => ({ groups: r.groups, hours: r.hours ?? null }))) }),
     "POST /api/groups/preview": async (b) => groupPreview(ctx, String(b.model ?? "")),
+    // Model of the week (2026-12-11): which open model the network uses and wants most, for choosing what to download.
+    "GET /api/node-score": async () => {
+      if (!ctx.config.token) return null;
+      const r = await ctx.client.nodeScores().catch(() => null);
+      return r?.nodes.find((n) => n.id === ctx.config.nodeId) ?? null;
+    },
+    "GET /api/lending-goal": async () => (ctx.config.token ? ctx.client.lendingGoal().catch(() => null) : null),
+    "GET /api/model-of-the-week": async () => {
+      const res = await fetch(new URL("/public/model-of-the-week", ctx.config.coordinatorUrl), { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      return res?.ok ? await res.json() : { mostUsed: null, mostWanted: null };
+    },
     "POST /api/groups/share": async (b) => ctx.client.shareGroup(String(b.id ?? ""), b.shared === true),
+    "POST /api/teams/reserve": async (b) => ctx.client.teamReserve(String(b.team ?? ""), b.on === true),
+    "POST /api/groups/ready": async (b) => {
+      const r = b.ready as { at?: unknown; days?: unknown } | null;
+      return ctx.client.groupReady(String(b.id ?? ""), r && typeof r.at === "string" && Array.isArray(r.days) ? { at: r.at, days: r.days.map(Number), tz: Intl.DateTimeFormat().resolvedOptions().timeZone } : null);
+    },
     "GET /api/chat/models": async () => chatModels(ctx),
     /** Price, GPU and start time of a model typed in the picker, for a rented GPU. */
     "POST /api/rented/quote": async (b) => rentedQuote(ctx, String(b.model ?? "")),
@@ -1212,6 +1264,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "GET /api/preview/state": async () => preview.state(),
     "POST /api/preview/open": async (b) => preview.open(String(b.url ?? "")),
     // A phone app (Expo): the address Expo Go opens on the person's phone, on the same Wi-Fi, as a QR code.
+    // App Store and Google Play for a phone app (2026-12-11): prepares the project and gives the steps.
+    "POST /api/mobile/stores": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const { prepareStores } = await import("./storepublish.js");
+      return prepareStores(folder, { id: typeof b.id === "string" ? b.id : undefined });
+    },
     "POST /api/preview/phone": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
@@ -1409,6 +1468,76 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return r;
     },
     "POST /api/video/check": async (b) => ({ check: await checkVideo(await filmFolder(ctx, String(b.folder ?? ""))) }),
+    // "Make it realistic" (2026-12-11): a shot redone by a paid video model; price first, then the clip.
+    "POST /api/video/realistic": async (b) => {
+      const { makeRealistic, videoModels } = await import("./realistic.js");
+      const folder = await filmFolder(ctx, String(b.folder ?? ""));
+      if (b.quote === true) {
+        const film = await (await import("./films.js")).readFilm(folder);
+        return { models: (await videoModels(ctx)).map((m) => ({ id: m.id, name: m.name, creditsPerSecond: m.creditsPerSecond })), shots: film.shots.map((s) => ({ id: s.id, title: s.title, seconds: s.seconds ?? null })) };
+      }
+      return makeRealistic(ctx, folder, { shot: String(b.shot ?? ""), model: typeof b.model === "string" ? b.model : undefined, prompt: typeof b.prompt === "string" ? b.prompt.slice(0, 1500) : undefined });
+    },
+    // A finished video on TikTok, Instagram or YouTube (2026-12-11): uploaded from this computer with the person's account.
+    "POST /api/video/publish": async (b) => {
+      const folder = await filmFolder(ctx, String(b.folder ?? ""));
+      const { readFilm } = await import("./films.js");
+      const film = await readFilm(folder);
+      if (!film.video) throw new ToolError("video_not_made");
+      const platform = String(b.platform ?? "");
+      if (platform !== "tiktok" && platform !== "instagram" && platform !== "youtube") throw new ToolError("invalid_request");
+      const { publishVideo } = await import("./socialpublish.js");
+      return publishVideo(ctx, platform, { file: join(folder, film.video), title: String(b.title ?? film.title).slice(0, 100), description: typeof b.description === "string" ? b.description.slice(0, 4000) : undefined, privacy: b.privacy === "public" || b.privacy === "unlisted" ? b.privacy : "private" });
+    },
+    "GET /api/social": async () => ctx.client.socialAccounts(),
+    // A model that learns the project's code (private LoRA, 2026-12-11): trained on this computer only.
+    "POST /api/lora/train": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const { trainProject } = await import("./lora.js");
+      const lines: string[] = [];
+      const r = await trainProject(folder, { ollamaUrl: ctx.config.ollamaUrl, steps: typeof b.steps === "number" ? Math.min(2000, Math.max(20, b.steps)) : undefined, nightly: b.nightly === true, say: (l) => lines.push(l) });
+      return { ...r, log: lines.slice(-30) };
+    },
+    "POST /api/lora/nightly": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      const { setNightly } = await import("./lora.js");
+      return setNightly(folder, b.on === true);
+    },
+    "GET /api/lora": async () => ({ projects: Object.values(await (await import("./lora.js")).loraStates()) }),
+    // A 3D model from pictures (Rodin, paid, 2026-12-11): quote first, then the resource.
+    "POST /api/video/model-from-pictures": async (b) => {
+      const { modelFromPictures } = await import("./assets.js");
+      if (b.quote === true) return { models: (await ctx.client.aiModels()).models.filter((m) => m.modality === "model3d").map((m) => ({ id: m.id, name: m.name, creditsPerModel: m.creditsPerModel })) };
+      return modelFromPictures(ctx, { name: String(b.name ?? ""), title: typeof b.title === "string" ? b.title : undefined, images: Array.isArray(b.images) ? b.images.map(String) : [], prompt: typeof b.prompt === "string" ? b.prompt.slice(0, 1000) : undefined, model: typeof b.model === "string" ? b.model : undefined });
+    },
+    // Dubbing into another of the 12 languages (2026-12-11): a copy of the video with the voices translated.
+    "POST /api/video/dub": async (b) => {
+      const { dubFilm } = await import("./dubbing.js");
+      return dubFilm(ctx, await filmFolder(ctx, String(b.folder ?? "")), { language: String(b.language ?? "") as never, voice: typeof b.voice === "string" ? b.voice : undefined, placement: b.placement === "mine" ? "mine" : "auto" });
+    },
+    // Basic timeline (2026-12-11): order, cuts and dissolves of the shots; the video is put together with them.
+    "POST /api/video/timeline": async (b) => {
+      const { setTimeline } = await import("./films.js");
+      const items = b.timeline === null ? null : z.array(z.object({ shot: z.string().max(80), cutStart: z.number().min(0).max(3600).optional(), cutEnd: z.number().min(0).max(3600).optional(), fade: z.number().min(0).max(5).optional() }).strict()).max(200).parse(b.timeline);
+      return { film: await setTimeline(await filmFolder(ctx, String(b.folder ?? "")), items) };
+    },
+    // The brand of the person's sites in a video (2026-12-11).
+    "POST /api/video/brand": async (b) => {
+      const { applyBrand } = await import("./brandvideo.js");
+      return applyBrand(ctx, await filmFolder(ctx, String(b.folder ?? "")), typeof b.kit === "string" ? b.kit : undefined);
+    },
+    // Videos for websites (2026-12-11): scroll-driven frames or a transparent video, in output/web.
+    "POST /api/video/web-export": async (b) => {
+      const { webExport } = await import("./webexport.js");
+      return webExport(await filmFolder(ctx, String(b.folder ?? "")), b.kind === "transparent" ? "transparent" : "scroll");
+    },
+    // Subtitles from the voices' own text (2026-12-11): an .srt, and with burn a copy of the video with them drawn in.
+    "POST /api/video/subtitles": async (b) => {
+      const { makeSubtitles } = await import("./subtitles.js");
+      return makeSubtitles(await filmFolder(ctx, String(b.folder ?? "")), { burn: b.burn === true });
+    },
     "POST /api/video/stop": async (b) => ({ stopped: await stopFilm(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
     "POST /api/sites/new": async (b) => {
       const figma = b.from === "figma" ? figmaUrl(b.figma) : null;
@@ -1590,6 +1719,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/teams/sso/save": async (b) => {
       const o = z.object({ domain: z.string().max(253), issuer: z.string().max(500), clientId: z.string().min(1).max(500), clientSecret: z.string().max(2000).optional() }).parse(b);
       return ctx.client.setTeamSso(String(b.team ?? ""), o);
+    },
+    // Team memory (2026-12-11): rules every member's AI agent follows; members propose, the creator or admins approve.
+    "POST /api/teams/memory": async (b) => ctx.client.teamMemoryList(String(b.team ?? "")),
+    "POST /api/teams/memory/add": async (b) => ctx.client.teamMemoryAdd(String(b.team ?? ""), String(b.text ?? "")),
+    "POST /api/teams/memory/approve": async (b) => ctx.client.teamMemoryApprove(String(b.team ?? ""), String(b.id ?? "")),
+    "POST /api/teams/memory/remove": async (b) => ctx.client.teamMemoryRemove(String(b.team ?? ""), String(b.id ?? "")),
+    "POST /api/teams/egress": async (b) => ctx.client.groupEgress(String(b.team ?? ""), String(b.month ?? new Date().toISOString().slice(0, 7))),
+    "POST /api/teams/sso/save-saml": async (b) => {
+      const o = z.object({ domain: z.string().max(253), idpEntityId: z.string().max(500), entryPoint: z.string().max(1000), certificate: z.string().max(20_000) }).parse(b);
+      return ctx.client.setTeamSsoSaml(String(b.team ?? ""), o);
     },
     "POST /api/teams/sso/verify": async (b) => ctx.client.verifyTeamSso(String(b.team ?? "")),
     "POST /api/teams/sso/remove": async (b) => ctx.client.removeTeamSso(String(b.team ?? "")),
@@ -1801,15 +1940,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
           const body = ChatBody.parse(await readJson(req));
           const model = body.model && body.model !== "auto" ? body.model : undefined;
-          const r = await askOpenModel(ctx, { messages: body.messages, model, maxTokens: body.max_tokens ?? body.max_completion_tokens, temperature: body.temperature });
+          const tools = body.tools?.map((t) => ({ name: t.function.name, description: t.function.description ?? "", parameters: t.function.parameters ?? { type: "object", properties: {} } }));
+          const r = await askOpenModel(ctx, { messages: body.messages, model, maxTokens: body.max_tokens ?? body.max_completion_tokens, temperature: body.temperature, ...(tools?.length ? { tools } : {}) });
           const usage = { prompt_tokens: r.usage?.promptTokens ?? 0, completion_tokens: r.usage?.completionTokens ?? 0, total_tokens: (r.usage?.promptTokens ?? 0) + (r.usage?.completionTokens ?? 0) };
+          const calls = (r.toolCalls ?? []).map((c, i) => ({ id: `call_${r.jobId.slice(0, 8)}_${i}`, type: "function" as const, function: { name: c.name, arguments: JSON.stringify(c.arguments ?? {}) } }));
           if (body.stream) {
             const id = `chatcmpl-${r.jobId}`;
             const created = Math.floor(Date.now() / 1000);
             const chunk = (delta: object, finish: string | null, extra: object = {}) => `data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: r.model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra })}\n\n`;
             res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
-            res.write(chunk({ role: "assistant", content: r.content }, null));
-            res.write(chunk({}, "stop", { usage }));
+            res.write(chunk({ role: "assistant", content: r.content || (calls.length ? null : ""), ...(calls.length ? { tool_calls: calls.map((c, index) => ({ index, ...c })) } : {}) }, null));
+            res.write(chunk({}, calls.length ? "tool_calls" : "stop", { usage }));
             return res.end("data: [DONE]\n\n");
           }
           return send(res, 200, {
@@ -1817,7 +1958,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
             object: "chat.completion",
             created: Math.floor(Date.now() / 1000),
             model: r.model,
-            choices: [{ index: 0, message: { role: "assistant", content: r.content }, finish_reason: "stop" }],
+            choices: [{ index: 0, message: { role: "assistant", content: calls.length && !r.content ? null : r.content, ...(calls.length ? { tool_calls: calls } : {}) }, finish_reason: calls.length ? "tool_calls" : "stop" }],
             usage: { prompt_tokens: r.usage?.promptTokens ?? 0, completion_tokens: r.usage?.completionTokens ?? 0, total_tokens: (r.usage?.promptTokens ?? 0) + (r.usage?.completionTokens ?? 0) },
           });
         }

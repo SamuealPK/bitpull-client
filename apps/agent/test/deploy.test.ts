@@ -161,6 +161,35 @@ describe("publishing", () => {
     expect(again.some((c) => c.url.endsWith("/settings"))).toBe(false);
   });
 
+  it("Cloudflare: an app with a Python backend gets its database, file storage and server on the person's own account", async () => {
+    fakeFetch({ "GET api.cloudflare.com/client/v4/accounts": () => ({ result: [{ id: "acc1", name: "Mario" }] }) });
+    await connect("cloudflare", { token: "cf-token-1234567890" });
+    const dir = site({ "index.html": "<h1>App</h1>", "bitpull.json": JSON.stringify({ backend: true, language: "python" }), "server/entry.py": "from app import *\n", "server/app.py": "x = 1\n", "db/migrations/0001_init.sql": "CREATE TABLE notes (id INTEGER)" });
+    const queries: string[] = [];
+    const calls = fakeFetch({
+      "GET api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/settings": () => new Response("{}", { status: 404 }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/assets-upload-session": () => ({ result: { jwt: "j", buckets: [] } }),
+      "GET api.cloudflare.com/client/v4/accounts/acc1/d1/database": () => ({ result: [] }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/d1/database": () => ({ result: { uuid: "d1-uuid" } }),
+      "GET api.cloudflare.com/client/v4/accounts/acc1/r2/buckets/.*": () => new Response("{}", { status: 404 }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/r2/buckets": () => ({ result: {} }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/d1/database/d1-uuid/query": (b) => (queries.push(b.sql), { result: [{ results: [] }] }),
+      "PUT api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*": () => ({ result: {} }),
+      "GET api.cloudflare.com/client/v4/accounts/acc1/workers/subdomain": () => ({ result: { subdomain: "mario" } }),
+      "POST api.cloudflare.com/client/v4/accounts/acc1/workers/scripts/.*/subdomain": () => ({ result: {} }),
+    });
+    const job = await waitJob(startPublish(dir, "cloudflare"), 10_000);
+    expect(job.error).toBeUndefined();
+    expect(queries).toContain("CREATE TABLE notes (id INTEGER)");
+    const put = calls.find((c) => c.method === "PUT" && c.url.includes("/workers/scripts/"))!;
+    const form = put.body as FormData;
+    const meta = JSON.parse(await (form.get("metadata") as Blob).text());
+    expect(meta.main_module).toBe("entry.py");
+    expect(meta.compatibility_flags).toEqual(["python_workers"]);
+    expect(meta.bindings.map((b: any) => b.name)).toEqual(["ASSETS", "DB", "FILES", "AUTH_SECRET", "SITE_ID"]);
+    expect(form.get("app.py")).toBeTruthy();
+  });
+
   it("Cloudflare: a new account without a workers.dev address gets one, named after the account", async () => {
     fakeFetch({ "GET api.cloudflare.com/client/v4/accounts": () => ({ result: [{ id: "acc1", name: "Mario Rossi's Account" }] }) });
     await connect("cloudflare", { token: "cf-token-1234567890" });

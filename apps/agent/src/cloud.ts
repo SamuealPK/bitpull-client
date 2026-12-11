@@ -89,6 +89,17 @@ export async function makeBundle(folder: string): Promise<{ file: string; branch
 export async function startCloudAgent(client: Pick<CoordinatorClient, "cloud">, o: CloudStart, put: (url: string, file: string, bytes: number) => Promise<void> = putFile): Promise<{ id: string; from: "github" | "copy"; repo: string | null }> {
   const repo = await githubRepo(o.folder);
   const base = { title: o.title, prompt: o.prompt, model: o.model, modelName: o.modelName, paid: !!o.paid, rented: !!o.rented, context: o.context, createPr: !!o.createPr, autopilot: !!o.autopilot, snapshotId: o.snapshotId, saveSnapshot: o.saveSnapshot, setup: o.setup };
+  if (o.from === "github" && !repo) {
+    // GitLab, Bitbucket or Azure DevOps (2026-12-11): the same, through the person's login to BitPull's app there.
+    const { repoHost } = await import("./githosts.js");
+    const h = await repoHost(o.folder);
+    if (h && (h.host === "gitlab" || h.host === "bitbucket" || h.host === "azure")) {
+      const st = await pushedState(o.folder);
+      if (!st.pushed || st.dirty) throw new CloudError("cloud_not_pushed", "Some work on this computer is not pushed yet (commits not pushed or changes not committed): push it, or send a copy from this computer instead.");
+      const r = (await client.cloud("POST", "", { ...base, source: { kind: "git", host: h.host, repo: h.path, branch: st.branch } })) as { id: string };
+      return { id: r.id, from: "github", repo: h.path };
+    }
+  }
   if (o.from === "github") {
     if (!repo) throw new CloudError("cloud_not_github", "This project has no GitHub repository (origin): send a copy from this computer instead.");
     const st = await pushedState(o.folder);

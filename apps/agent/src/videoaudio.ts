@@ -69,7 +69,7 @@ export async function makeVoice(ctx: AgentContext, o: { text: string; voice?: st
   const r = await useOpenModel(ctx, { task: "tts", text, voice: o.voice, placement: o.placement });
   const file = r.files?.[0];
   if (!file) throw new ToolError("voice_failed");
-  const item = await addMedia(ctx, { name: o.name || text.slice(0, 40), note: `Voice made by ${r.model}: "${text.slice(0, 200)}"`, data: `data:audio/mpeg;base64,${(await readFile(file)).toString("base64")}`, fileName: "voice.mp3" });
+  const item = await addMedia(ctx, { name: o.name || text.slice(0, 40), note: `Voice made by ${r.model}: "${text.slice(0, 200)}"`, data: `data:audio/mpeg;base64,${(await readFile(file)).toString("base64")}`, fileName: "voice.mp3", transcript: text });
   return { media: item, model: r.model, cost: r.cost };
 }
 

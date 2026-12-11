@@ -34,5 +34,6 @@
   "err.denied": "登录在网站上被拒绝。",
   "err.expired": "登录耗时过长。请重试。",
   "tip.github": "在浏览器中打开 bitpull.cloud，用你的 GitHub 账户登录。不会在应用中输入密码。",
-  "tip.google": "在浏览器中打开 bitpull.cloud，用你的 Google 账户登录。不会在应用中输入密码。"
+  "tip.google": "在浏览器中打开 bitpull.cloud，用你的 Google 账户登录。不会在应用中输入密码。",
+  "err.two_step": "此帐户已开启两步验证：请在刚打开的浏览器中完成操作，在那里输入验证码，并批准这台电脑…"
 }

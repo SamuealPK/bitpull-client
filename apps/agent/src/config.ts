@@ -47,6 +47,8 @@ export interface LendingRules {
   keepAwake: boolean;
   /** Lending for a while, then the rules from before again (see lendwindow.ts). */
   window?: import("./lendwindow.js").LendWindow | null;
+  /** Quiet lending: only while the computer stays cool (quiet.ts, 2026-12-11). */
+  quiet?: import("./quiet.js").QuietSettings;
 }
 
 export interface AiLimit {

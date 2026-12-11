@@ -2,7 +2,7 @@ import { arch, platform } from "node:os";
 import { requirementsFor, type Os, type Requirement } from "@bitpull/core";
 import type { Config } from "./config.js";
 import { toolStatus } from "./integrations.js";
-import { availableRuntimes } from "./sandbox.js";
+import { availableRuntimes, atLeast, MIN_NVIDIA_TOOLKIT, nvidiaToolkitVersion } from "./sandbox.js";
 import { setupStatus } from "./setup.js";
 
 export interface DoctorItem extends Requirement {
@@ -24,6 +24,8 @@ export async function doctor(cfg: Config) {
   // Linux: which Docker runs the jobs, since only gVisor, Kata or rootless Docker take other people's (2026-12-07).
   const runtimes = os === "linux" && st.docker.running ? await availableRuntimes().catch(() => []) : [];
   const strong = runtimes.some((r) => !r.sharedKernel);
+  const toolkit = os === "linux" && st.nvidia ? await nvidiaToolkitVersion().catch(() => null) : null;
+  const toolkitOld = toolkit && !atLeast(toolkit, MIN_NVIDIA_TOOLKIT) ? `NVIDIA Container Toolkit ${toolkit} has a known flaw (CVE-2025-23266) that lets a job's image take over this computer: graphics-card jobs stay off until you update it to ${MIN_NVIDIA_TOOLKIT} or later (sudo apt-get install --only-upgrade nvidia-container-toolkit, or sudo dnf upgrade nvidia-container-toolkit), then restart Docker.` : null;
   const PLAIN = "Plain Docker shares this computer's kernel with root's power: it runs only your own jobs. To lend container jobs to others, install gVisor (bitpull install gvisor) or switch to rootless Docker (bitpull install docker).";
   const items: DoctorItem[] = reqs.map((r) => {
     const item = (status: DoctorItem["status"], problem: string | null = null): DoctorItem => ({ ...r, status, problem });
@@ -45,7 +47,7 @@ export async function doctor(cfg: Config) {
       case "blender":
         return st.blender.installed ? (st.blender.version && st.blender.version !== st.blender.wanted ? item("ok", `Blender ${st.blender.version} is installed; BitPull renders with ${st.blender.wanted}: a scene saved with a newer version may look different.`) : item("ok")) : item("missing");
       case "nvidia-driver":
-        return st.nvidia ? item("ok") : item("missing", "No NVIDIA card or driver found (not needed for AMD or Intel graphics).");
+        return st.nvidia ? (toolkitOld ? item("not_running", toolkitOld) : item("ok")) : item("missing", "No NVIDIA card or driver found (not needed for AMD or Intel graphics).");
       case "ai-tool":
         return tools.some((t) => t.connected) ? item("ok") : item("missing", tools.some((t) => t.installed) ? `Installed but not connected: ${tools.filter((t) => t.installed).map((t) => t.id).join(", ")}` : "No AI tool found on this computer.");
     }

@@ -34,5 +34,6 @@
   "err.denied": "Die Anmeldung wurde auf der Website abgelehnt.",
   "err.expired": "Die Anmeldung hat zu lange gedauert. Versuche es erneut.",
   "tip.github": "Öffnet bitpull.cloud im Browser, um dich mit deinem GitHub-Konto anzumelden. In der App wird kein Passwort eingegeben.",
-  "tip.google": "Öffnet bitpull.cloud im Browser, um dich mit deinem Google-Konto anzumelden. In der App wird kein Passwort eingegeben."
+  "tip.google": "Öffnet bitpull.cloud im Browser, um dich mit deinem Google-Konto anzumelden. In der App wird kein Passwort eingegeben.",
+  "err.two_step": "Dieses Konto nutzt die Bestätigung in zwei Schritten: Schließe den Vorgang im gerade geöffneten Browser ab, wo der Code abgefragt wird, und bestätige diesen Computer…"
 }

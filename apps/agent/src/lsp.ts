@@ -25,19 +25,26 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { bitpullHome } from "./config.js";
 import { installPortableNode, portableBin } from "./toolpath.js";
 
-export type LspId = "typescript" | "python" | "go" | "rust";
+export type LspId = "typescript" | "python" | "go" | "rust" | "php" | "cpp" | "java" | "csharp";
 
 export const LSP_SERVERS: Record<LspId, { name: string; languages: string[] }> = {
   typescript: { name: "TypeScript", languages: ["typescript", "javascript", "typescriptreact", "javascriptreact"] },
   python: { name: "Pyright", languages: ["python"] },
   go: { name: "gopls", languages: ["go"] },
   rust: { name: "rust-analyzer", languages: ["rust"] },
+  // PHP, C/C++, Java and C# (gap analysis, 2026-12-11).
+  php: { name: "Intelephense", languages: ["php"] },
+  cpp: { name: "clangd", languages: ["c", "cpp", "objective-c", "objective-cpp"] },
+  java: { name: "Eclipse JDT LS", languages: ["java"] },
+  csharp: { name: "csharp-ls", languages: ["csharp"] },
 };
 
 /** Fixed versions: the same everywhere, changed on purpose. */
 export const NPM_SERVERS = {
   typescript: { packages: ["typescript-language-server@6.1.0", "typescript@6.0.3"], main: ["typescript-language-server", "lib", "cli.mjs"], args: ["--stdio"] },
   python: { packages: ["pyright@1.1.414"], main: ["pyright", "langserver.index.js"], args: ["--stdio"] },
+  // Intelephense: free features without a licence key (completion, definitions, references, errors).
+  php: { packages: ["intelephense@1.14.4"], main: ["intelephense", "lib", "intelephense.js"], args: ["--stdio"] },
 } as const;
 
 export const lspDir = (id: LspId) => join(bitpullHome(), "runtimes", "lsp", id);
@@ -131,7 +138,30 @@ async function rustupDefault(rustup: string): Promise<string> {
 
 /** Where the server is, installing it first when needed; `onStatus` tells the page what happens. */
 export async function prepareServer(id: LspId, onStatus: (state: string) => void = () => {}): Promise<Launch> {
-  if (id === "typescript" || id === "python") {
+  // C/C++: clangd already on the computer (Xcode's tools, LLVM, a package); it runs no program of the project's
+  // (no --query-driver). Java: jdtls on the PATH. C#: csharp-ls on the PATH or installed as a .NET tool.
+  if (id === "cpp") {
+    const clangd = onPath("clangd") ?? (platform() === "darwin" && existsSync("/Library/Developer/CommandLineTools/usr/bin/clangd") ? "/Library/Developer/CommandLineTools/usr/bin/clangd" : null);
+    if (!clangd) throw new Error("needs_clangd");
+    return { cmd: clangd, args: ["--background-index"], env: baseLspEnv() };
+  }
+  if (id === "java") {
+    const jdtls = onPath("jdtls");
+    if (!jdtls) throw new Error("needs_jdtls");
+    return { cmd: jdtls, args: [], env: baseLspEnv() };
+  }
+  if (id === "csharp") {
+    const dir = lspDir("csharp");
+    const found = onPath("csharp-ls") ?? [join(homedir(), ".dotnet", "tools", exe("csharp-ls")), join(dir, exe("csharp-ls"))].find((p) => existsSync(p));
+    if (found) return { cmd: found, args: [], env: baseLspEnv() };
+    const dotnet = onPath("dotnet");
+    if (!dotnet) throw new Error("needs_dotnet");
+    onStatus("installing");
+    await mkdir(dir, { recursive: true });
+    await run(dotnet, ["tool", "install", "csharp-ls", "--tool-path", dir], { cwd: homedir(), env: baseLspEnv() });
+    return { cmd: join(dir, exe("csharp-ls")), args: [], env: baseLspEnv() };
+  }
+  if (id === "typescript" || id === "python" || id === "php") {
     const spec = NPM_SERVERS[id];
     const dir = lspDir(id);
     const main = join(dir, "node_modules", ...spec.main);

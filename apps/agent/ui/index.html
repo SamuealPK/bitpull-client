@@ -468,6 +468,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]), select, textarea, [contenteditable="true"], [contenteditable=""] { font-size: 16px !important; }
   }
   
+  #lend-goal .bar { height: 6px; border-radius: 3px; background: var(--line, #ddd); margin-top: 6px; overflow: hidden; }
+  #lend-goal .bar > div { height: 100%; background: var(--accent, #0b6bcb); }
 </style>
 </head>
 <body>
@@ -689,7 +691,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="field"><label><span data-i18n="video.brief"></span><textarea id="vv-brief" rows="5" maxlength="8000"></textarea></label><p class="help" data-i18n="video.brief.help"></p><button type="button" class="secondary" id="vv-describe" data-i18n="vs.describe.btn" data-tip="vs.tip.describe"></button></div>
       <div class="vv-row">
         <label><span data-i18n="video.length"></span> <input type="number" id="vv-seconds" min="1" max="3600" step="0.5" value="20" list="vv-seconds-list" style="width:90px"> s<datalist id="vv-seconds-list"><option value="5"><option value="10"><option value="15"><option value="20"><option value="30"><option value="45"><option value="60"><option value="90"><option value="120"><option value="300"></datalist></label>
-        <label><span data-i18n="video.quality"></span> <select id="vv-quality"><option value="full-hd" data-i18n="video.quality.fullhd"></option><option value="hd" data-i18n="video.quality.hd"></option><option value="draft" data-i18n="video.quality.draft"></option></select></label>
+        <label><span data-i18n="video.quality"></span> <select id="vv-quality"><option value="full-hd" data-i18n="video.quality.fullhd"></option><option value="hd" data-i18n="video.quality.hd"></option><option value="draft" data-i18n="video.quality.draft"></option><option value="4k" data-i18n="video.quality.4k"></option></select></label>
+        <label><span data-i18n="video.fps"></span> <select id="vv-fps" data-tip="tip.video.fps"><option value="24">24</option><option value="30">30</option><option value="60">60</option></select></label>
         <label><span data-i18n="video.shape"></span> <select id="vv-aspect" data-tip="tip.video.shape"><option value="16:9" data-i18n="video.shape.wide"></option><option value="9:16" data-i18n="video.shape.tall"></option><option value="1:1" data-i18n="video.shape.square"></option><option value="4:5" data-i18n="video.shape.portrait"></option><option value="21:9" data-i18n="video.shape.cinema"></option><option value="custom" data-i18n="video.shape.custom"></option></select></label>
         <span id="vv-custom" hidden><input type="number" id="vv-w" min="16" max="7680" step="2" value="1080" style="width:80px" aria-label="width"> × <input type="number" id="vv-h" min="16" max="7680" step="2" value="1920" style="width:80px" aria-label="height"> px</span>
       </div>
@@ -714,6 +717,12 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <h2 data-i18n="video.shots" style="margin-top:12px"></h2>
       <p class="hint" data-i18n="video.shots.hint"></p>
       <div class="vv-shots" id="vv-shots"></div>
+      <details id="vv-tl" style="margin-top:12px"><summary data-i18n="video.tl.title"></summary>
+        <p class="hint" data-i18n="video.tl.hint"></p>
+        <div id="vv-tl-list"></div>
+        <div class="vv-still" id="vv-tl-view" hidden style="max-width:480px"><img alt="" id="vv-tl-img" style="transition:opacity .4s"></div>
+        <div class="vv-row"><button type="button" class="secondary" id="vv-tl-play" data-i18n="video.tl.play" data-tip="tip.video.tl.play"></button><button type="button" id="vv-tl-save" data-i18n="video.tl.save" data-tip="tip.video.tl.save"></button><button type="button" class="secondary" id="vv-tl-reset" data-i18n="video.tl.reset" data-tip="tip.video.tl.reset"></button></div>
+      </details>
       <div class="msg" id="vv-d-msg"></div>
     </div>
   </section>
@@ -722,6 +731,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
   <section class="pinned">
     <h2 data-i18n="lend.title"></h2>
     <p class="hint" data-i18n="lend.hint"></p>
+    <div class="status" id="lend-score" hidden><strong data-i18n="score.title"></strong> <span id="lend-score-text"></span></div>
+    <div class="status" id="lend-goal" hidden><strong data-i18n="goal.title"></strong> <span id="lend-goal-text"></span><div class="bar"><div id="lend-goal-bar" style="width:0%"></div></div></div>
     <div class="stat" id="worker-state">–</div>
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
@@ -801,6 +812,10 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="field"><label><span data-i18n="rules.models"></span> <input type="checkbox" name="serveModels"></label><p class="help" data-i18n="rules.models.help"></p></div>
       <div class="field"><label><span data-i18n="rules.idle"></span> <input type="number" name="idleMinutes" min="0"></label><p class="help" data-i18n="rules.idle.help"></p></div>
       <div class="field"><label><span data-i18n="rules.ac"></span> <input type="checkbox" name="onlyOnAc"></label><p class="help" data-i18n="rules.ac.help"></p></div>
+      <div class="field" id="quiet-box"><label><span data-i18n="quiet.title"></span> <input type="checkbox" id="quiet-on" data-tip="tip.quiet.on"></label>
+        <p class="help" data-i18n="quiet.help"></p>
+        <p class="help" id="quiet-state"></p>
+        <button type="button" class="secondary" id="quiet-calibrate" data-i18n="quiet.calibrate" data-tip="tip.quiet.calibrate"></button></div>
       <div class="field"><label><span data-i18n="rules.awake"></span> <input type="checkbox" name="keepAwake"></label><p class="help" data-i18n="rules.awake.help"></p></div>
       <div class="field"><label><span data-i18n="rules.hours"></span> <span><input type="number" name="hourFrom" min="0" max="23" style="width:56px"> <input type="number" name="hourTo" min="0" max="24" style="width:56px"></span></label><p class="help" data-i18n="rules.hours.help"></p></div>
       <div class="field"><label><span data-i18n="rules.cache"></span> <input type="number" name="cacheMax" min="0"></label><p class="help" data-i18n="rules.cache.help"></p></div>
@@ -853,6 +868,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div class="row"><button id="group-send" data-i18n="chat.open" data-tip="tip.chat.group"></button><button class="secondary" id="group-stop" data-i18n="mygroup.stop" data-tip="tip.mygroup.stop"></button></div>
       <p class="status" id="group-lent"></p>
       <div class="row"><button class="secondary" id="group-private" hidden data-tip="tip.mygroup.private"></button></div>
+      <div id="group-ready"></div>
     </div>
     <div class="msg" id="group-msg"></div>
   </section>
@@ -1341,6 +1357,7 @@ function render() {
   renderMachine(s.machine);
   renderMyNetwork(s);
   renderGroups(s).then(() => renderTeams(s)).catch(() => {});
+  void renderGoal();
   renderSites().catch(() => {});
   $("folders").innerHTML = s.folders.map((p) => `<li><span class="path">${esc(p)}</span><span><button class="secondary" data-draft="${esc(p)}" data-tip="tip.folder.draft">${esc(t("folders.draft"))}</button> <button data-publish="${esc(p)}" data-tip="tip.folder.publish">${esc(t("folders.publish"))}</button> <button class="secondary" data-unfolder="${esc(p)}" data-tip="tip.folder.remove">${esc(t("folders.remove"))}</button></span></li>`).join("") || `<li class="hint">${esc(t("folders.none"))}</li>`;
   $("repos").innerHTML = s.repos.map((r) => `<li><span><strong>${esc(r.name)}</strong><br><span class="path hint">${esc(r.path)}</span></span><button class="secondary" data-unpublish="${esc(r.id)}" data-tip="tip.repo.withdraw">${esc(t("repos.withdraw"))}</button></li>`).join("") || `<li class="hint">${esc(t("repos.none"))}</li>`;
@@ -1410,7 +1427,7 @@ function explain(err) {
   if (/sso_login_first/.test(m)) return t("team.err.sso_login_first");
   if (/seats_out_of_range/.test(m)) return t("team.err.seats_range");
   if (/seats_not_available/.test(m)) return t("team.err.seats_off");
-  for (const code of ["sso_domain_invalid", "sso_domain_public", "sso_domain_taken", "sso_issuer_unreachable", "sso_issuer_invalid", "sso_secret_missing", "sso_txt_missing"]) if (m.includes(code)) return t(`team.err.${code}`);
+  for (const code of ["sso_domain_invalid", "sso_domain_public", "sso_domain_taken", "sso_issuer_unreachable", "sso_issuer_invalid", "sso_secret_missing", "sso_txt_missing", "sso_saml_invalid"]) if (m.includes(code)) return t(`team.err.${code}`);
   if (/team_needs_computer/.test(m)) return t("team.err.needs.computer");
   if (/team_computer_locked/.test(m)) return t("team.err.locked");
   if (/team_close_too_soon/.test(m)) return t("team.err.close.soon", { date: (/(\d{4}-\d{2}-\d{2}T[^\s"]+)/.exec(m) || [])[1] ? day((/(\d{4}-\d{2}-\d{2}T[^\s"]+)/.exec(m))[1]) : "" });
@@ -1469,8 +1486,72 @@ $("mynet-ask-no").addEventListener("click", () => {
 /** A model run by several of the person's computers together. */
 let myGroup = null, groupModels = [], teamCopies = [];
 let groupHtml = "";
+// Team memory (2026-12-11): the group's rules for every member's AI agent, drawn when its box opens.
+async function drawTeamMemory(team) {
+  const box = document.querySelector(`[data-team-memory-list="${CSS.escape(team)}"]`);
+  if (!box) return;
+  try {
+    const r = await api("/api/teams/memory", { team });
+    box.innerHTML = r.rules.length ? `<ul class="list">${r.rules.map((x) => `<li class="row"><span style="flex:1">${esc(x.text)}${x.status === "proposed" ? ` <span class="pill">${esc(t("tm.memory.proposed"))}</span>` : ""}</span>${x.status === "proposed" && r.canApprove ? `<button class="secondary" data-tm-team="${esc(team)}" data-tm-approve="${esc(x.id)}" data-tip="tip.tm.memory.approve">${esc(t("tm.memory.approve"))}</button>` : ""}${r.canApprove || (x.mine && x.status === "proposed") ? `<button class="secondary" data-tm-team="${esc(team)}" data-tm-remove="${esc(x.id)}" data-tip="tip.tm.memory.remove">${esc(t("tm.memory.remove"))}</button>` : ""}</li>`).join("")}</ul>` : `<p class="hint">${esc(t("tm.memory.none"))}</p>`;
+  } catch (err) { box.textContent = explain(err); }
+}
+document.addEventListener("toggle", (e) => { const b = e.target.closest && e.target.closest("[data-team-memory-box]"); if (b && b.open) drawTeamMemory(b.dataset.teamMemoryBox); }, true);
+// Company login: OpenID Connect or SAML fields (2026-12-11).
+document.addEventListener("change", (e) => {
+  const sel = e.target.closest && e.target.closest("[data-sso-proto]");
+  if (!sel) return;
+  const id = sel.dataset.ssoProto;
+  document.querySelector(`[data-sso-oidc="${CSS.escape(id)}"]`).hidden = sel.value === "saml";
+  document.querySelector(`[data-sso-saml="${CSS.escape(id)}"]`).hidden = sel.value !== "saml";
+});
+// Morning warm-up (2026-12-11): "ready by" a time on chosen days; the group's computers wake and load the model before.
+let wakeCommand = null;
+function readyHtml(g) {
+  const r = g.ready || { at: "", days: [1, 2, 3, 4, 5] };
+  const names = [0, 1, 2, 3, 4, 5, 6].map((d) => new Intl.DateTimeFormat(lang, { weekday: "short" }).format(new Date(2026, 0, 4 + d)));
+  return `<details class="ready-box"${g.ready ? " open" : ""}><summary>${esc(t("ready.title"))}${g.ready ? ` · ${esc(t("ready.on", { at: g.ready.at }))}` : ""}</summary>
+    <p class="hint">${esc(t("ready.hint"))}</p>
+    <div class="row"><label>${esc(t("ready.at"))} <input type="time" data-ready-at="${esc(g.id)}" value="${esc(r.at)}"></label></div>
+    <div class="row">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<label class="small"><input type="checkbox" data-ready-day="${esc(g.id)}" value="${d}"${r.days.includes(d) ? " checked" : ""}> ${esc(names[d])}</label>`).join(" ")}</div>
+    <div class="row"><button class="secondary" data-ready-save="${esc(g.id)}" data-tip="tip.ready.save">${esc(t("ready.save"))}</button>${g.ready ? `<button class="secondary" data-ready-off="${esc(g.id)}" data-tip="tip.ready.off">${esc(t("ready.off"))}</button>` : ""}</div>
+    ${g.ready && wakeCommand ? `<p class="hint">${esc(t("ready.cmd"))}</p><pre class="cmd">${esc(wakeCommand)}</pre>` : ""}
+    <div class="msg"></div>
+  </details>`;
+}
+document.addEventListener("click", async (e) => {
+  const save = e.target.closest && e.target.closest("[data-ready-save],[data-ready-off]");
+  if (!save) return;
+  const id = save.dataset.readySave || save.dataset.readyOff;
+  let ready = null;
+  if (save.dataset.readySave) {
+    const at = document.querySelector(`[data-ready-at="${CSS.escape(id)}"]`).value;
+    const days = [...document.querySelectorAll(`[data-ready-day="${CSS.escape(id)}"]:checked`)].map((x) => Number(x.value));
+    ready = at && days.length ? { at, days } : undefined;
+  }
+  const msg = save.closest(".ready-box").querySelector(".msg");
+  if (ready === undefined) { msg.className = "msg error"; msg.textContent = t("ready.err"); return; }
+  await act(save, msg, async () => { await api("/api/groups/ready", { id, ready }); teamHtml = ""; $("group-ready").dataset.html = ""; setTimeout(refresh, 1500); }, t(ready ? "ready.saved" : "ready.removed"));
+});
+
+// Lending with a goal (2026-12-11): every 1,000 hours lent together, credits worth about a month of AI.
+let goalAt = 0;
+async function renderGoal() {
+  if (Date.now() - goalAt < 5 * 60_000) return;
+  goalAt = Date.now();
+  try {
+    const sc = await api("/api/node-score").catch(() => null);
+    if (sc) { $("lend-score").hidden = false; $("lend-score-text").textContent = t("score.text", { s: sc.score, done: fmt(sc.done), failed: fmt(sc.failed) }); }
+    const g = await api("/api/lending-goal");
+    if (!g || !g.goalHours) return;
+    $("lend-goal").hidden = false;
+    $("lend-goal-text").textContent = t("goal.text", { h: fmt(g.hours), goal: fmt(g.goalHours), n: g.credits });
+    const prev = g.goalHours - 1000;
+    $("lend-goal-bar").style.width = `${Math.max(2, Math.min(100, ((g.hours - prev) / 1000) * 100))}%`;
+  } catch {}
+}
 async function renderGroups(s) {
-  const { models, groups, speed, hours } = await api("/api/groups");
+  const { models, groups, speed, hours, wakeCommand: wc } = await api("/api/groups");
+  wakeCommand = wc;
   renderGroupHours(hours);
   $("group-speed").hidden = !speed;
   if (speed) $("group-speed").textContent = t("mygroup.speed", { n: fmt(speed) });
@@ -1490,6 +1571,7 @@ async function renderGroups(s) {
   if (myGroup && !custom) $("group-private").textContent = t(myGroup.shared ? "mygroup.private" : "mygroup.public");
   $("group-start").hidden = !!myGroup;
   $("group-ask").hidden = !myGroup;
+  if (myGroup && myGroup.mine) { const html = readyHtml(myGroup); if ($("group-ready").dataset.html !== html && !$("group-ready").contains(document.activeElement)) { $("group-ready").innerHTML = html; $("group-ready").dataset.html = html; } } else $("group-ready").innerHTML = "";
   const nodes = (s.me && s.me.nodes) || [];
   const html = myGroup ? [myGroup.hostNodeId, ...myGroup.workers].map((id) => {
     const n = nodes.find((x) => x.id === id);
@@ -1793,6 +1875,12 @@ document.addEventListener("click", (e) => {
 
 // ---- open AI models to share, and the lender's limits ------------------------------------
 const TASK_ORDER = ["chat", "vision", "ocr", "translate", "embed", "rerank", "image", "upscale", "stt", "tts", "music"];
+let weekModels = { mostUsed: null, mostWanted: null }, weekAt = 0;
+async function loadWeekModels() {
+  if (Date.now() - weekAt < 10 * 60_000) return;
+  weekAt = Date.now();
+  try { weekModels = await api("/api/model-of-the-week"); } catch {}
+}
 function renderModels(st, task, progress) {
   const lem = st.lemonade;
   const engine = !lem.supported
@@ -1804,6 +1892,16 @@ function renderModels(st, task, progress) {
     : lem.models.includes(m.id);
   const ready = (m) => m.runtime === "ollama" ? st.ollama.running : lem.running;
   const html = [`<div class="check-row"><div style="flex:1 1 280px"><strong>${esc(t("models.engine.title"))}</strong><div class="status">${esc(t("models.engine.help"))}</div></div><div style="text-align:end;min-width:220px">${engine}</div></div>`];
+  void loadWeekModels();
+  // Model of the week: what the network uses most, and what it wants most for each computer that offers it.
+  const week = [["mostWanted", "models.week.wanted"], ["mostUsed", "models.week.used"]].map(([k, label]) => {
+    const w = weekModels[k];
+    if (!w) return "";
+    const m = st.openModels.find((x) => x.id === w.model);
+    const btn = m && !installed(m) && m.available && ready(m) ? `<button data-pull-model="${esc(m.id)}" data-tip="tip.models.week">${esc(t("models.download", { size: m.sizeGb }))}</button>` : m && installed(m) ? `<span class="ok">✓ ${esc(t("models.shared"))}</span>` : "";
+    return `<div class="check-row"><div style="flex:1 1 280px"><strong>${esc(t(label))}: ${esc(w.name)}</strong><div class="status">${esc(t("models.week.counts", { n: w.requests, c: w.computers }))}</div></div><div style="text-align:end;min-width:220px">${btn}</div></div>`;
+  }).join("");
+  if (week) html.push(`<h3 style="margin:14px 0 4px">${esc(t("models.week.title"))}</h3><p class="hint">${esc(t("models.week.hint"))}</p>${week}`);
   for (const tk of TASK_ORDER) {
     // Recommended first, then from the smallest to the largest.
     const list = st.openModels.filter((m) => m.tasks[0] === tk).sort((a, b) => (b.recommended ? 1 : 0) - (a.recommended ? 1 : 0) || a.sizeGb - b.sizeGb);
@@ -2096,11 +2194,20 @@ async function renderTeams(s) {
     const ssoBlock = manages
       ? `<details class="summary"><summary data-tip="tip.team.sso">${esc(t("team.sso"))}${sso ? ` · <span class="hint">${esc(sso.domain)} · ${esc(t(sso.verified ? "team.sso.active" : "team.sso.pending"))}</span>` : ""}</summary>
         <p class="hint">${esc(t("team.sso.hint"))}</p>
-        <p class="hint">${esc(t("team.sso.redirect"))} <code>https://bitpull.cloud/auth/sso/callback</code></p>
+        <label class="row"><span>${esc(t("team.sso.proto"))}</span> <select data-sso-proto="${esc(tm.id)}" data-tip="tip.team.sso.proto"><option value="oidc"${sso && sso.protocol === "saml" ? "" : " selected"}>OpenID Connect</option><option value="saml"${sso && sso.protocol === "saml" ? " selected" : ""}>SAML 2.0</option></select></label>
         <input data-sso-domain="${esc(tm.id)}" placeholder="${esc(t("team.sso.domain"))}" value="${esc(sso ? sso.domain : "")}">
-        <input data-sso-issuer="${esc(tm.id)}" placeholder="${esc(t("team.sso.issuer"))}" value="${esc(sso ? sso.issuer : "")}">
+        <div data-sso-oidc="${esc(tm.id)}"${sso && sso.protocol === "saml" ? " hidden" : ""}>
+        <p class="hint">${esc(t("team.sso.redirect"))} <code>https://bitpull.cloud/auth/sso/callback</code></p>
+        <input data-sso-issuer="${esc(tm.id)}" placeholder="${esc(t("team.sso.issuer"))}" value="${esc(sso && sso.protocol !== "saml" ? sso.issuer : "")}">
         <input data-sso-client="${esc(tm.id)}" placeholder="${esc(t("team.sso.client"))}" value="${esc(sso ? sso.clientId : "")}">
         <input type="password" autocomplete="off" data-sso-secret="${esc(tm.id)}" placeholder="${esc(t(sso ? "team.sso.secret.keep" : "team.sso.secret"))}">
+        </div>
+        <div data-sso-saml="${esc(tm.id)}"${sso && sso.protocol === "saml" ? "" : " hidden"}>
+        <p class="hint">${esc(t("team.sso.saml.sp"))}<br>Entity ID: <code>https://bitpull.cloud/auth/sso/saml/metadata</code><br>ACS (HTTP-POST): <code>https://bitpull.cloud/auth/sso/saml/acs</code></p>
+        <input data-sso-entity="${esc(tm.id)}" placeholder="${esc(t("team.sso.saml.entity"))}" value="${esc(sso && sso.protocol === "saml" ? sso.issuer : "")}">
+        <input data-sso-entry="${esc(tm.id)}" placeholder="${esc(t("team.sso.saml.entry"))}" value="${esc(sso && sso.samlEntryPoint ? sso.samlEntryPoint : "")}">
+        <textarea rows="4" data-sso-cert="${esc(tm.id)}" placeholder="${esc(t(sso && sso.protocol === "saml" ? "team.sso.saml.cert.keep" : "team.sso.saml.cert"))}"></textarea>
+        </div>
         <div class="row"><button class="secondary" data-sso-save="${esc(tm.id)}" data-tip="tip.team.sso.save">${esc(t("team.sso.save"))}</button>${sso ? `<button class="secondary" data-sso-remove="${esc(tm.id)}" data-tip="tip.team.sso.remove">${esc(t("team.sso.remove"))}</button>` : ""}</div>
         ${sso && !sso.verified ? `<p>${esc(t("team.sso.txt"))}</p><p><code>${esc(sso.txtName)}</code> TXT <code>${esc(sso.txtValue)}</code></p><div class="row"><button data-sso-verify="${esc(tm.id)}" data-tip="tip.team.sso.verify">${esc(t("team.sso.verify"))}</button></div>` : ""}
         ${sso && sso.verified ? `<p class="status">${esc(t("team.sso.ready", { domain: sso.domain }))}</p>
@@ -2129,6 +2236,10 @@ async function renderTeams(s) {
       <summary data-tip="tip.team.card"><strong>${esc(tm.name)}</strong> <span class="hint">· ${esc(t("team.summary", { people: tm.members.length, on: online.length }))}</span></summary>
       <p class="status">${esc(t(tm.private ? "team.private.on" : "team.lending.always"))}</p>
       ${tm.owner && teamCopies.some((g) => g.teamId === tm.id && !g.model.startsWith("group:custom:")) ? `<div class="row"><button class="secondary" data-team-private="${esc(tm.id)}" data-tip="tip.team.private">${esc(t(tm.private ? "mygroup.public" : "mygroup.private"))}</button></div>` : ""}
+      ${tm.owner && teamCopies.find((g) => g.teamId === tm.id) ? readyHtml(teamCopies.find((g) => g.teamId === tm.id)) : ""}
+      <details class="tm-memory" data-team-memory-box="${esc(tm.id)}"><summary data-tip="tip.tm.memory">${esc(t("tm.memory.title"))}</summary><p class="hint">${esc(t("tm.memory.hint"))}</p><div data-team-memory-list="${esc(tm.id)}"></div><div class="row"><input class="wide" maxlength="500" data-team-memory-input="${esc(tm.id)}" placeholder="${esc(t("tm.memory.ph"))}"><button class="secondary" data-team-memory-add="${esc(tm.id)}" data-tip="tip.tm.memory.add">${esc(t("tm.memory.add"))}</button></div></details>
+      ${tm.owner || tm.role === "admin" ? `<div class="row"><label><input type="checkbox" data-team-reserve="${esc(tm.id)}" data-tip="tip.team.reserve"${tm.reserveCopy ? " checked" : ""}> ${esc(t("team.reserve"))}</label></div><p class="hint">${esc(t("team.reserve.hint"))}</p>` : ""}
+      ${tm.owner || tm.role === "admin" ? `<div class="row"><button class="secondary" data-team-egress="${esc(tm.id)}" data-tip="tip.team.egress">${esc(t("team.egress"))}</button></div>` : ""}
       <h4>${esc(t("team.invites"))}</h4>
       <ul class="list">${invites || `<li><span class="hint">${esc(t("team.invites.none"))}</span></li>`}</ul>
       <div class="row"><button class="secondary" data-team-invite="${esc(tm.id)}" data-tip="tip.team.invite.new">${esc(t("team.invite.new"))}</button></div>
@@ -2201,6 +2312,11 @@ $("team-list").addEventListener("click", (e) => {
   const card = el.closest("[data-team-card]");
   const field = (attr) => card && card.querySelector(`[${attr}]`);
   if (d.teamRulesSave) return teamAct(el, () => api("/api/teams/rules", { team: d.teamRulesSave, instructions: field("data-team-rules-text").value, privacy: field("data-team-privacy").checked }), t("team.rules.saved"));
+  if (d.ssoSave && field("data-sso-proto").value === "saml") return teamAct(el, async () => {
+    const r = await api("/api/teams/sso/save-saml", { team: d.ssoSave, domain: field("data-sso-domain").value.trim(), idpEntityId: field("data-sso-entity").value.trim(), entryPoint: field("data-sso-entry").value.trim(), certificate: field("data-sso-cert").value.trim() });
+    teamSso[d.ssoSave] = r.sso;
+    teamHtml = "";
+  }, t("team.sso.saved"));
   if (d.ssoSave) return teamAct(el, async () => {
     const secret = field("data-sso-secret").value.trim();
     const r = await api("/api/teams/sso/save", { team: d.ssoSave, domain: field("data-sso-domain").value.trim(), issuer: field("data-sso-issuer").value.trim(), clientId: field("data-sso-client").value.trim(), ...(secret ? { clientSecret: secret } : {}) });
@@ -2225,6 +2341,22 @@ $("team-list").addEventListener("click", (e) => {
     });
   }
   if (d.ssoRemove) return teamAct(el, async () => { await api("/api/teams/sso/remove", { team: d.ssoRemove }); teamSso[d.ssoRemove] = null; teamHtml = ""; });
+  if (d.teamMemoryAdd) return teamAct(el, async () => {
+    const input = document.querySelector(`[data-team-memory-input="${CSS.escape(d.teamMemoryAdd)}"]`);
+    if (!input.value.trim()) return;
+    await api("/api/teams/memory/add", { team: d.teamMemoryAdd, text: input.value.trim() });
+    input.value = "";
+    await drawTeamMemory(d.teamMemoryAdd);
+  });
+  if (d.tmApprove) return teamAct(el, async () => { await api("/api/teams/memory/approve", { team: d.tmTeam, id: d.tmApprove }); await drawTeamMemory(d.tmTeam); });
+  if (d.tmRemove) return teamAct(el, async () => { await api("/api/teams/memory/remove", { team: d.tmTeam, id: d.tmRemove }); await drawTeamMemory(d.tmTeam); });
+  if (d.teamEgress) return teamAct(el, async () => {
+    const r = await api("/api/teams/egress", { team: d.teamEgress, month: new Date().toISOString().slice(0, 7) });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }));
+    a.download = `bitpull-group-egress-${r.report.month}.json`;
+    a.click();
+  });
   if (d.teamStop) return teamAct(el, () => api("/api/groups/stop", { id: d.teamStop }));
   if (d.teamPrivate) {
     const copy = teamCopies.find((g) => g.teamId === d.teamPrivate && !g.model.startsWith("group:custom:"));
@@ -3323,6 +3455,7 @@ $("vv-create").addEventListener("click", () => act($("vv-create"), $("vv-new-msg
     brief: $("vv-brief").value.trim(),
     seconds: Number($("vv-seconds").value),
     quality: $("vv-quality").value,
+    fps: Number($("vv-fps").value) || 24,
     ...($("vv-aspect").value === "custom" ? { width: Number($("vv-w").value), height: Number($("vv-h").value) } : { aspect: $("vv-aspect").value }),
     references: vv.picked.filter((p) => p.kind === "image").map((p) => ({ mediaId: p.mediaId, role: p.role })),
     sounds: vv.picked.filter((p) => p.kind === "audio").map((p) => ({ mediaId: p.mediaId, role: p.role, startSec: p.startSec, volume: p.volume })),
@@ -3410,6 +3543,8 @@ async function drawVideo(quiet) {
       : run.state === "assembling" ? t("video.state.assembling")
       : t("video.state.rendering", { list: `${Math.min(100, Math.round((100 * run.shots.reduce((n, s) => n + (s.framesDone || 0), 0)) / Math.max(1, run.shots.reduce((n, s) => n + (s.frames || 0), 0))))}%` })
     : f.shots.length ? t("video.state.shots", { n: f.shots.length }) : t("video.state.empty");
+  // Drawn again only when the film changed, so edits not yet saved stay while the page refreshes.
+  if (vvTl.key !== `${vv.current}|${f.updated}`) { vvTl.key = `${vv.current}|${f.updated}`; drawTimeline(f); }
   if (quiet && document.activeElement && document.activeElement.closest && document.activeElement.closest("#vv-shots")) return;
   const box = $("vv-shots");
   box.innerHTML = "";
@@ -3440,6 +3575,54 @@ async function drawVideo(quiet) {
     box.append(card);
   }
 }
+// Basic timeline (2026-12-11): order, keep, cuts and dissolves; preview with the shots' stills; saved, then "Make the video".
+const vvTl = { film: null, items: [] };
+function drawTimeline(f) {
+  vvTl.film = f;
+  const order = f.timeline?.length ? f.timeline : f.shots.map((s) => ({ shot: s.id }));
+  const kept = new Set(order.map((i) => i.shot));
+  vvTl.items = [...order.map((i) => ({ ...i, keep: true })), ...f.shots.filter((s) => !kept.has(s.id)).map((s) => ({ shot: s.id, keep: false }))];
+  const list = $("vv-tl-list");
+  list.innerHTML = "";
+  vvTl.items.forEach((it, n) => {
+    const shot = f.shots.find((s) => s.id === it.shot);
+    const row = document.createElement("div");
+    row.className = "vv-row";
+    row.innerHTML = `<label><input type="checkbox" data-k="keep" data-tip="tip.video.tl.keep" ${it.keep ? "checked" : ""}> ${esc(shot?.title || it.shot)}</label>
+      <button type="button" class="secondary" data-up data-tip="tip.video.tl.up" aria-label="${esc(t("video.tl.up"))}">↑</button><button type="button" class="secondary" data-down data-tip="tip.video.tl.down" aria-label="${esc(t("video.tl.down"))}">↓</button>
+      <label>${esc(t("video.tl.cutStart"))} <input type="number" min="0" step="0.1" style="width:5em" data-k="cutStart" value="${it.cutStart ?? 0}"></label>
+      <label>${esc(t("video.tl.cutEnd"))} <input type="number" min="0" step="0.1" style="width:5em" data-k="cutEnd" value="${it.cutEnd ?? 0}"></label>
+      <label>${esc(t("video.tl.fade"))} <input type="number" min="0" max="5" step="0.1" style="width:5em" data-k="fade" value="${it.fade ?? 0}"></label>`;
+    row.querySelectorAll("[data-k]").forEach((i) => i.addEventListener("change", () => { it[i.dataset.k] = i.type === "checkbox" ? i.checked : Number(i.value) || 0; }));
+    const move = (d) => { const j = n + d; if (j < 0 || j >= vvTl.items.length) return; [vvTl.items[n], vvTl.items[j]] = [vvTl.items[j], vvTl.items[n]]; vvTl.film.timeline = vvTl.items.filter((x) => x.keep); drawTimeline({ ...vvTl.film, timeline: vvTl.items.filter((x) => x.keep).map(({ keep, ...x }) => x) }); };
+    row.querySelector("[data-up]").addEventListener("click", () => move(-1));
+    row.querySelector("[data-down]").addEventListener("click", () => move(1));
+    list.append(row);
+  });
+}
+$("vv-tl-save").addEventListener("click", () => act($("vv-tl-save"), $("vv-d-msg"), async () => {
+  const timeline = vvTl.items.filter((x) => x.keep).map(({ keep, ...x }) => x);
+  if (!timeline.length) throw new Error("timeline_empty");
+  await api("/api/video/timeline", { folder: vv.current, timeline });
+}, t("video.tl.saved")));
+$("vv-tl-reset").addEventListener("click", () => act($("vv-tl-reset"), $("vv-d-msg"), async () => { const r = await api("/api/video/timeline", { folder: vv.current, timeline: null }); drawTimeline(r.film); }, t("video.tl.saved")));
+$("vv-tl-play").addEventListener("click", async () => {
+  const f = vvTl.film;
+  if (!f) return;
+  $("vv-tl-view").hidden = false;
+  const img = $("vv-tl-img");
+  for (const it of vvTl.items.filter((x) => x.keep)) {
+    const shot = f.shots.find((s) => s.id === it.shot);
+    if (!shot?.preview) continue;
+    img.style.opacity = "0";
+    await new Promise((r) => setTimeout(r, Math.max(150, (it.fade || 0) * 500)));
+    img.src = (await vvUrl(`${vv.current}/${shot.preview}`)) || "";
+    img.style.opacity = "1";
+    const secs = Math.max(0.5, (shot.seconds || 2) - (it.cutStart || 0) - (it.cutEnd || 0));
+    await new Promise((r) => setTimeout(r, Math.min(4000, secs * 1000)));
+  }
+  $("vv-tl-view").hidden = true;
+});
 /** A change: to the Video page's chat when the video is made here, otherwise to Projects. The person sees only their words. */
 async function vvChange(c, text) {
   if (vvStudio && vvStudio.started()) return vvStudio.send(`${text}\n\nIMPORTANT: this person is not technical. Details for you:\n${c.prompt}`);
@@ -4235,6 +4418,42 @@ window.addEventListener("scroll", hideTip, { passive: true });
   }
   if (local) follow();
 })();
+
+// Quiet lending (2026-12-11): calibration, limits and a "Quiet lending" note while the computer stays cool.
+async function loadQuiet() {
+  const box = document.getElementById("quiet-box");
+  if (!box) return;
+  const r = await api("/api/lending/quiet").catch(() => null);
+  if (!r) return;
+  document.getElementById("quiet-on").checked = !!r.quiet.on;
+  const temps = [r.temps.cpuC !== null ? t("quiet.cpu", { c: r.temps.cpuC, max: r.quiet.cpuMaxC ?? "—" }) : "", r.temps.gpuC !== null ? t("quiet.gpu", { c: r.temps.gpuC, max: r.quiet.gpuMaxC ?? "—" }) : "", r.temps.macHot !== null ? t(r.temps.macHot ? "quiet.mac.hot" : "quiet.mac.cool") : ""].filter(Boolean).join(" · ");
+  document.getElementById("quiet-state").textContent = [r.silent ? t("quiet.silent") : r.quiet.on ? t("lend.reason.too_warm") : "", temps || t("quiet.notemps"), r.quiet.calibratedAt ? "" : t("quiet.notcalibrated")].filter(Boolean).join(" — ");
+}
+document.getElementById("quiet-on")?.addEventListener("change", async (e) => {
+  const r = await api("/api/lending/quiet", { on: e.target.checked }).catch(() => null);
+  if (r && e.target.checked && !r.powerLimited && r.hasNvidia !== false) document.getElementById("quiet-state").textContent = t("quiet.nopower");
+  if (e.target.checked && !r?.quiet.calibratedAt) document.getElementById("quiet-calibrate").click();
+  else loadQuiet();
+});
+document.getElementById("quiet-calibrate")?.addEventListener("click", async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  document.getElementById("quiet-state").textContent = t("quiet.calibrating");
+  await api("/api/lending/quiet/calibrate", {}).catch(() => null);
+  b.disabled = false;
+  loadQuiet();
+});
+loadQuiet();
+
+// A shared group's reserve copy (2026-12-11).
+document.addEventListener("change", async (e) => {
+  const box = e.target.closest && e.target.closest("[data-team-reserve]");
+  if (!box) return;
+  box.disabled = true;
+  try { await api("/api/teams/reserve", { team: box.dataset.teamReserve, on: box.checked }); }
+  catch { box.checked = !box.checked; }
+  box.disabled = false;
+});
 </script>
 </body>
 </html>

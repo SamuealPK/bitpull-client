@@ -1,3 +1,4 @@
+import { markPng } from "./aimark.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -205,7 +206,7 @@ export async function chatTurn(ctx: AgentContext, body: unknown) {
   if (t.paid) {
     if (t.task === "image") {
       const r = await ctx.client.aiImages({ model: t.model, prompt: last });
-      return { model: t.model, content: "", cost: r.cost, media: r.images.map((b) => `data:image/png;base64,${b}`) };
+      return { model: t.model, content: "", cost: r.cost, media: r.images.map((b) => `data:image/png;base64,${markPng(Buffer.from(b, "base64")).toString("base64")}`) };
     }
     const r = await ctx.client.aiChat({ model: t.model, system: t.system, messages: t.messages });
     return { model: t.model, content: r.content, cost: r.cost };

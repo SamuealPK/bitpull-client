@@ -69,6 +69,10 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
   bitpull chat [model]            talk to a model: your own computers first, then the network's;
                                   "bitpull chat kimi", -p "question" for one answer, --mine for your computers only,
                                   or pipe text in: cat log.txt | bitpull chat -p "what went wrong?"
+  bitpull remote ssh user@host:/path   a server's folder for Projects (sshfs); "remote devcontainer on|off" for dev containers
+  bitpull blender [--sandbox] …   Blender for a video's folder (in the sandbox when it uses resources made by others)
+  bitpull acp                     the agent of Projects inside JetBrains IDEs, Zed and other editors
+                                  (Agent Client Protocol; BITPULL_ACP_MODEL, BITPULL_ACP_MODE)
   bitpull code [request]          the agent of Projects on the folder you are in (--model <name>,
                                   --mode ask|edits|auto|plan); it asks you before changing files or running commands
   bitpull code -p "request"       the same without a terminal (scripts, CI): files change with --mode edits/auto,
@@ -514,6 +518,13 @@ async function main(argv: string[]): Promise<void> {
       });
       process.exit(0);
     }
+    case "acp": {
+      // BitPull's agent in JetBrains IDEs, Zed and other editors (Agent Client Protocol, 2026-12-11).
+      requireLogin(cfg);
+      const { runAcp } = await import("./acp.js");
+      await runAcp(cfg, ctx);
+      process.exit(0);
+    }
     case "code": {
       requireLogin(cfg);
       const words = [arg, ...rest].filter((x): x is string => x !== undefined);
@@ -649,7 +660,16 @@ async function main(argv: string[]): Promise<void> {
       if (cmd === "login" && (!arg || arg === "--device")) return deviceLogin(cfg, rest[0] === "--via" ? rest[1] : undefined);
       if (!arg) throw new Error(`Usage: bitpull ${cmd} <email>`);
       const pw = await askPassword();
-      const { token } = cmd === "register" ? await ctx.client.register(arg, pw) : await ctx.client.login(arg, pw);
+      let token: string;
+      try {
+        ({ token } = cmd === "register" ? await ctx.client.register(arg, pw) : await ctx.client.login(arg, pw));
+      } catch (err) {
+        // Two-step verification is on: the code is asked on the website, which then approves this computer.
+        if (!/second_factor_required/.test(String((err as Error).message))) throw err;
+        if (process.env.BITPULL_PASSWORD) throw new Error("second_factor_required: this account uses two-step verification. Sign in with the browser.");
+        console.log("This account uses two-step verification: finish the login in the browser.");
+        return deviceLogin(cfg);
+      }
       cfg.token = token;
       await saveConfig(cfg);
       console.log(cmd === "register" ? "Account created, logged in. You received 10 welcome credits." : "Logged in.");
@@ -873,6 +893,30 @@ async function main(argv: string[]): Promise<void> {
       }
       throw new Error("Usage: bitpull job status <id> [--save <folder>]   ·   bitpull job cancel <id>…");
     }
+    case "remote": {
+      // Remote development (2026-12-11): bitpull remote ssh user@host:/path · bitpull remote devcontainer on|off
+      const rd = await import("./remotedev.js");
+      if (arg === "ssh" && rest[0]) {
+        const local = await rd.mountSsh(rest[0]);
+        console.log(`Mounted at ${local}. Open this folder in Projects: the agent's commands run on the server.`);
+        return;
+      }
+      if (arg === "devcontainer" && (rest[0] === "on" || rest[0] === "off")) {
+        await rd.setDevcontainer(process.cwd(), rest[0] === "on");
+        console.log(rest[0] === "on" ? "Commands of this project now run in its dev container." : "Commands of this project run on this computer again.");
+        return;
+      }
+      throw new Error("Usage: bitpull remote ssh user@host:/path   ·   bitpull remote devcontainer on|off (inside the project). WSL folders (\\\\wsl$\\…) need nothing.");
+    }
+    case "blender": {
+      // Blender for a video's folder; inside the sandbox when it uses resources made by others (2026-12-11).
+      const all = [arg, ...rest].filter((x): x is string => typeof x === "string");
+      const sandbox = all[0] === "--sandbox";
+      const args = (sandbox ? all.slice(1) : all).filter((x, i, a) => !(i === 0 && x === "--" && a.length > 1));
+      const { runBlender } = await import("./blenderbox.js");
+      process.exitCode = await runBlender(args, { sandbox });
+      return;
+    }
     case "render": {
       const positiveNumber = (v: string, name: string) => {
         const n = Number(v);
@@ -1018,7 +1062,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-const COMMANDS = ["allow", "ask", "balance", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
+const COMMANDS = ["acp", "allow", "ask", "balance", "blender", "remote", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
 
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync, statSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,15 @@ const exec = promisify(execFile);
  * - gvisor: gVisor on Docker (Linux) — user-space kernel between the job and the host.
  * - docker: plain Docker — on macOS and Windows it already runs inside a VM shared by all jobs.
  */
-export type Runtime = "apple" | "kata" | "gvisor" | "docker";
+export type Runtime = "apple" | "kata" | "gvisor" | "docker" | "podman";
+
+/**
+ * The container command: Docker, or Podman where Docker is not installed (gap analysis, 2026-12-11). Docker Desktop is
+ * free only below 250 employees and $10M revenue; Podman (Apache 2.0) is free for everyone and takes the same commands,
+ * so offices can lend without a Docker licence. Chosen once by availableRuntimes().
+ */
+let containerExe = "docker";
+export const dockerExe = () => containerExe;
 export type Isolation = "vm" | "container";
 
 export interface Sandbox {
@@ -76,12 +85,67 @@ let gpuCheck: { at: number; key: string; ok: boolean } | null = null;
  * declares a card would otherwise take GPU jobs and fail them. Checked with a tiny container that looks for the
  * card's device (/dev/nvidiactl on Linux, /dev/dxg under WSL2 on Windows), at most once an hour.
  */
-export async function containerGpuWorks(sb: Sandbox | null, gpu: string, run: (args: string[]) => Promise<unknown> = (args) => promisify(execFile)("docker", args, { timeout: 120_000, windowsHide: true })): Promise<boolean> {
+/** The first NVIDIA Container Toolkit that fixes CVE-2025-23266 (a three-line image escapes the container). */
+export const MIN_NVIDIA_TOOLKIT = "1.17.8";
+const newer = (a: string, b: string) => {
+  const x = a.split(".").map(Number), y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return true;
+};
+/** Whether a version is at least the given one (x.y.z). */
+export const atLeast = (version: string, min: string) => newer(version, min);
+/**
+ * The NVIDIA Container Toolkit installed on Linux (nvidia-ctk or nvidia-container-cli), or null when not found.
+ * Windows and macOS: Docker Desktop brings its own, so null too.
+ */
+export async function nvidiaToolkitVersion(run: (cmd: string, args: string[]) => Promise<{ stdout: string }> = (cmd, args) => promisify(execFile)(cmd, args, { timeout: 10_000 })): Promise<string | null> {
+  if (process.platform !== "linux") return null;
+  for (const [cmd, args] of [["nvidia-ctk", ["--version"]], ["nvidia-container-cli", ["--version"]]] as const) {
+    const out = await run(cmd, [...args]).then((r) => r.stdout, () => "");
+    const m = /(\d+\.\d+\.\d+)/.exec(out);
+    if (m) return m[1]!;
+  }
+  return null;
+}
+/** Set when the last GPU check refused the card because the toolkit is too old (shown by the doctor and the panel). */
+export let gpuToolkitTooOld: string | null = null;
+
+/**
+ * AMD graphics cards on Linux (gap analysis, 2026-12-11): ROCm gives containers the card through /dev/kfd and
+ * /dev/dri, with the groups that own them, instead of --gpus. Renders then use BitPull's Blender image with the HIP
+ * runtime (tag "-rocm"). Windows and macOS cannot pass an AMD card to a Linux container.
+ */
+export const amdGpu = (os = platform(), has = existsSync) => os === "linux" && has("/dev/kfd") && !has("/dev/nvidiactl");
+export function gpuDeviceArgs(amd = amdGpu()): string[] {
+  if (!amd) return ["--gpus", "all"];
+  const gids = new Set<number>();
+  for (const d of ["/dev/kfd", "/dev/dri/renderD128"]) {
+    try {
+      gids.add(statSync(d).gid);
+    } catch {
+      /* not there */
+    }
+  }
+  return ["--device", "/dev/kfd", "--device", "/dev/dri", ...[...gids].flatMap((g) => ["--group-add", String(g)])];
+}
+/** BitPull's Blender image with AMD's HIP runtime, for AMD cards. */
+export const rocmImage = (image: string) => (image.startsWith(`${BLENDER_IMAGE_REPO}:`) && !image.endsWith("-rocm") && !image.includes("@") ? `${image}-rocm` : image);
+
+export async function containerGpuWorks(sb: Sandbox | null, gpu: string, run: (args: string[]) => Promise<unknown> = (args) => promisify(execFile)(dockerExe(), args, { timeout: 120_000, windowsHide: true })): Promise<boolean> {
   if (!sb || gpu === "none") return false;
   if (sb.cli !== "docker" || sb.runtime === "kata") return false;
   const key = `${sb.runtime}:${gpu}`;
   if (gpuCheck && gpuCheck.key === key && Date.now() - gpuCheck.at < (gpuCheck.ok ? 3600_000 : 600_000)) return gpuCheck.ok;
-  const ok = await run(["run", "--rm", ...(sb.runtime === "gvisor" ? ["--runtime", "runsc"] : []), "--network", "none", "--gpus", "all", PROBE_IMAGE, "sh", "-c", "test -e /dev/nvidiactl || test -e /dev/dxg"]).then(
+  // Gap analysis, 2026-12-11: with a toolkit older than 1.17.8 a job's image could take over this computer, so the
+  // card is not offered to jobs until it is updated. No other cost: one version check an hour.
+  const toolkit = await nvidiaToolkitVersion();
+  gpuToolkitTooOld = toolkit && !atLeast(toolkit, MIN_NVIDIA_TOOLKIT) ? toolkit : null;
+  if (gpuToolkitTooOld) {
+    gpuCheck = { at: Date.now(), key, ok: false };
+    return false;
+  }
+  const amd = amdGpu();
+  const ok = await run(["run", "--rm", ...(sb.runtime === "gvisor" ? ["--runtime", "runsc"] : []), "--network", "none", ...gpuDeviceArgs(amd), PROBE_IMAGE, "sh", "-c", amd ? "test -e /dev/kfd" : "test -e /dev/nvidiactl || test -e /dev/dxg"]).then(
     () => true,
     () => false,
   );
@@ -140,10 +204,10 @@ export function sandboxArgs(sb: Sandbox, name: string, workdir: string, spec: Sa
     "--user", "65534:65534",
     "-v", `${workdir}:/work:rw`,
     "-w", "/work",
-    ...(spec.gpu !== "none" ? ["--gpus", "all"] : []),
+    ...(spec.gpu !== "none" ? gpuDeviceArgs() : []),
     ...imageOptions(spec),
     "--",
-    spec.image,
+    spec.gpu !== "none" && amdGpu() ? rocmImage(spec.image) : spec.image,
     ...spec.command,
   ];
 }
@@ -222,7 +286,7 @@ async function ok(cmd: string, args: string[], timeout = 5000): Promise<string |
 }
 
 /** On Linux: whether plain Docker runs jobs on this computer's own kernel with root's power (not rootless, no VM). */
-export async function linuxSharedKernel(os = platform(), read = (args: string[]) => ok("docker", args)): Promise<{ sharedKernel?: true }> {
+export async function linuxSharedKernel(os = platform(), read = (args: string[]) => ok(dockerExe(), args)): Promise<{ sharedKernel?: true }> {
   if (os !== "linux") return {};
   const info = (await read(["info", "--format", "{{json .SecurityOptions}} {{.OperatingSystem}}"])) ?? "";
   if (/rootless/i.test(info) || /Docker Desktop/i.test(info)) return {};
@@ -235,9 +299,18 @@ export async function availableRuntimes(): Promise<Sandbox[]> {
   if (platform() === "darwin" && (await ok("container", ["system", "status"])) !== null) out.push({ runtime: "apple", isolation: "vm", cli: "container" });
   const info = await ok("docker", ["info", "--format", "{{json .Runtimes}}"]);
   if (info !== null) {
+    containerExe = "docker";
     if (/kata/.test(info)) out.push({ runtime: "kata", isolation: "vm", cli: "docker" });
     if (/runsc/.test(info)) out.push({ runtime: "gvisor", isolation: "container", cli: "docker" });
     out.push({ runtime: "docker", isolation: "container", cli: "docker", ...(await linuxSharedKernel()) });
+    return out;
+  }
+  // No Docker: Podman, with the same commands. Rootless Podman (its default) keeps jobs off the computer's kernel
+  // privileges like rootless Docker; on Windows and macOS it runs in its own virtual machine.
+  const rootless = await ok("podman", ["info", "--format", "{{.Host.Security.Rootless}}"]);
+  if (rootless !== null) {
+    containerExe = "podman";
+    out.push({ runtime: "podman", isolation: "container", cli: "docker", ...(platform() === "linux" && !/true/.test(rootless) ? { sharedKernel: true as const } : {}) });
   }
   return out;
 }
@@ -316,7 +389,7 @@ export async function ensureImage(sb: Sandbox, image: string, timeoutMs = 600_00
 /** The system a local image is made for, like linux/amd64; null when unknown. */
 async function dockerImagePlatform(ref: string): Promise<string | null> {
   try {
-    const { stdout } = await exec("docker", ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "--", ref], { timeout: 20_000, windowsHide: true });
+    const { stdout } = await exec(dockerExe(), ["image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", "--", ref], { timeout: 20_000, windowsHide: true });
     return stdout.trim() || null;
   } catch {
     return null;
@@ -349,7 +422,7 @@ let dockerMemoryCache: { at: number; mb: number | null } | null = null;
 export async function dockerMemoryMb(read?: () => Promise<string | null>): Promise<number | null> {
   // Asked on every heartbeat: Docker's answer is kept two minutes (it changes only when Docker restarts).
   if (!read && dockerMemoryCache && Date.now() - dockerMemoryCache.at < 120_000) return dockerMemoryCache.mb;
-  const bytes = Number(String((await (read ?? (() => ok("docker", ["info", "--format", "{{.MemTotal}}"], 15_000)))()) ?? "").trim());
+  const bytes = Number(String((await (read ?? (() => ok(dockerExe(), ["info", "--format", "{{.MemTotal}}"], 15_000)))()) ?? "").trim());
   const mb = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes / 1024 / 1024) : null;
   if (!read) dockerMemoryCache = { at: Date.now(), mb };
   return mb;
@@ -357,13 +430,13 @@ export async function dockerMemoryMb(read?: () => Promise<string | null>): Promi
 
 /** Whether the kernel stopped a job's container because it used all its memory. */
 export async function dockerOomKilled(name: string): Promise<boolean> {
-  const out = await ok("docker", ["inspect", "--format", "{{.State.OOMKilled}}", name], 20_000);
+  const out = await ok(dockerExe(), ["inspect", "--format", "{{.State.OOMKilled}}", name], 20_000);
   return String(out ?? "").trim() === "true";
 }
 
 async function dockerImageId(image: string): Promise<string | null> {
   try {
-    const { stdout } = await exec("docker", ["image", "inspect", "--format", "{{.Id}}", "--", image], { timeout: 20_000, windowsHide: true });
+    const { stdout } = await exec(dockerExe(), ["image", "inspect", "--format", "{{.Id}}", "--", image], { timeout: 20_000, windowsHide: true });
     const id = stdout.trim();
     return /^sha256:[0-9a-f]{64}$/.test(id) ? id : null;
   } catch {
@@ -451,7 +524,7 @@ async function pullWatchingDisk(args: string[], timeoutMs: number): Promise<void
     });
   }, 5000);
   try {
-    await exec("docker", args, { timeout: timeoutMs, windowsHide: true, signal: stop.signal });
+    await exec(dockerExe(), args, { timeout: timeoutMs, windowsHide: true, signal: stop.signal });
   } catch (err) {
     throw stop.signal.aborted ? new Error("the disk of this computer is almost full") : err;
   } finally {
@@ -500,7 +573,7 @@ export function imagesToForget(list: string[], image: string, lowDisk: boolean):
  * Its id is recorded only after an anonymous download (`anonymous`), the only kind other people's jobs may use.
  */
 async function keepPulledImage(image: string, anonymous = true): Promise<{ ok: true } | { ok: false; error: string }> {
-  const remove = (name: string) => exec("docker", ["image", "rm", "--", name], { timeout: 60_000, windowsHide: true }).catch(() => undefined);
+  const remove = (name: string) => exec(dockerExe(), ["image", "rm", "--", name], { timeout: 60_000, windowsHide: true }).catch(() => undefined);
   const free = await freeDiskBytes();
   if (free !== null && free < MIN_FREE_DISK_BYTES) {
     await remove(image);
@@ -517,7 +590,7 @@ async function keepPulledImage(image: string, anonymous = true): Promise<{ ok: t
 /** True when Docker's saved login for Docker Hub is broken (pulls work only anonymously). */
 export async function dockerLoginBroken(): Promise<boolean> {
   try {
-    await exec("docker", ["pull", "--quiet", PROBE_IMAGE], { timeout: 120_000, windowsHide: true });
+    await exec(dockerExe(), ["pull", "--quiet", PROBE_IMAGE], { timeout: 120_000, windowsHide: true });
     return false;
   } catch (err) {
     return AUTH_FAILURE.test(String((err as { stderr?: string }).stderr || (err as Error).message));

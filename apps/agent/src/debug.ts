@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -14,12 +14,18 @@ import { ToolError } from "./tools.js";
  * project), breakpoints, stepping, variables, the call stack and a console.
  *   Node.js: started with --inspect-brk, spoken to with its own inspector protocol (Chrome DevTools).
  *   Python: through debugpy's adapter, spoken to with the Debug Adapter Protocol (DAP).
+ *   C and C++ (lldb-dap, part of LLVM), C# (netcoredbg, MIT) and PHP (Xdebug, through the PHP Debug adapter from
+ *   Open VSX) and Java (jdtls with Microsoft's java-debug plugin, its DAP server on a local port): the same DAP,
+ *   from launch.json (gap analysis, 2026-12-11).
  * Everything runs on this computer, in an authorised folder, started only by the person.
  */
 
 export interface LaunchConfig {
   name: string;
-  type: "node" | "python";
+  type: "node" | "python" | "cpp" | "csharp" | "php" | "java";
+  /** Java: the class with main, and the project (from launch.json, else found by jdtls). */
+  mainClass?: string;
+  projectName?: string;
   /** "launch": debug; "run": only run, in the terminal (a command). */
   request: "launch" | "run";
   program?: string;
@@ -108,13 +114,15 @@ export async function configurations(cfg: Config, folderIn: string): Promise<Lau
       const d = parseJsonc(launch) as { configurations?: Record<string, unknown>[] };
       for (const c of d.configurations ?? []) {
         const type = String(c.type ?? "");
-        const kind = /^(node|pwa-node)$/.test(type) ? "node" : /^(python|debugpy)$/.test(type) ? "python" : null;
+        const kind = /^(node|pwa-node)$/.test(type) ? "node" : /^(python|debugpy)$/.test(type) ? "python" : /^(lldb|lldb-dap|cppdbg|cppvsdbg)$/.test(type) ? "cpp" : /^(coreclr|netcoredbg)$/.test(type) ? "csharp" : type === "php" ? "php" : type === "java" ? "java" : null;
         if (!kind || c.request !== "launch") continue;
         out.push({
           name: String(c.name ?? type),
           type: kind,
           request: "launch",
           program: typeof c.program === "string" ? c.program : undefined,
+          mainClass: typeof c.mainClass === "string" ? c.mainClass : undefined,
+          projectName: typeof c.projectName === "string" ? c.projectName : undefined,
           module: typeof c.module === "string" ? c.module : undefined,
           args: Array.isArray(c.args) ? c.args.map(String) : undefined,
           cwd: typeof c.cwd === "string" ? c.cwd : undefined,
@@ -391,6 +399,8 @@ const toPath = (url: string) => {
 // ---- Python: debugpy through the Debug Adapter Protocol -----------------------------------------------
 class DapBackend implements Backend {
   private proc!: ChildProcess;
+  /** Java: the debug server is a TCP port of jdtls, not the adapter's stdin and stdout. */
+  private out: import("node:net").Socket | null = null;
   private seq = 0;
   private buffer = Buffer.alloc(0);
   private pending = new Map<number, { ok: (v: any) => void; ko: (e: Error) => void }>();
@@ -404,16 +414,28 @@ class DapBackend implements Backend {
     if (this.dead) return Promise.reject(new ToolError("debug_ended"));
     const seq = ++this.seq;
     const body = JSON.stringify({ seq, type: "request", command, arguments: args });
-    this.proc.stdin!.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    (this.out ?? this.proc.stdin!).write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
     return new Promise((ok, ko) => this.pending.set(seq, { ok, ko }));
   }
 
   async start(initial: Map<string, number[]>) {
     const c = this.s.config;
     const python = c.runtimeExecutable ?? (process.platform === "win32" ? "python" : "python3");
-    this.proc = spawn(python, ["-m", "debugpy.adapter"], { cwd: this.s.folder, env: cleanEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let java: import("./javadebug.js").JavaSession | null = null;
+    let adapter = { file: python, args: ["-m", "debugpy.adapter"], id: "debugpy" };
+    if (c.type === "java") {
+      java = await (await import("./javadebug.js")).startJavaDebug(this.s.folder, { mainClass: c.mainClass, projectName: c.projectName });
+      this.proc = java.jdtls;
+      const { connect } = await import("node:net");
+      this.out = connect(java.port, "127.0.0.1");
+      await new Promise<void>((ok, ko) => (this.out!.once("connect", ok), this.out!.once("error", ko)));
+      adapter = { file: "", args: [], id: "java" };
+    } else {
+      if (c.type !== "python") adapter = await otherAdapter(c.type);
+      this.proc = spawn(adapter.file, adapter.args, { cwd: this.s.folder, env: cleanEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    }
     let err = "";
-    this.proc.stderr!.on("data", (d: Buffer) => (err += d.toString()));
+    this.proc.stderr?.on("data", (d: Buffer) => (err += d.toString()));
     // The adapter gone (debugpy missing, Python missing): every question waiting gets its answer now.
     const gone = () => {
       this.dead = true;
@@ -423,18 +445,27 @@ class DapBackend implements Backend {
     };
     this.proc.on("exit", gone);
     this.proc.on("error", (e) => ((err += e.message), gone()));
-    this.proc.stdout!.on("data", (d: Buffer) => this.data(d));
+    if (this.out) {
+      this.out.on("data", (d: Buffer) => this.data(d));
+      this.out.on("close", gone);
+    } else this.proc.stdout!.on("data", (d: Buffer) => this.data(d));
     let onInit!: () => void;
     this.initialized = new Promise((r) => (onInit = r));
     this.onInitialized = onInit;
     try {
-      await Promise.race([this.request("initialize", { clientID: "bitpull", adapterID: "debugpy", linesStartAt1: true, columnsStartAt1: true, pathFormat: "path", supportsVariableType: true }), new Promise((_, ko) => setTimeout(() => ko(new Error("timeout")), 15_000))]);
+      await Promise.race([this.request("initialize", { clientID: "bitpull", adapterID: adapter.id, linesStartAt1: true, columnsStartAt1: true, pathFormat: "path", supportsVariableType: true }), new Promise((_, ko) => setTimeout(() => ko(new Error("timeout")), 15_000))]);
     } catch {
       this.proc.kill();
-      throw new ToolError(/No module named '?debugpy/.test(err) ? "debug_needs_debugpy" : /ENOENT/.test(err) ? "debug_needs_python" : `debug_start_failed: ${err.trim().slice(0, 300)}`);
+      throw new ToolError(/No module named '?debugpy/.test(err) ? "debug_needs_debugpy" : /ENOENT/.test(err) ? (c.type === "python" ? "debug_needs_python" : `debug_needs_${c.type}`) : `debug_start_failed: ${err.trim().slice(0, 300)}`);
     }
     const cwd = c.cwd ? subst(c.cwd, this.s.folder) : this.s.folder;
-    const launched = this.request("launch", {
+    const launched = java ? this.request("launch", { ...java.launch, args: (c.args ?? []).map((a) => subst(a, this.s.folder)).join(" "), cwd, env: c.env ?? {}, console: "internalConsole", stopOnEntry: false }) : c.type !== "python" ? this.request("launch", {
+      ...(c.type === "php" ? { port: 9003, ...(c.program ? { program: subst(c.program, this.s.folder), runtimeExecutable: c.runtimeExecutable ?? "php" } : {}) } : { program: subst(c.program ?? "", this.s.folder) }),
+      args: (c.args ?? []).map((a) => subst(a, this.s.folder)),
+      cwd,
+      env: c.env ?? {},
+      ...(c.type === "csharp" ? { stopAtEntry: false } : c.type === "cpp" ? { stopOnEntry: false } : {}),
+    }) : this.request("launch", {
       ...(c.module ? { module: c.module } : { program: subst(c.program ?? "", this.s.folder) }),
       args: (c.args ?? []).map((a) => subst(a, this.s.folder)),
       cwd,
@@ -498,7 +529,7 @@ class DapBackend implements Backend {
     this.s.status = "ended";
     this.s.ended = Date.now();
     this.s.emit({ kind: "ended" });
-    setTimeout(() => this.proc?.kill(), 500);
+    setTimeout(() => (this.out?.destroy(), this.proc?.kill()), 500);
   }
 
   private resumed() {
@@ -561,7 +592,7 @@ export class DebugManager {
     const folder = await authorisedFolder(cfg, String(b.folder ?? ""));
     if (!folder) throw new ToolError("project_folder_not_authorised");
     const c = b.config as LaunchConfig;
-    if (!c || (c.type !== "node" && c.type !== "python") || c.request !== "launch") throw new ToolError("debug_bad_config");
+    if (!c || !["node", "python", "cpp", "csharp", "php", "java"].includes(c.type) || c.request !== "launch") throw new ToolError("debug_bad_config");
     for (const [id, s] of this.sessions) if (s.status === "ended" && Date.now() - s.ended > 60_000) this.sessions.delete(id);
     if ([...this.sessions.values()].filter((s) => s.status !== "ended").length >= MAX_SESSIONS) throw new ToolError("debug_too_many");
     const s = new Session(folder, c);
@@ -631,4 +662,50 @@ export class DebugManager {
   async stopAll() {
     for (const s of this.sessions.values()) if (s.status !== "ended") await s.backend.stop().catch(() => {});
   }
+}
+
+/**
+ * The debug adapter of C/C++, C# and PHP: lldb-dap (or lldb-vscode) from LLVM, netcoredbg, and the PHP Debug
+ * extension's adapter (installed from Open VSX the first time, run with Node.js; PHP needs Xdebug 3 on port 9003).
+ */
+export async function otherAdapter(type: string): Promise<{ file: string; args: string[]; id: string }> {
+  const { toolOnPath } = await import("./toolpath.js");
+  if (type === "cpp") {
+    let file = ["lldb-dap", "lldb-vscode"].find((t) => toolOnPath(t)) ?? null;
+    // macOS: Xcode's command line tools have it, found with xcrun.
+    if (!file && process.platform === "darwin") file = await new Promise<string | null>((r) => execFile("xcrun", ["-f", "lldb-dap"], { timeout: 10_000 }, (e, out) => r(e ? null : String(out).trim() || null)));
+    if (!file) throw new ToolError("debug_needs_cpp");
+    return { file, args: [], id: "lldb-dap" };
+  }
+  if (type === "csharp") {
+    if (!toolOnPath("netcoredbg")) throw new ToolError("debug_needs_csharp");
+    return { file: "netcoredbg", args: ["--interpreter=vscode"], id: "coreclr" };
+  }
+  if (type === "php") {
+    if (!toolOnPath("node")) throw new ToolError("debug_needs_node");
+    return { file: "node", args: [await phpAdapter()], id: "php" };
+  }
+  throw new ToolError("debug_unsupported");
+}
+
+/** The PHP Debug adapter (xdebug.php-debug, MIT) from Open VSX, kept in ~/.bitpull/debug-adapters the first time. */
+async function phpAdapter(): Promise<string> {
+  const { bitpullHome } = await import("./config.js");
+  const { readZip } = await import("./extensions.js");
+  const dir = join(bitpullHome(), "debug-adapters", "php-debug");
+  const script = join(dir, "out", "phpDebug.js");
+  if (await stat(script).then(() => true, () => false)) return script;
+  const meta = (await (await fetch("https://open-vsx.org/api/xdebug/php-debug", { signal: AbortSignal.timeout(30_000) })).json()) as { files?: { download?: string } };
+  const url = meta.files?.download;
+  if (!url?.startsWith("https://")) throw new ToolError("debug_needs_php");
+  const zip = readZip(Buffer.from(await (await fetch(url, { signal: AbortSignal.timeout(120_000) })).arrayBuffer()));
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  for (const [name, data] of zip) {
+    if (!name.startsWith("extension/") || name.includes("..")) continue;
+    const target = join(dir, name.slice("extension/".length));
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, data);
+  }
+  return script;
 }

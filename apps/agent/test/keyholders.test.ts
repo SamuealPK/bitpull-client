@@ -8,8 +8,8 @@ import { answerKeyRequests, MAX_KEY_HOLDERS } from "../src/tools.js";
 describe("who receives a job's key (2026-12-07)", () => {
   it("never more than MAX_KEY_HOLDERS different computers, whatever the server asks", async () => {
     const delivered: string[] = [];
-    const ctx: any = { home: await mkdtemp(join(tmpdir(), "bp-keys-")), config: { nodeId: "me", boxKeys: generateBoxKeys() }, client: { deliverJobKey: async (_job: string, node: string) => void delivered.push(node) } };
     const box = generateBoxKeys().publicKey;
+    const ctx: any = { home: await mkdtemp(join(tmpdir(), "bp-keys-")), config: { nodeId: "me", boxKeys: generateBoxKeys() }, client: { keyLogLookup: async () => [{ seq: 1, key: box, at: "" }], deliverJobKey: async (_job: string, node: string) => void delivered.push(node) } };
     const key = newJobKey();
     const ask = (ids: string[]) => answerKeyRequests(ctx, { id: "11111111-2222-3333-4444-555555555555", keyRequests: ids.map((nodeId) => ({ nodeId, boxKey: box })) } as never, key);
     await ask(["a", "b", "c"]);

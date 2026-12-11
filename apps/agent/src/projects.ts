@@ -1,3 +1,4 @@
+import { teamRulesText } from "./teammemory.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -670,6 +671,8 @@ async function instructions(folder: string): Promise<string[]> {
     out.push(`<instructions from="${from}">\n${t}\n</instructions>`);
   };
   add("the person, for every project", await readFile(join(bitpullHome(), "BITPULL.md"), "utf8").catch(() => ""));
+  // The rules of the person's shared groups (team memory, 2026-12-11).
+  for (const r of await teamRulesText()) add(r.from, r.text);
   for (const name of INSTRUCTION_FILES) {
     const text = await readFile(join(folder, name), "utf8").catch(() => null);
     if (text === null) continue;
@@ -773,7 +776,13 @@ async function runOnComputer(command: string, cwd: string, seconds: number, sign
   });
   if ("installedNode" in prepared && prepared.installedNode) onData(`BitPull uses its own Node.js ${PORTABLE_NODE.version}${prepared.oldNode ? ` (this computer has ${prepared.oldNode}, too old for this project)` : " (none found on this computer)"}.\n`);
   const windows = process.platform === "win32";
-  const child = windows
+  // SSH, WSL or a dev container (2026-12-11): the command runs where the project lives.
+  const { remoteCommand, remoteOf } = await import("./remotedev.js");
+  const remote = remoteCommand(await remoteOf(cwd), cwd, command);
+  if (remote) onData(`(${remote.file === "ssh" ? `on ${remote.args[4]}` : remote.file === "wsl.exe" ? `in WSL ${remote.args[1]}` : "in the dev container"})\n`);
+  const child = remote
+    ? spawn(remote.file, remote.args, { cwd: remote.file === "wsl.exe" ? undefined : cwd, env: { ...cleanEnv(), ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: !windows })
+    : windows
     ? spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command], { cwd, env: { ...cleanEnv(), ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
     : spawn("/bin/sh", ["-c", command], { cwd, env: { ...cleanEnv(), ...extraEnv }, stdio: ["ignore", "pipe", "pipe"], detached: true });
   const kill = () => {
@@ -1054,6 +1063,8 @@ export class ProjectManager {
   }
   private persist: boolean;
   private saveTimers = new Map<string, NodeJS.Timeout>();
+  /** A write of a session's file in progress: closing waits for it, so the file never comes back after (2026-12-10). */
+  private saveWrites = new Map<string, Promise<void>>();
   private model: ProjectModel;
   private pageTimeoutMs: number;
   private commandSeconds: number;
@@ -1848,6 +1859,9 @@ export class ProjectManager {
     // A copy with nothing in it goes away; one with work stays (its branch can still be merged by hand).
     if (s.worktree && !(await worktreeHasWork(s.worktree).catch(() => true))) await removeWorktree(s.folder, s.worktree).catch(() => undefined);
     this.sessions.delete(s.id);
+    clearTimeout(this.saveTimers.get(s.id));
+    this.saveTimers.delete(s.id);
+    await this.saveWrites.get(s.id);
     if (this.persist) await rm(join(savedDir(), `${s.id}.json`), { force: true });
     return { ok: true };
   }
@@ -2008,10 +2022,18 @@ export class ProjectManager {
       await mkdir(savedDir(), { recursive: true, mode: 0o700 });
       const file = join(savedDir(), `${s.id}.json`);
       await writeFile(`${file}.tmp`, JSON.stringify(toSaved(s)), { mode: 0o600 });
+      // Closed meanwhile: nothing to keep.
+      if (!this.sessions.has(s.id)) return void (await rm(`${file}.tmp`, { force: true }));
       await rename(`${file}.tmp`, file);
     };
-    if (now) return void write().catch(() => undefined);
-    const t = setTimeout(() => void write().catch(() => undefined), 1500);
+    const run = () => {
+      const p = (this.saveWrites.get(s.id) ?? Promise.resolve()).then(write).catch(() => undefined);
+      this.saveWrites.set(s.id, p);
+      void p.then(() => { if (this.saveWrites.get(s.id) === p) this.saveWrites.delete(s.id); });
+      return p;
+    };
+    if (now) return void run();
+    const t = setTimeout(() => void run(), 1500);
     t.unref?.();
     this.saveTimers.set(s.id, t);
   }

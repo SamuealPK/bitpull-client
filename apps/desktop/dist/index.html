@@ -110,6 +110,7 @@ function explain(err) {
   if (/invalid_credentials|Invalid email/.test(m)) return t("err.invalid");
   if (/account_suspended/.test(m)) return t("err.suspended");
   if (/use_social_login/.test(m)) return t("err.use_social");
+  if (/second_factor_required/.test(m)) return t("err.two_step");
   if (/denied on the website/.test(m)) return t("err.denied");
   if (/code expired/.test(m)) return t("err.expired");
   if (/too_many_attempts/.test(m)) return t("err.too_many");
@@ -165,7 +166,14 @@ $("form").addEventListener("submit", async (e) => {
   btn.disabled = true;
   $("msg").className = "msg"; $("msg").textContent = t("wait");
   try {
-    await invoke("login", { email: f.email.value, password: f.password.value, register: f.register.checked });
+    try {
+      await invoke("login", { email: f.email.value, password: f.password.value, register: f.register.checked });
+    } catch (err) {
+      // Two-step verification is on: the login goes on in the browser, where the code is asked (2026-12-11).
+      if (!/second_factor_required/.test(String(err))) throw err;
+      $("msg").textContent = t("err.two_step");
+      await invoke("login_browser", { via: "email" });
+    }
     $("msg").textContent = "";
     await open();
   } catch (err) {

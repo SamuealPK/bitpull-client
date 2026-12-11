@@ -12,7 +12,7 @@ import { bitpullHome, type LendingRules } from "./config.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
 import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
-import { BLENDER_IMAGE_REPO, communitySafe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { amdGpu, BLENDER_IMAGE_REPO, communitySafe, rocmImage, dockerExe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
 import { installedBlender } from "./blenderlocal.js";
 import { RENDER_SCRIPT } from "./renderscript.js";
 import { memoryPressure, otherBlenders, ownBlenderPids, smallComputer, swapUsedMb } from "./memguard.js";
@@ -29,7 +29,7 @@ export const KEY_WAIT_MS = 120_000;
 /** Kilobytes used in a folder of a job's Docker volume, measured by a helper with no network. */
 async function volumeKb(volume: string, folder: string): Promise<number | null> {
   try {
-    const { stdout } = await exec("docker", ["run", "--rm", "--network", "none", "--cap-drop", "ALL", "-v", `${volume}:/work:ro`, PROBE_IMAGE, "du", "-sk", folder], { timeout: 30_000, windowsHide: true });
+    const { stdout } = await exec(dockerExe(), ["run", "--rm", "--network", "none", "--cap-drop", "ALL", "-v", `${volume}:/work:ro`, PROBE_IMAGE, "du", "-sk", folder], { timeout: 30_000, windowsHide: true });
     return Number.parseInt(stdout, 10) || 0;
   } catch {
     return null;
@@ -161,6 +161,7 @@ export const restFromCommunity = (ms = MEMORY_REST_MS) => void (communityRestUnt
  * owner's own renders always come, unless the computer itself cannot take them: disk or memory nearly full, another
  * Blender already running on a computer with 16 GB or less).
  */
+let tempCache: { at: number; temps: import("./quiet.js").Temps } | null = null;
 export async function lendingAllowed(rules: LendingRules, now = new Date()): Promise<{ ok: boolean; reason?: string; own: boolean }> {
   // A machine BitPull rents for someone (BitPull in the browser, cloud agents) never lends to others.
   if (process.env.BITPULL_CLOUD_AGENT) return { ok: false, reason: "lending_off", own: false };
@@ -178,6 +179,12 @@ export async function lendingAllowed(rules: LendingRules, now = new Date()): Pro
   if (real && (await ownRenderRunning())) return { ok: false, reason: "own_render", own: true };
   if (!withinHours(rules.hours, now)) return { ok: false, reason: "outside_hours", own: true };
   if (rules.onlyOnAc && (await onAcPower()) === false) return { ok: false, reason: "on_battery", own: true };
+  if (real && rules.quiet?.on) {
+    const { readTemps, tooWarm } = await import("./quiet.js");
+    if (!tempCache || Date.now() - tempCache.at > 30_000) tempCache = { at: Date.now(), temps: await readTemps() };
+    const warm = tooWarm(tempCache.temps, rules.quiet);
+    if (warm) return { ok: false, reason: warm, own: true };
+  }
   if (rules.idleMinutes > 0) {
     const idle = await idleSeconds();
     if (idle !== null && idle < rules.idleMinutes * 60) return { ok: false, reason: "computer_in_use", own: true };
@@ -234,6 +241,8 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     // Image systems it runs (its own, and amd64 with Rosetta on a Mac), and Blender for its owner's renders (2026-12-08).
     ...(rules.containers && sandbox ? { platforms: (await sandboxPlatforms(sandbox).catch(() => [nativePlatform()])) as Capacity["platforms"] } : {}),
     ...(blender ? { nativeBlender: blender.version } : {}),
+    // Group models already on this disk: a group's copy starts here without downloading (2026-12-11).
+    ...(await import("./group.js").then((g) => g.cachedGroupModels()).then((list) => (list.length ? { groupModelsCached: list } : {})).catch(() => ({}))),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
     ...(rules.containers && sandbox && rules.gpu !== "none" ? { containerGpu: await containerGpuWorks(sandbox, rules.gpu) } : {}),
   };
@@ -449,15 +458,15 @@ export async function clearJobLeftovers(docker = true): Promise<void> {
   if (!docker) return;
   const list = async (args: string[]) => {
     try {
-      return (await exec("docker", args, { timeout: 30_000, windowsHide: true })).stdout.split("\n").map((l) => l.trim()).filter((n) => JOB_NAME.test(n));
+      return (await exec(dockerExe(), args, { timeout: 30_000, windowsHide: true })).stdout.split("\n").map((l) => l.trim()).filter((n) => JOB_NAME.test(n));
     } catch {
       return [];
     }
   };
   const containers = await list(["ps", "-a", "--format", "{{.Names}}"]);
-  if (containers.length) await exec("docker", ["rm", "-f", ...containers], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
+  if (containers.length) await exec(dockerExe(), ["rm", "-f", ...containers], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
   const volumes = await list(["volume", "ls", "--format", "{{.Name}}"]);
-  if (volumes.length) await exec("docker", ["volume", "rm", "-f", ...volumes], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
+  if (volumes.length) await exec(dockerExe(), ["volume", "rm", "-f", ...volumes], { timeout: 120_000, windowsHide: true }).catch(() => undefined);
 }
 
 /** A bad image is the requester's fault: it must not lower this computer's reputation. */
@@ -468,14 +477,14 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
   if (!files) return { ok: false, usage: {}, error: "bad input path" };
   const name = `bitpull-${randomBytes(6).toString("hex")}`;
   const volume = `${name}-work`;
-  const docker = (args: string[], timeout = 120_000) => exec("docker", args, { timeout, windowsHide: true });
+  const docker = (args: string[], timeout = 120_000) => exec(dockerExe(), args, { timeout, windowsHide: true });
   let outDir: string | null = null;
   const guard: { dog?: ReturnType<typeof diskWatchdog> } = {};
   try {
     // Downloading the image is not part of the job: it is not billed to the requester.
     // Another person's job runs only a public image downloaded anonymously, by its exact id.
     spec.onPhase?.("pulling_image");
-    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own, platform: spec.platform });
+    const pulled = await ensureImage(sandbox, spec.gpu !== "none" && amdGpu() ? rocmImage(spec.image) : spec.image, undefined, { own: !!spec.own, platform: spec.platform });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
     spec.onPhase?.("starting");
     const probe = await ensureImage(sandbox, PROBE_IMAGE, undefined, { own: true });
@@ -483,7 +492,7 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     await docker(["volume", "create", volume]);
     await docker(dockerCreateArgs(sandbox, name, volume, { ...spec, image: pulled.ref }));
     const tar = tarArchive([{ path: "." }, { path: "out" }, ...[...new Set(files.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"))))].map((d) => ({ path: d })), ...files]);
-    const copied = await runWithInput("docker", ["cp", "-a", "-", `${name}:/work`], tar);
+    const copied = await runWithInput(dockerExe(), ["cp", "-a", "-", `${name}:/work`], tar);
     if (copied.code !== 0) return { ok: false, usage: {}, error: `sandbox_error: ${copied.stderr.trim().slice(0, 300)}` };
     if (spec.fetchLarge && spec.largeFiles?.length) {
       // Large files are fetched next to the job, copied into its volume, and removed from here at once.
@@ -504,10 +513,10 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     const stderr = capped();
     spec.onPhase?.("running");
     const exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn("docker", ["start", "-a", name], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const child = spawn(dockerExe(), ["start", "-a", name], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
       child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
       child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
-      const kill = () => spawn("docker", ["kill", name], { stdio: "ignore", windowsHide: true });
+      const kill = () => spawn(dockerExe(), ["kill", name], { stdio: "ignore", windowsHide: true });
       const timer = setTimeout(kill, spec.timeoutSec * 1000);
       guard.dog = diskWatchdog(kill);
       signal.addEventListener("abort", kill, { once: true });
@@ -567,7 +576,7 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     await chmod(join(workdir, "out"), 0o777);
 
     spec.onPhase?.("pulling_image");
-    const pulled = await ensureImage(sandbox, spec.image, undefined, { own: !!spec.own, platform: spec.platform });
+    const pulled = await ensureImage(sandbox, spec.gpu !== "none" && amdGpu() ? rocmImage(spec.image) : spec.image, undefined, { own: !!spec.own, platform: spec.platform });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
     // Downloading the image is not part of the job: it is not billed to the requester.
     started = Date.now();
@@ -793,7 +802,12 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
           : { ok: false, usage: {}, error: "no_sandbox" };
     } else {
       const limit = job.own ? null : await aiLimitReached(ctx.config.lending.aiLimits);
-      outcome = limit
+      // Pictures for other people: the safety filter runs here, on this computer, before the model starts (2026-12-11).
+      const aiSpec = spec as unknown as AiJob;
+      const unsafe = !job.own && aiSpec.task === "image" ? (await import("./imagesafety.js")).refuseImagePrompt(String(aiSpec.prompt ?? "")) : null;
+      outcome = unsafe
+        ? { ok: false, usage: {}, error: `refused_by_safety_filter: ${unsafe}` }
+        : limit
         ? { ok: false, usage: {}, error: `lender_limit_reached: ${limit}` }
         : await runAiTask(spec as unknown as AiJob, job.timeoutSec, ctx.config.ollamaUrl, signal);
       if (outcome.ok && !job.own) await recordAiUsage((outcome.usage.promptTokens ?? 0) + (outcome.usage.completionTokens ?? 0)).catch(() => undefined);

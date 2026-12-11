@@ -19,7 +19,7 @@ function fullstackFiles(name: string, description: string, python = false): Reco
  * installs by itself (the person approves).
  */
 
-export type SiteTemplate = "static" | "react" | "app" | "mobile" | "fullstack" | "fullstack-python" | "php";
+export type SiteTemplate = "static" | "react" | "vue" | "svelte" | "nextjs" | "astro" | "app" | "mobile" | "fullstack" | "fullstack-python" | "php";
 
 export const SITES_DIR = () => join(homedir(), "BitPull Sites");
 
@@ -146,12 +146,74 @@ h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: 0 0 12px; }
 }
 
 /**
+ * Vue, Svelte, Next.js and Astro (gap analysis, 2026-12-11), besides React: the files of a working start. The agent
+ * runs npm install the first time (serve does it by itself). Next.js and Astro build static sites (out/ and dist/),
+ * so they publish everywhere; Next.js server features need Vercel.
+ */
+const FW_GUIDE = (name: string, description: string, fw: "vue" | "svelte" | "nextjs" | "astro") => `# ${name}
+
+${description ? `What the person wants: ${description}\n` : ""}
+This is a website made with BitPull: ${{ vue: "Vite + Vue 3 (single-file components in src/)", svelte: "Vite + Svelte 5 (components in src/)", nextjs: "Next.js (App Router, pages in app/), exported as a static site", astro: "Astro (pages in src/pages/, components in src/components/), built as a static site" }[fw]}. Guidance for the AI agent working on it:
+
+- Start: the serve action with no command (it runs npm install and \`npm run dev\`). Check every change in the preview: look, fix the errors it shows, try buttons and forms, take a screenshot to judge the design.
+- Build: \`npm run build\` writes the site to \`${fw === "nextjs" ? "out/" : "dist/"}\`.${fw === "nextjs" ? " The site is exported as static files (output: \"export\" in next.config.mjs): no server routes, server actions or image optimisation unless the person publishes on Vercel and asks for them." : ""}
+- Publish: the person presses Publish (BitPull's own hosting, or their Cloudflare or Vercel account).
+- Design: responsive (phone first), accessible (labels, alt text, contrast), real content instead of lorem ipsum.
+- Outside services: use_connector by yourself when a request needs one; keys go to \`.env.local\` (you cannot read it). Never write a key in a file.
+`;
+
+function fwFiles(name: string, description: string, fw: "vue" | "svelte" | "nextjs" | "astro"): Record<string, string> {
+  const title = name.replace(/[<>&"]/g, "");
+  const slug = siteSlug(name) || "site";
+  const css = `:root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; line-height: 1.5; }\nbody { margin: 0; }\nmain { max-width: 960px; margin: 0 auto; padding: 48px 20px; }\nh1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: 0 0 12px; }\n`;
+  const index = (entry: string, mount: string) => `<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n    <title>${title}</title>\n  </head>\n  <body>\n    <div id="${mount}"></div>\n    <script type="module" src="${entry}"></script>\n  </body>\n</html>\n`;
+  const pkg = (o: object) => `${JSON.stringify({ name: slug, private: true, version: "0.1.0", type: "module", ...o }, null, 2)}\n`;
+  const base = { ".gitignore": GITIGNORE + (fw === "nextjs" ? ".next\nout\n" : fw === "astro" ? ".astro\n" : ""), "BITPULL.md": FW_GUIDE(name, description, fw) };
+  if (fw === "vue")
+    return {
+      ...base,
+      "package.json": pkg({ scripts: { dev: "vite", build: "vite build", preview: "vite preview" }, dependencies: { vue: "^3.5.13" }, devDependencies: { vite: "^7.1.0", "@vitejs/plugin-vue": "^6.0.0" } }),
+      "vite.config.js": `import { defineConfig } from "vite";\nimport vue from "@vitejs/plugin-vue";\n\nexport default defineConfig({ plugins: [vue()] });\n`,
+      "index.html": index("/src/main.js", "app"),
+      "src/main.js": `import { createApp } from "vue";\nimport App from "./App.vue";\nimport "./style.css";\n\ncreateApp(App).mount("#app");\n`,
+      "src/App.vue": `<template>\n  <main>\n    <h1>${title}</h1>\n    <p>Your site is ready. Ask the agent to build it.</p>\n  </main>\n</template>\n`,
+      "src/style.css": css,
+    };
+  if (fw === "svelte")
+    return {
+      ...base,
+      "package.json": pkg({ scripts: { dev: "vite", build: "vite build", preview: "vite preview" }, devDependencies: { vite: "^7.1.0", svelte: "^5.16.0", "@sveltejs/vite-plugin-svelte": "^6.0.0" } }),
+      "vite.config.js": `import { defineConfig } from "vite";\nimport { svelte } from "@sveltejs/vite-plugin-svelte";\n\nexport default defineConfig({ plugins: [svelte()] });\n`,
+      "index.html": index("/src/main.js", "app"),
+      "src/main.js": `import { mount } from "svelte";\nimport App from "./App.svelte";\nimport "./style.css";\n\nmount(App, { target: document.getElementById("app") });\n`,
+      "src/App.svelte": `<main>\n  <h1>${title}</h1>\n  <p>Your site is ready. Ask the agent to build it.</p>\n</main>\n`,
+      "src/style.css": css,
+    };
+  if (fw === "nextjs")
+    return {
+      ...base,
+      "package.json": pkg({ scripts: { dev: "next dev", build: "next build", start: "next start" }, dependencies: { next: "^15.5.0", react: "^19.1.0", "react-dom": "^19.1.0" } }),
+      "next.config.mjs": `/** Static export: the site is plain files in out/, so it publishes on any hosting. */\nconst nextConfig = { output: "export", images: { unoptimized: true } };\n\nexport default nextConfig;\n`,
+      "app/layout.jsx": `import "./globals.css";\n\nexport const metadata = { title: ${JSON.stringify(title)} };\n\nexport default function RootLayout({ children }) {\n  return (\n    <html lang="en">\n      <body>{children}</body>\n    </html>\n  );\n}\n`,
+      "app/page.jsx": `export default function Home() {\n  return (\n    <main>\n      <h1>${title}</h1>\n      <p>Your site is ready. Ask the agent to build it.</p>\n    </main>\n  );\n}\n`,
+      "app/globals.css": css,
+    };
+  return {
+    ...base,
+    "package.json": pkg({ scripts: { dev: "astro dev", build: "astro build", preview: "astro preview" }, dependencies: { astro: "^5.13.0" } }),
+    "astro.config.mjs": `import { defineConfig } from "astro/config";\n\nexport default defineConfig({});\n`,
+    "src/pages/index.astro": `---\nimport "../styles/global.css";\nconst title = ${JSON.stringify(title)};\n---\n<html lang="en">\n  <head>\n    <meta charset="utf-8" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n    <title>{title}</title>\n  </head>\n  <body>\n    <main>\n      <h1>{title}</h1>\n      <p>Your site is ready. Ask the agent to build it.</p>\n    </main>\n  </body>\n</html>\n`,
+    "src/styles/global.css": css,
+  };
+}
+
+/**
  * Makes the folder of a new site in `parent` (by default ~/BitPull Sites). A name already in use gets a
  * number, and an existing non-empty folder is never written into.
  */
 /**
  * "Phone app": an Expo (React Native) app, shown in the preview as a web page and opened on the person's own
- * phone with the Expo Go app (a QR code in Projects). Not published to app stores. Expo chooses the package
+ * phone with the Expo Go app (a QR code in Projects). From 0.1.64 the action mobile_stores prepares it for the App Store and Google Play. Expo chooses the package
  * versions itself (npx expo install), so they always match the Expo Go the phone has.
  */
 const MOBILE_GUIDE = (name: string, description: string) => `# ${name}
@@ -162,6 +224,7 @@ A phone app made with BitPull: Expo (React Native). Guidance for the AI agent wo
 - First time: run \`npm install\`, then \`npx expo install react react-native react-dom react-native-web @expo/metro-runtime expo-status-bar\` (Expo picks the versions that match its SDK; never write versions by hand). If Expo later says versions do not match, run \`npx expo install --fix\`.
 - Start: serve with the command \`npx expo start --web --port 8081\`. The preview shows the app as a web page: check every screen there (look, click, type).
 - On the phone: the person presses "On the phone" above the preview and scans the QR code with the Expo Go app (App Store / Google Play), on the same Wi-Fi as this computer. Tell them this in plain words.
+- On the App Store and Google Play: when the person asks, use the BitPull action mobile_stores (it prepares app.json and eas.json and gives the steps); the person signs in to Expo, Apple and Google themselves in the terminal, never type their passwords.
 - Code: screens in \`App.js\` (and new files next to it); only React Native components (View, Text, Pressable, TextInput, ScrollView, Image…), styles with StyleSheet. Avoid packages that need native code outside Expo Go; prefer Expo's own (\`npx expo install expo-…\`).
 - Not published to app stores: if the person asks, explain that it needs an Apple or Google developer account and EAS Build, and that it is not done by BitPull yet.
 `;
@@ -283,7 +346,7 @@ export async function createSite(o: { name: string; description?: string; templa
   if (!folder) throw new ToolError("site_folder_taken");
   const description = (o.description ?? "").trim().slice(0, 4000);
   const template = o.template ?? "static";
-  for (const [rel, text] of Object.entries(template === "php" ? phpFiles(name, description) : template === "fullstack" || template === "fullstack-python" ? fullstackFiles(name, description, template === "fullstack-python") : template === "app" ? appFiles(name, description) : template === "mobile" ? mobileFiles(name, description) : files(name, description, template))) {
+  for (const [rel, text] of Object.entries(template === "php" ? phpFiles(name, description) : template === "fullstack" || template === "fullstack-python" ? fullstackFiles(name, description, template === "fullstack-python") : template === "app" ? appFiles(name, description) : template === "mobile" ? mobileFiles(name, description) : template === "vue" || template === "svelte" || template === "nextjs" || template === "astro" ? fwFiles(name, description, template) : files(name, description, template))) {
     await mkdir(join(folder, rel, ".."), { recursive: true });
     await writeFile(join(folder, rel), text, { flag: "wx" });
   }

@@ -34,5 +34,6 @@
   "err.denied": "Login ditolak di situs web.",
   "err.expired": "Login terlalu lama. Coba lagi.",
   "tip.github": "Membuka bitpull.cloud di browser untuk masuk dengan akun GitHub-mu. Tidak ada kata sandi yang diketik di aplikasi.",
-  "tip.google": "Membuka bitpull.cloud di browser untuk masuk dengan akun Google-mu. Tidak ada kata sandi yang diketik di aplikasi."
+  "tip.google": "Membuka bitpull.cloud di browser untuk masuk dengan akun Google-mu. Tidak ada kata sandi yang diketik di aplikasi.",
+  "err.two_step": "Akun ini menggunakan verifikasi dua langkah: selesaikan di browser yang baru terbuka, tempat kode diminta, lalu setujui komputer ini…"
 }

@@ -34,5 +34,6 @@
   "err.denied": "La connexion a été refusée sur le site.",
   "err.expired": "La connexion a pris trop de temps. Réessayez.",
   "tip.github": "Ouvre bitpull.cloud dans le navigateur pour vous connecter avec votre compte GitHub. Aucun mot de passe n'est saisi dans l'application.",
-  "tip.google": "Ouvre bitpull.cloud dans le navigateur pour vous connecter avec votre compte Google. Aucun mot de passe n'est saisi dans l'application."
+  "tip.google": "Ouvre bitpull.cloud dans le navigateur pour vous connecter avec votre compte Google. Aucun mot de passe n'est saisi dans l'application.",
+  "err.two_step": "Ce compte utilise la validation en deux étapes : terminez dans le navigateur qui vient de s'ouvrir, où le code est demandé, puis approuvez cet ordinateur…"
 }

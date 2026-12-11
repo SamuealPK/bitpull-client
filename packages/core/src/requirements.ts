@@ -61,7 +61,7 @@ export function requirementsFor(os: Os, arch: "arm64" | "x64"): Requirement[] {
     name: os === "linux" ? "Docker Engine" : "Docker Desktop",
     level: "optional",
     enables: "lending CPU and memory: other users' build, test and script jobs in an isolated sandbox",
-    terms: os === "linux" ? "Docker Engine is open source (Apache-2.0)." : "Docker Desktop is free for personal use, education and small businesses (under 250 employees and $10M revenue); larger companies need a paid subscription.",
+    terms: os === "linux" ? "Docker Engine is open source (Apache-2.0)." : "Docker Desktop is free for personal use, education and small businesses (under 250 employees and $10M revenue); larger companies need a paid subscription. From app 0.1.64, Podman Desktop (podman-desktop.io, Apache-2.0, free for everyone) works instead when Docker is not installed (winget install -e --id RedHat.Podman-Desktop on Windows, brew install --cask podman-desktop on macOS; then start its machine).",
     needsAdmin: true,
     install:
       os === "win32"

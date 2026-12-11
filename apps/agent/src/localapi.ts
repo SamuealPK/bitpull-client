@@ -8,12 +8,23 @@ import { askOpenModel, chatModels, type AgentContext } from "./tools.js";
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
-/** Text of a message, whether it is a string or a list of blocks. */
+/** Text of a message, whether it is a string or a list of blocks (tool calls and their results written out). */
 const textOf = (content: unknown): string =>
   typeof content === "string"
     ? content
     : Array.isArray(content)
-      ? content.map((b: { text?: unknown }) => (typeof b?.text === "string" ? b.text : "")).filter(Boolean).join("\n")
+      ? content
+          .map((b: { type?: string; text?: unknown; name?: string; id?: string; input?: unknown; tool_use_id?: string; content?: unknown }) =>
+            b?.type === "tool_use"
+              ? `Called tool ${b.name} (${b.id ?? ""}) with ${JSON.stringify(b.input ?? {})}`
+              : b?.type === "tool_result"
+                ? `Result of tool call ${b.tool_use_id ?? ""}:\n${typeof b.content === "string" ? b.content : textOf(b.content)}`
+                : typeof b?.text === "string"
+                  ? b.text
+                  : "",
+          )
+          .filter(Boolean)
+          .join("\n")
       : "";
 
 const Content = z.union([z.string(), z.array(z.record(z.string(), z.unknown()))]);
@@ -21,6 +32,8 @@ const Claude = z.object({
   model: z.string().max(200),
   system: Content.optional(),
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: Content })).min(1),
+  // Tools (2026-12-11): given to the model as native tools; tool_use and tool_result blocks become text it reads.
+  tools: z.array(z.object({ name: z.string().max(64), description: z.string().max(4000).optional(), input_schema: z.record(z.string(), z.unknown()).optional() }).passthrough()).max(64).optional(),
   max_tokens: z.number().int().min(1).max(32_000).optional(),
   temperature: z.number().min(0).max(2).optional(),
   stream: z.boolean().optional(),
@@ -54,14 +67,26 @@ export function responsesMessages(body: z.infer<typeof Responses>): Message[] {
 }
 
 /** The events of a streamed Claude answer, for tools that always ask for one; the text comes in one piece. */
-export function claudeEvents(message: { id: string; model: string; text: string; input: number; output: number }): string {
+export function claudeEvents(message: { id: string; model: string; text: string; input: number; output: number; uses?: { id: string; name: string; input: unknown }[] }): string {
   const event = (type: string, data: Record<string, unknown>) => `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
-  return [
-    event("message_start", { message: { id: message.id, type: "message", role: "assistant", model: message.model, content: [], stop_reason: null, usage: { input_tokens: message.input, output_tokens: 0 } } }),
+  const uses = message.uses ?? [];
+  const textBlocks = message.text || !uses.length ? [
     event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
     event("content_block_delta", { index: 0, delta: { type: "text_delta", text: message.text } }),
     event("content_block_stop", { index: 0 }),
-    event("message_delta", { delta: { stop_reason: "end_turn" }, usage: { output_tokens: message.output } }),
+  ] : [];
+  const base = textBlocks.length ? 1 : 0;
+  // Tool calls (2026-12-11): each one a tool_use block with its input as one JSON piece.
+  const toolBlocks = uses.flatMap((u, i) => [
+    event("content_block_start", { index: base + i, content_block: { type: "tool_use", id: u.id, name: u.name, input: {} } }),
+    event("content_block_delta", { index: base + i, delta: { type: "input_json_delta", partial_json: JSON.stringify(u.input ?? {}) } }),
+    event("content_block_stop", { index: base + i }),
+  ]);
+  return [
+    event("message_start", { message: { id: message.id, type: "message", role: "assistant", model: message.model, content: [], stop_reason: null, usage: { input_tokens: message.input, output_tokens: 0 } } }),
+    ...textBlocks,
+    ...toolBlocks,
+    event("message_delta", { delta: { stop_reason: uses.length ? "tool_use" : "end_turn" }, usage: { output_tokens: message.output } }),
     event("message_stop", {}),
   ].join("");
 }
@@ -72,11 +97,14 @@ export type LocalAnswer = { json: unknown } | { text: string; type: string };
 export async function localApi(ctx: AgentContext, method: string, path: string, read: () => Promise<unknown>): Promise<LocalAnswer | null> {
   if (method === "POST" && path === "/v1/messages") {
     const body = Claude.parse(await read());
-    const r = await askOpenModel(ctx, { messages: claudeMessages(body), model: chosen(body.model), maxTokens: body.max_tokens, temperature: body.temperature });
+    const tools = body.tools?.map((t) => ({ name: t.name, description: t.description ?? "", parameters: t.input_schema ?? { type: "object", properties: {} } }));
+    const r = await askOpenModel(ctx, { messages: claudeMessages(body), model: chosen(body.model), maxTokens: body.max_tokens, temperature: body.temperature, ...(tools?.length ? { tools } : {}) });
     const input = r.usage?.promptTokens ?? 0;
     const output = r.usage?.completionTokens ?? 0;
-    if (body.stream) return { text: claudeEvents({ id: `msg_${r.jobId}`, model: r.model, text: r.content, input, output }), type: "text/event-stream" };
-    return { json: { id: `msg_${r.jobId}`, type: "message", role: "assistant", model: r.model, content: [{ type: "text", text: r.content }], stop_reason: "end_turn", usage: { input_tokens: input, output_tokens: output } } };
+    const uses = (r.toolCalls ?? []).map((c, i) => ({ type: "tool_use" as const, id: `toolu_${r.jobId.slice(0, 8)}_${i}`, name: c.name, input: c.arguments ?? {} }));
+    if (body.stream) return { text: claudeEvents({ id: `msg_${r.jobId}`, model: r.model, text: r.content, input, output, uses }), type: "text/event-stream" };
+    const content = [...(r.content ? [{ type: "text" as const, text: r.content }] : []), ...uses];
+    return { json: { id: `msg_${r.jobId}`, type: "message", role: "assistant", model: r.model, content: content.length ? content : [{ type: "text", text: "" }], stop_reason: uses.length ? "tool_use" : "end_turn", usage: { input_tokens: input, output_tokens: output } } };
   }
   if (method === "POST" && path === "/v1/responses") {
     const body = Responses.parse(await read());
