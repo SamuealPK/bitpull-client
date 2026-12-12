@@ -1386,7 +1386,7 @@ function render() {
 // ---- every button answers at once, and says clearly what went wrong ----------------------
 function explain(err) {
   const m = String((err && err.message) || err);
-  if (/Failed to fetch|Load failed|NetworkError/.test(m)) return t("err.agent_down");
+  if (/Failed to fetch|Load failed|NetworkError/.test(m) || m === "agent_down") return t("err.agent_down");
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|coordinator unreachable|timeout/i.test(m)) return t("err.server");
   if (/unauthorized/.test(m)) return t("err.session");
   if (/billing_not_configured/.test(m)) return t("err.billing");

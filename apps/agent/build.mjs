@@ -67,6 +67,8 @@ function uiFiles() {
   out.push(["skills.js", join(here, "ui", "skills.js")]);
   out.push(["assets.js", join(here, "ui", "assets.js")]);
   out.push(["videostudio.js", join(here, "ui", "videostudio.js")]);
+  // The Models tab.
+  out.push(["modellab.js", join(here, "ui", "modellab.js")]);
   // The computer's files and the copy/paste sheet for a phone.
   out.push(["pcfiles.js", join(here, "ui", "pcfiles.js")]);
   // The script the preview's proxy adds to the pages of a site under development.
