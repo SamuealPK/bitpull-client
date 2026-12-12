@@ -49,6 +49,9 @@ export interface AiJob {
   messages?: unknown[];
   /** embed */
   input?: string[];
+  /** decide (CLM, 2026-12-12): the state and the typed questions */
+  state?: unknown;
+  questions?: Record<string, unknown>;
   /** rerank */
   query?: string;
   documents?: string[];
@@ -160,6 +163,16 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
   }
   if (!supportsTask(spec.model, task)) return { ok: false, usage: {}, error: `model_task_mismatch: ${spec.model} cannot do ${task}` };
   const runtime = catalogModel(spec.model)?.runtime ?? "ollama";
+  // CLM decisions (2026-12-12): llama.cpp's encoder and the decision head, on this computer.
+  if (runtime === "clm") {
+    try {
+      const { answerHere } = await import("./clm.js");
+      const r = await answerHere(spec.state ?? "", (spec.questions ?? {}) as never);
+      return { ok: true, result: { answers: r.answers, usage: { promptTokens: r.tokens, completionTokens: 0 } }, usage: { seconds: seconds(), promptTokens: r.tokens } };
+    } catch (err) {
+      return { ok: false, usage: { seconds: seconds() }, error: (err as Error).message.slice(0, 300) };
+    }
+  }
   try {
     if (runtime === "ollama") {
       if (task === "embed") {

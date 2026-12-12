@@ -153,6 +153,8 @@ export interface Config {
   browserSites?: string[];
   /** Projects kept, encrypted, in BitPull's cloud to work on them from the phone with this computer off (cloudcopy.ts). */
   cloudCopies?: import("./cloudcopy.js").CloudCopySaved[];
+  /** CLM decisions from other computers (own or community, a few credits) when this one has no CLM; default on. */
+  clmFromNetwork?: boolean;
   /** Times the app tried to set the voice up by itself and failed (it stops at three). */
   voiceSetupTries?: number;
 }

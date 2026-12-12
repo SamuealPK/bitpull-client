@@ -17,3 +17,5 @@ export * from "./builderconnectors.js";
 export * from "./connectors.js";
 export * from "./securityscan.js";
 export * from "./assets.js";
+export * from "./watermark.js";
+export * from "./aimark.js";

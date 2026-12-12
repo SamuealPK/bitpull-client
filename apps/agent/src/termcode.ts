@@ -71,6 +71,7 @@ const NOTES: Record<string, string> = {
   limit_minutes: "limit of minutes reached",
   limit_credits: "limit of credits reached",
   compacted: "conversation summarised",
+  compacted_clm: "old results no longer needed left out (CLM)",
   format_retry: "the model answered in words: asked again for an action",
   access_reminder: "reminded the model that it works on this computer",
   memory_project: "remembered in the project's instructions: {code}",

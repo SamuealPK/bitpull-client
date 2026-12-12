@@ -196,7 +196,7 @@ export async function downloadVerified(url: string, file: string, sha256: string
   }
 }
 
-async function findExe(dir: string, name: string): Promise<string | null> {
+export async function findExe(dir: string, name: string): Promise<string | null> {
   if (!existsSync(dir)) return null;
   for (const e of await readdir(dir, { withFileTypes: true, recursive: true })) {
     if (e.isFile() && e.name === name) return join(e.parentPath, e.name);

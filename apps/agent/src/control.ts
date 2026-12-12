@@ -38,7 +38,7 @@ import { connectorCards, disconnectCard } from "./accountconnectors.js";
 import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService, useConnector } from "./deploy.js";
 import { createSite, figmaUrl } from "./sitekit.js";
 import { cleanEnv } from "./projects.js";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { Drops, MAX_DROP_FILE_BYTES } from "./drops.js";
 import { TerminalFiles } from "./termfiles.js";
@@ -49,7 +49,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as netServer } from "node:net";
 import { createRequire } from "node:module";
 import { loadPty, ptyLoadError, terminalSocket, Terminals } from "./terminal.js";
-import { dirname, join, sep } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GPU_CLASSES, GROUP_MODELS, MANIFEST_FILE, maskSecrets } from "@bitpull/core";
 import { hubFiles, searchHub } from "./hub.js";
@@ -701,7 +701,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "POST /api/setup/pull": async (b) => {
       const model = String(b.model ?? "");
-      return catalogModel(model)?.runtime === "lemonade" ? pullLemonadeModel(model) : pullModel(ctx.config.ollamaUrl, model);
+      const runtime = catalogModel(model)?.runtime;
+      if (runtime === "clm") return (await import("./setup.js")).pullClm();
+      return runtime === "lemonade" ? pullLemonadeModel(model) : pullModel(ctx.config.ollamaUrl, model);
     },
     /** Opens a web page in the computer's default browser (the desktop window cannot open new windows). */
     "POST /api/open": async (b) => {
@@ -1506,6 +1508,42 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return setNightly(folder, b.on === true);
     },
     "GET /api/lora": async () => ({ projects: Object.values(await (await import("./lora.js")).loraStates()) }),
+    // Models tab (2026-12-12): any open-weight model from Hugging Face, trained with Soup, in versions, lent if wanted.
+    "GET /api/lab": async () => {
+      const lab = await import("./modellab.js");
+      return { models: (await lab.labModels()).map((m) => ({ ...m, lendable: lab.lendable(m.license) })), tasks: lab.labTasks(), soup: lab.SOUP_VERSION, hfToken: !!(await lab.hfToken()) };
+    },
+    "POST /api/lab/search": async (b) => ({ models: await (await import("./modellab.js")).searchModels(String(b.q ?? "").slice(0, 100)) }),
+    "POST /api/lab/files": async (b) => (await import("./modellab.js")).modelFiles(String(b.repo ?? "")),
+    "POST /api/lab/download": async (b) => (await import("./modellab.js")).downloadModel({ ollamaUrl: ctx.config.ollamaUrl, repo: String(b.repo ?? ""), file: String(b.file ?? ""), name: typeof b.name === "string" ? b.name : undefined, scope: b.scope === "group" ? "group" : "me", accept: b.accept === true }),
+    "POST /api/lab/train": async (b) => {
+      const lab = await import("./modellab.js");
+      // The data: a file on this computer (assistants) or the rows the page read from the file the person picked.
+      let data = typeof b.path === "string" ? b.path : "";
+      if (typeof b.dataText === "string") {
+        const tmp = join(bitpullHome(), "lab", "uploads");
+        await mkdir(tmp, { recursive: true });
+        data = join(tmp, `data-${Date.now()}.jsonl`);
+        await writeFile(data, b.dataText.slice(0, 140_000_000));
+      } else if (!isAbsolute(data) || !existsSync(data)) throw new ToolError("lab_data_not_found");
+      const place = String(b.place ?? "mine");
+      if (place === "group" || place === "community" || place === "rented") {
+        const text = typeof b.dataText === "string" ? b.dataText : await readFile(data, "utf8");
+        return lab.trainElsewhere(ctx, { id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, place, teamId: typeof b.teamId === "string" ? b.teamId : undefined });
+      }
+      if (place !== "mine") throw new ToolError("lab_place_not_here");
+      const gpus = (await machineInfo()).gpus;
+      const nvidia = gpus.filter((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name));
+      return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined });
+    },
+    "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: String(b.id ?? ""), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
+    "POST /api/lab/finish": async (b) => (await import("./modellab.js")).finishVersion({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), n: Number(b.n) }),
+    "POST /api/lab/lend": async (b) => (await import("./modellab.js")).setLend(String(b.id ?? ""), b.on === true, b.accept === true),
+    "POST /api/lab/token": async (b) => {
+      await (await import("./modellab.js")).setHfToken(String(b.token ?? ""));
+      return { ok: true };
+    },
+    "POST /api/lab/remove": async (b) => ({ model: await (await import("./modellab.js")).removeVersion({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), n: Number(b.n) }) }),
     // A 3D model from pictures (Rodin, paid, 2026-12-11): quote first, then the resource.
     "POST /api/video/model-from-pictures": async (b) => {
       const { modelFromPictures } = await import("./assets.js");
@@ -1516,6 +1554,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/video/dub": async (b) => {
       const { dubFilm } = await import("./dubbing.js");
       return dubFilm(ctx, await filmFolder(ctx, String(b.folder ?? "")), { language: String(b.language ?? "") as never, voice: typeof b.voice === "string" ? b.voice : undefined, placement: b.placement === "mine" ? "mine" : "auto" });
+    },
+    // BitPull's AI mark in a picture or video (metadata and invisible watermark, 2026-12-12).
+    "POST /api/video/check-ai-mark": async (b) => {
+      const path = String(b.path ?? "");
+      if (!isAbsolute(path) || !existsSync(path)) throw new ToolError("file_not_found");
+      const { checkFile } = await import("./aimark.js");
+      return checkFile(path);
     },
     // Basic timeline (2026-12-11): order, cuts and dissolves of the shots; the video is put together with them.
     "POST /api/video/timeline": async (b) => {
@@ -2104,7 +2149,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!handler) return send(res, 404, { error: "not_found" });
       // Only the name of the action, and only if the person turned the statistics on.
       if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
-      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" ? 150_000_000 : undefined) : {};
+      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" || url.pathname === "/api/lab/train" ? 150_000_000 : undefined) : {};
       if (req.headers["x-bitpull-keepalive"] !== "1") return send(res, 200, await handler(input));
       // The desktop window gives up on a request silent for 60 seconds ("BitPull does not answer" while a rented
       // GPU was starting, ~4 minutes: owner's report, 2026-11-29). For pages that ask: after 15 seconds the

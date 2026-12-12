@@ -523,6 +523,8 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
     } finally {
       state.finishedAt = new Date().toISOString();
       await save();
+      // In the person's Slack, if they asked for render notifications on their account page (2026-12-12).
+      if (state.state === "done" || state.state === "failed") void (ctx.client as { notify?: (e: "render", t: string) => Promise<unknown> }).notify?.("render", state.state === "done" ? `BitPull render of "${basename(plan.file)}" is done${state.video ? `: ${basename(state.video)}` : ""}.` : `BitPull render of "${basename(plan.file)}" failed: ${String(state.error ?? "").slice(0, 200)}`)?.catch(() => undefined);
       running.delete(state.id);
       await rm(stopFile(state.id), { force: true }).catch(() => undefined);
       if (plan.scene.packed) await rm(plan.scene.packed, { force: true }).catch(() => undefined);

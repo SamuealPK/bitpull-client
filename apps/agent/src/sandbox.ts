@@ -55,6 +55,8 @@ export interface SandboxSpec {
   platform?: string;
   /** Replaces the image's own entrypoint ("" removes it), e.g. images whose /init needs root (2026-12-08). */
   entrypoint?: string;
+  /** A Docker volume with the job's base model, seen read-only at /weights (training, 2026-12-12; jobweights.ts). */
+  weightsVolume?: string;
 }
 
 /** The image system this computer runs natively. */
@@ -203,6 +205,7 @@ export function sandboxArgs(sb: Sandbox, name: string, workdir: string, spec: Sa
     "--security-opt", "no-new-privileges",
     "--user", "65534:65534",
     "-v", `${workdir}:/work:rw`,
+    ...(spec.weightsVolume && /^bitpull-weights-[0-9a-f]{20}$/.test(spec.weightsVolume) ? ["-v", `${spec.weightsVolume}:/weights:ro`] : []),
     "-w", "/work",
     ...(spec.gpu !== "none" ? gpuDeviceArgs() : []),
     ...imageOptions(spec),

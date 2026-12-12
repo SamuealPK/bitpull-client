@@ -11,14 +11,15 @@ export type AiTask =
   | "translate"
   | "embed" // text → vectors
   | "rerank" // order documents by relevance
+  | "decide" // state + typed questions → probabilities (CLM, 2026-12-12)
   | "image" // text → image
   | "upscale" // image → bigger image
   | "stt" // speech → text
   | "tts" // text → speech
   | "music"; // text (+ lyrics) → music
 
-/** Ollama: text, vision, OCR, embeddings. Lemonade: images, speech, music, reranking, upscaling. */
-export type AiRuntime = "ollama" | "lemonade";
+/** Ollama: text, vision, OCR, embeddings. Lemonade: images, speech, music, reranking, upscaling. CLM: decisions. */
+export type AiRuntime = "ollama" | "lemonade" | "clm";
 
 export type Platform = "darwin-arm64" | "darwin-x64" | "win32-x64" | "linux-x64";
 
@@ -51,6 +52,10 @@ export const OPEN_MODELS: OpenModel[] = [
   { id: "gpt-oss:20b", name: "gpt-oss 20B", tasks: ["chat"], runtime: "ollama", sizeGb: 14, minRamGb: 24, license: "Apache-2.0" },
   { id: "qwen3.6:27b", name: "Qwen 3.6 27B", tasks: ["chat", "vision", "translate"], runtime: "ollama", sizeGb: 18, minRamGb: 32, license: "Apache-2.0" },
   { id: "qwen3.6:35b", name: "Qwen 3.6 35B", tasks: ["chat", "translate"], runtime: "ollama", sizeGb: 23, minRamGb: 48, license: "Apache-2.0" },
+  // Decisions (2026-12-12): CLM-8B (Contrastive-LM, Apache-2.0), Qwen3-8B (Apache-2.0) read by llama.cpp and its 75 MB
+  // decision head: answers yes/no, choices and scores in a fraction of a second, used by BitPull to shorten long
+  // conversations without summarising them and to pick the best of several answers.
+  { id: "clm-8b", name: "CLM 8B (decisions)", tasks: ["decide"], runtime: "clm", sizeGb: 8.8, minRamGb: 16, license: "Apache-2.0", recommended: true },
   // Vision (Ollama)
   { id: "qwen3-vl:2b", name: "Qwen3-VL 2B", tasks: ["vision"], runtime: "ollama", sizeGb: 1.9, minRamGb: 8, license: "Apache-2.0" },
   { id: "qwen3-vl:4b", name: "Qwen3-VL 4B", tasks: ["vision"], runtime: "ollama", sizeGb: 3.3, minRamGb: 8, license: "Apache-2.0", recommended: true },

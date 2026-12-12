@@ -199,6 +199,7 @@ export async function setupStatus(ollamaUrl: string) {
       return { supported: !!lemonadeAsset(), installed, running, models: running ? await lemonade.models() : [], error: installed && !running ? lemonade.lastError : null };
     })(),
     openModels: modelsFor(currentPlatform(), ramGb),
+    clm: { installed: await import("./clm.js").then((c) => c.clmInstalled()).catch(() => false) },
     nvidia: os === "darwin" ? null : await has("nvidia-smi", ["-L"]),
     // Blender for the person's own renders (2026-12-09): which one is installed, and whether this computer has a build.
     blender: await installedBlender().then((b) => ({ installed: !!b, version: b?.version ?? null, wanted: BLENDER_FOR_RENDERS, supported: !!blenderInstaller() }), () => ({ installed: false, version: null, wanted: BLENDER_FOR_RENDERS, supported: !!blenderInstaller() })),
@@ -366,6 +367,17 @@ export function pullLemonadeModel(name: string): Task {
   tasks.set(task.id, task);
   void lemonade
     .pull(name, (p) => Object.assign(task, p))
+    .then(() => Object.assign(task, { state: "done", progress: 100, detail: "ready" }))
+    .catch((err: Error) => Object.assign(task, { state: "failed", detail: err.message }));
+  return task;
+}
+
+/** CLM (decisions, 2026-12-12): its encoder, its head and the llama.cpp engine, with progress. */
+export function pullClm(): Task {
+  const task: Task = { id: "model-clm-8b", label: "Downloading CLM 8B (decisions)", state: "running", progress: 0 };
+  tasks.set(task.id, task);
+  void import("./clm.js")
+    .then((c) => c.installClm((p) => (task.progress = p)))
     .then(() => Object.assign(task, { state: "done", progress: 100, detail: "ready" }))
     .catch((err: Error) => Object.assign(task, { state: "failed", detail: err.message }));
   return task;

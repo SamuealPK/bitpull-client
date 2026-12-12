@@ -575,8 +575,8 @@ export class CoordinatorClient {
     return this.call<{ ok: true }>("POST", `/v1/repos/${encodeURIComponent(repoId)}/fetched`);
   }
 
-  submitJob(kind: "container" | "inference", spec: unknown, payload: string, requesterBoxKey: string, placement: Placement = "auto") {
-    return this.call<JobView>("POST", "/v1/jobs", { kind, spec, payload, requesterBoxKey, placement });
+  submitJob(kind: "container" | "inference", spec: unknown, payload: string, requesterBoxKey: string, placement: Placement | "team" = "auto", teamId?: string) {
+    return this.call<JobView>("POST", "/v1/jobs", { kind, spec, payload, requesterBoxKey, placement, ...(teamId ? { teamId } : {}) });
   }
   groups() {
     return this.call<{ groups: GroupView[]; hours?: GroupHoursView }>("GET", "/v1/groups");
@@ -735,6 +735,10 @@ export class CoordinatorClient {
     return this.call<RentedCatalog>("GET", "/v1/rented/catalog");
   }
   /** Price and availability of an open model on a GPU BitPull rents (from 0.1.47). */
+  /** A rented GPU for a training run of the Models tab: credits an hour for this card class (2026-12-12). */
+  rentedTrainQuote(gpu: string) {
+    return this.call<{ available: boolean; gpu?: string; memoryGb?: number; creditsPerHour?: number }>("GET", `/v1/rented/train-quote?gpu=${encodeURIComponent(gpu)}`);
+  }
   rentedQuote(model: string) {
     return this.call<RentedQuote>("GET", `/v1/rented/quote?model=${encodeURIComponent(model)}`);
   }
@@ -793,6 +797,10 @@ export class CoordinatorClient {
   }
   socialToken(platform: "tiktok" | "instagram" | "youtube") {
     return this.call<{ token: string; id: string | null }>("POST", `/v1/social/${platform}/token`, {});
+  }
+  /** A line in the person's own Slack, when they asked for it on their account page (2026-12-12). */
+  notify(event: "render", text: string) {
+    return this.call<{ sent: boolean }>("POST", "/v1/account/notify", { event, text: text.slice(0, 500) });
   }
   /** A 3D model from pictures by a paid model (Rodin, 2026-12-11). */
   aiModel3d(body: { model: string; images: string[]; prompt?: string }) {

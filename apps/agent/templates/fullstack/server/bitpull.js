@@ -19,6 +19,9 @@
  *   "site_ai_daily_cap", "site_ai_visitor_limit", "site_ai_busy" (429), "site_ai_too_long", "ai_needs_publish"...
  *   and a short .message that can be shown to the visitor. Works once the app is published with BitPull.
  *   Pictures: const { image } = await ai.image(env, { prompt, size: "1024x1024", request }) (base64 PNG; same limits).
+ *   Videos: const { id } = await ai.video(env, { prompt, seconds: 5, aspect: "16:9", request }) (1 to 10 seconds, 720p),
+ *   then every few seconds const v = await ai.videoStatus(env, { id }) until v.status is "done" (v.video: base64 MP4)
+ *   or "failed". A video takes one to a few minutes and costs more than a picture: keep it for what needs it.
  *   The law (EU AI Act, art. 50): a chatbot must tell visitors they are chatting with an AI: show a line such as
  *   "You are chatting with an AI assistant" next to it, before the first message, in the visitors' language.
  *
@@ -186,11 +189,12 @@ async function callAi(env, opts, stream) {
 /** A picture made by the app's AI: { image: base64 PNG, format: "png" }. Same rules and limits as ai.chat. */
 async function aiImage(env, opts) {
   if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") throw new AiError("ai_needs_publish", 0, "AI works once the app is published with BitPull.");
-  const { prompt, size, request, text, voice, __speech } = opts || {};
-  if (!__speech && !prompt) throw new AiError("invalid_request", 400, "ai.image needs a prompt.");
+  const { prompt, size, request, text, voice, __speech, __kind, seconds, aspect, id } = opts || {};
+  if (__kind === "video_status" && !id) throw new AiError("invalid_request", 400, "ai.videoStatus needs the id ai.video gave.");
+  if (!__speech && __kind !== "video_status" && !prompt) throw new AiError("invalid_request", 400, __kind === "video" ? "ai.video needs a prompt." : "ai.image needs a prompt.");
   if (__speech && !text) throw new AiError("invalid_request", 400, "ai.speak needs a text.");
   const visitor = request && request.headers ? request.headers.get("cf-connecting-ip") || request.headers.get("x-forwarded-for") || "" : "";
-  const body = JSON.stringify({ site: String(env.SITE_ID), ts: Date.now(), nonce: randomId(12), ...(__speech ? { kind: "speech", text: String(text).slice(0, 4000), ...(voice ? { voice: String(voice) } : {}) } : { prompt: String(prompt).slice(0, 2000), ...(size ? { size: String(size) } : {}) }), ...(visitor ? { visitor: String(visitor).split(",")[0].trim() } : {}) });
+  const body = JSON.stringify({ site: String(env.SITE_ID), ts: Date.now(), nonce: randomId(12), ...(__kind === "video_status" ? { kind: "video_status", id: String(id) } : __kind === "video" ? { kind: "video", prompt: String(prompt).slice(0, 2000), ...(seconds ? { seconds: Math.max(1, Math.min(10, Math.round(Number(seconds)))) } : {}), ...(aspect ? { aspect: String(aspect) } : {}) } : __speech ? { kind: "speech", text: String(text).slice(0, 4000), ...(voice ? { voice: String(voice) } : {}) } : { prompt: String(prompt).slice(0, 2000), ...(size ? { size: String(size) } : {}) }), ...(visitor ? { visitor: String(visitor).split(",")[0].trim() } : {}) });
   const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const sig = b64u(await crypto.subtle.sign("HMAC", key, enc.encode(body)));
   let res;
@@ -201,6 +205,7 @@ async function aiImage(env, opts) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new AiError(data.error || `error_${res.status}`, res.status, data.message || "The AI cannot make the picture right now.");
+  if (__kind) return data;
   return __speech ? { audio: data.audio, mime: data.mime } : { image: data.image, format: data.format || "png" };
 }
 
@@ -209,6 +214,10 @@ export const ai = {
   image: aiImage,
   /** A text read aloud by a natural voice: { audio: base64, mime }. voice: optional ("openai:alloy"…). */
   speak: (env, opts) => aiImage(env, { ...(opts || {}), __speech: true }),
+  /** Starts a video (1-10 seconds, 720p): { id, status, estimate }. Label it "Generated with AI". */
+  video: (env, opts) => aiImage(env, { ...(opts || {}), __kind: "video" }),
+  /** A started video: { status: "pending" | "done" | "failed", video (base64 MP4, when done), progress, error }. */
+  videoStatus: (env, opts) => aiImage(env, { ...(opts || {}), __kind: "video_status" }),
   /** The answer's text. Throws an AiError when BitPull refuses (see the top of this file). */
   async chat(env, opts) {
     const data = await (await callAi(env, opts, false)).json();

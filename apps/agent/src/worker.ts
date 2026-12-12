@@ -12,6 +12,7 @@ import { bitpullHome, type LendingRules } from "./config.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
 import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
+import { downloadWeights, ensureWeightsVolume, weightsFrom } from "./jobweights.js";
 import { amdGpu, BLENDER_IMAGE_REPO, communitySafe, rocmImage, dockerExe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
 import { installedBlender } from "./blenderlocal.js";
 import { RENDER_SCRIPT } from "./renderscript.js";
@@ -215,7 +216,9 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   // Models are offered only while the lender's daily/weekly/monthly AI limits are not reached,
   // and only if their licence allows serving them to others.
   const serving = rules.serveModels && !(await aiLimitReached(rules.aiLimits));
-  const installed = serving ? [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models())].filter(isShareable) : [];
+  // CLM (decisions, 2026-12-12) is lent like any open model once it is on this computer.
+  const clm = await import("./clm.js").then((c) => (c.clmInstalled() ? [c.CLM_MODEL] : [])).catch(() => [] as string[]);
+  const installed = serving ? [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models()), ...clm].filter(isShareable) : [];
   const free = await freeDiskBytes();
   const room = free === null ? 0 : Math.max(0, Math.floor((free - MIN_FREE_DISK_BYTES) / 1024 / 1024));
   const limits = { rules: rules.maxMemoryMb, share: Math.floor((totalmem() / 1024 / 1024) * LENDABLE_MEMORY_SHARE), docker: dockerMb ? Math.max(0, dockerMb - DOCKER_MEMORY_MARGIN_MB) : Number.POSITIVE_INFINITY };
@@ -231,10 +234,12 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     diskMb: rules.maxDiskGb ? Math.min(rules.maxDiskGb * 1024, room) : room,
     gpu: rules.gpu,
     gpuClasses: GPU_CLASSES_VERSION,
-    models: rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed,
+    // Models of the Models tab are lent only when their owner chose it (and their licence allows it), 2026-12-12.
+    models: await import("./modellab.js").then(({ notLent }) => notLent()).then((hidden) => (rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed).filter((m) => !hidden.has(m))).catch(() => (rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed)),
     // Docker that does not answer now (stopped, asleep) offers no containers, whatever the sandbox check said hours
     // ago: a computer must never take a part it cannot run (second video test, 2026-12-09).
-    containers: rules.containers && !!sandbox && (sandbox.cli !== "docker" || process.env.VITEST === "true" || dockerMb !== null),
+    // A GPU BitPull rents for training runs its jobs itself (runTrainerHere), without Docker.
+    containers: process.env.BITPULL_TRAINER === "1" || (rules.containers && !!sandbox && (sandbox.cli !== "docker" || process.env.VITEST === "true" || dockerMb !== null)),
     isolation: sandbox?.isolation ?? "container",
     // Plain Docker on Linux: other people's container jobs never come here, only the owner's own (2026-12-07).
     communityContainers: rules.containers && communitySafe(sandbox),
@@ -245,6 +250,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     ...(await import("./group.js").then((g) => g.cachedGroupModels()).then((list) => (list.length ? { groupModelsCached: list } : {})).catch(() => ({}))),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
     ...(rules.containers && sandbox && rules.gpu !== "none" ? { containerGpu: await containerGpuWorks(sandbox, rules.gpu) } : {}),
+    ...(process.env.BITPULL_TRAINER === "1" ? { containerGpu: true, communityContainers: true } : {}),
   };
 }
 
@@ -360,6 +366,7 @@ export function containerJobFrom(job: Pick<ClaimedJob, "spec" | "timeoutSec"> & 
     ...(typeof secret.entrypoint === "string" ? { entrypoint: secret.entrypoint } : {}),
     inputs: files as Record<string, string>,
     ...(large.length ? { largeFiles: large } : {}),
+    ...(secret.weights !== undefined ? { weights: weightsFrom(secret.weights) } : {}),
     cpus: Math.min(Number(job.spec?.cpus) || 1, rules.maxCpus),
     memoryMb: Math.min(Number(job.spec?.memoryMb) || 512, rules.maxMemoryMb),
     gpu: gpuRank(gpu) > 0 && gpuCovers(rules.gpu, gpu) ? gpu : "none",
@@ -387,6 +394,8 @@ export interface ContainerJob {
   timeoutSec: number;
   /** The job of this computer's owner: it may use images that are only on this computer. */
   own?: boolean;
+  /** The base model a training job needs, downloaded by this app and mounted read-only at /weights (2026-12-12). */
+  weights?: import("./jobweights.js").JobWeights;
   /** Large input files of the job, fetched into the sandbox's folder by `fetchLarge`. */
   largeFiles?: JobFileRef[];
   fetchLarge?: (dir: string) => Promise<void>;
@@ -408,6 +417,7 @@ export const runContainersInTests = (run: TestRunner | null) => {
 /** Runs a container job in a throwaway sandbox; everything is deleted afterwards. */
 export async function runContainer(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
   if (testRunner) return testRunner(spec, signal);
+  if (process.env.BITPULL_TRAINER === "1") return runTrainerHere(spec, signal);
   return usesVolumes(sandbox) ? runDockerJob(spec, sandbox, signal) : runFolderJob(spec, sandbox, signal);
 }
 
@@ -489,8 +499,21 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     spec.onPhase?.("starting");
     const probe = await ensureImage(sandbox, PROBE_IMAGE, undefined, { own: true });
     if (!probe.ok) return { ok: false, usage: {}, error: pullError(probe.error) };
+    // A training job's base model (not billed, like the image): downloaded, checked and kept in a volume of its own.
+    let weightsVolume: string | undefined;
+    if (spec.weights) {
+      const total = spec.weights.files.reduce((s, f) => s + f.bytes, 0);
+      const freeNow = await freeDiskBytes();
+      if (freeNow !== null && freeNow < total * 2 + MIN_FREE_DISK_BYTES) return { ok: false, usage: {}, error: "sandbox_error: not enough free disk for the base model" };
+      const staging = await mkdtemp(join(await jobRoot(), "w-"));
+      try {
+        weightsVolume = await ensureWeightsVolume(spec.weights, pulled.ref, staging);
+      } finally {
+        await rm(staging, { recursive: true, force: true });
+      }
+    }
     await docker(["volume", "create", volume]);
-    await docker(dockerCreateArgs(sandbox, name, volume, { ...spec, image: pulled.ref }));
+    await docker(dockerCreateArgs(sandbox, name, volume, { ...spec, image: pulled.ref, ...(weightsVolume ? { weightsVolume } : {}) }));
     const tar = tarArchive([{ path: "." }, { path: "out" }, ...[...new Set(files.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"))))].map((d) => ({ path: d })), ...files]);
     const copied = await runWithInput(dockerExe(), ["cp", "-a", "-", `${name}:/work`], tar);
     if (copied.code !== 0) return { ok: false, usage: {}, error: `sandbox_error: ${copied.stderr.trim().slice(0, 300)}` };
@@ -556,6 +579,49 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
   }
 }
 
+/**
+ * A GPU BitPull rents for one training (2026-12-12, Models tab): the machine is BitPull's and does only this job, so the
+ * job runs on it directly (RunPod machines have no Docker), only with BitPull's training image's own script: the data
+ * and config in /work, the base model downloaded and checked into /weights, the GGUF back from /work/out.
+ */
+export const TRAINER_IMAGE_REPO = "ghcr.io/samuealpk/bitpull-trainer";
+async function runTrainerHere(spec: ContainerJob, signal: AbortSignal): Promise<JobOutcome> {
+  if (!spec.image.startsWith(`${TRAINER_IMAGE_REPO}:`) || spec.command.join(" ") !== "sh /opt/bitpull/train.sh") return { ok: false, usage: {}, error: "bad_job: this machine only trains models" };
+  const work = "/work";
+  await rm(work, { recursive: true, force: true });
+  await mkdir(join(work, "out"), { recursive: true });
+  for (const [path, b64] of Object.entries(spec.inputs ?? {})) {
+    const rel = normalizeRepoPath(path);
+    if (!rel || rel.startsWith("out/")) return { ok: false, usage: {}, error: `bad input path ${path}` };
+    await mkdir(dirname(join(work, rel)), { recursive: true });
+    await writeFile(join(work, rel), Buffer.from(b64, "base64"));
+  }
+  if (spec.fetchLarge && spec.largeFiles?.length) await spec.fetchLarge(work);
+  spec.onPhase?.("pulling_image");
+  if (spec.weights) {
+    await rm("/weights", { recursive: true, force: true });
+    await downloadWeights(spec.weights, "/weights");
+  }
+  spec.onPhase?.("running");
+  const started = Date.now();
+  const stdout = capped();
+  const stderr = capped();
+  const exitCode = await new Promise<number>((resolve, reject) => {
+    const child = spawn("sh", ["/opt/bitpull/train.sh"], { cwd: work, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" } });
+    child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
+    child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
+    const timer = setTimeout(() => child.kill("SIGKILL"), spec.timeoutSec * 1000);
+    signal.addEventListener("abort", () => child.kill("SIGKILL"), { once: true });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve(code ?? -1);
+    });
+  });
+  const seconds = (Date.now() - started) / 1000;
+  return { ok: true, result: { exitCode, stdout: stdout.text(), stderr: stderr.text(), ...(await collectOutputs(join(work, "out"), spec.largeOutput)) }, usage: { seconds } };
+}
+
 /** Apple Container: one lightweight VM per job, with the job's own temporary folder. */
 async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortSignal): Promise<JobOutcome> {
   const workdir = await mkdtemp(join(await jobRoot(), "job-"));
@@ -576,6 +642,8 @@ async function runFolderJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
     await chmod(join(workdir, "out"), 0o777);
 
     spec.onPhase?.("pulling_image");
+    // The base model of a training job lives in a Docker volume: only Docker's own runner can give it to the job.
+    if (spec.weights) return { ok: false, usage: {}, error: "sandbox_error: training jobs need Docker" };
     const pulled = await ensureImage(sandbox, spec.gpu !== "none" && amdGpu() ? rocmImage(spec.image) : spec.image, undefined, { own: !!spec.own, platform: spec.platform });
     if (!pulled.ok) return { ok: false, usage: {}, error: pullError(pulled.error) };
     // Downloading the image is not part of the job: it is not billed to the requester.
@@ -797,8 +865,8 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
       const nativeFirst = !!blender && (platform() === "darwin" || !sandbox);
       outcome = range && blender && nativeFirst
         ? await runNativeRender(safe, blender.path, range, signal)
-        : sandbox
-          ? await runContainer(safe, sandbox, signal)
+        : sandbox || process.env.BITPULL_TRAINER === "1"
+          ? await runContainer(safe, sandbox as Sandbox, signal)
           : { ok: false, usage: {}, error: "no_sandbox" };
     } else {
       const limit = job.own ? null : await aiLimitReached(ctx.config.lending.aiLimits);

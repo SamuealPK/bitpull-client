@@ -531,10 +531,10 @@ export async function waitForJob(ctx: AgentContext, id: string, timeoutMs: numbe
   }
 }
 
-export async function submitEncrypted(ctx: AgentContext, kind: "container" | "inference", publicSpec: unknown, secret: unknown, placement?: Placement, key = newJobKey()): Promise<JobView> {
+export async function submitEncrypted(ctx: AgentContext, kind: "container" | "inference", publicSpec: unknown, secret: unknown, placement?: Placement | "team", key = newJobKey(), teamId?: string): Promise<JobView> {
   // Registers this computer first: shared computing needs a linked device.
   await heartbeat(ctx);
-  const job = await ctx.client.submitJob(kind, publicSpec, encryptJson(key, secret), ctx.config.boxKeys.publicKey, placement);
+  const job = await ctx.client.submitJob(kind, publicSpec, encryptJson(key, secret), ctx.config.boxKeys.publicKey, placement, teamId);
   await saveJobKey(ctx, job.id, key);
   return job;
 }
@@ -641,12 +641,15 @@ export function filesTooLarge(total: number, limits: FileLimits): string {
 }
 
 /** Uploads a job's large files, encrypted with its key, after checking how much can go now. */
-async function sendFiles(ctx: AgentContext, key: Buffer, files: Record<string, string>, placement?: Placement): Promise<JobFileRef[]> {
+/** BitPull's own folders (the Models tab's data and base models): sent without an authorised folder (2026-12-12). */
+export const sendOwnFiles = (ctx: AgentContext, key: Buffer, files: Record<string, string>, placement?: Placement) => sendFiles(ctx, key, files, placement, true);
+
+async function sendFiles(ctx: AgentContext, key: Buffer, files: Record<string, string>, placement?: Placement, own = false): Promise<JobFileRef[]> {
   const list: { path: string; local: string; bytes: number }[] = [];
   for (const [path, local] of Object.entries(files)) {
     const rel = normalizeRepoPath(path);
     if (!rel || rel.startsWith("out/")) throw new ToolError(jobPathProblem(path));
-    const real = await authorisedFolder(ctx.config, local);
+    const real = own && local.startsWith(join(bitpullHome(), "lab")) ? local : await authorisedFolder(ctx.config, local);
     if (!real) throw new ToolError(`${local} is not inside a folder you authorised in BitPull.`);
     list.push({ path: rel, local: real, bytes: await fileSize(real) });
   }
@@ -686,6 +689,12 @@ export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: stri
   if (!files.length && !inline.length) return [];
   const real = await resultFolder(ctx.config, folder);
   if (!real) throw new ToolError(`${folder} is not inside a folder you authorised in BitPull: authorise a folder in the app (Panel › Folders), or choose a folder inside one.`);
+  return receiveJobFiles(ctx, job, real);
+}
+
+/** The core of saveJobFiles, for BitPull's own folders (the Models tab's trained models, 2026-12-12). */
+export async function receiveJobFiles(ctx: AgentContext, job: JobView, real: string): Promise<string[]> {
+  const files = ((job.result as { files?: JobFileRef[] } | null)?.files ?? []) as JobFileRef[];
   const key = files.length ? await loadJobKey(ctx, job.id) : null;
   if (files.length && !key) throw new ToolError("The key of this job is not on this computer.");
   // The paths come from the computer that ran the job: they go into a new folder of their own, so they can
@@ -904,6 +913,9 @@ export interface UseInput {
   fileBytes?: Buffer[];
   /** translate: target language */
   targetLanguage?: string;
+  /** decide (CLM): the state and the typed questions */
+  state?: unknown;
+  questions?: Record<string, unknown>;
   size?: string;
   count?: number;
   /** music: seconds */
@@ -961,6 +973,10 @@ export async function useOpenModel(ctx: AgentContext, input: UseInput, waitMs = 
     case "embed":
       promptChars = texts.reduce((n, t) => n + t.length, 0);
       secret = { input: texts };
+      break;
+    case "decide":
+      secret = { state: input.state ?? "", questions: input.questions ?? {} };
+      promptChars = JSON.stringify(secret).length;
       break;
     case "rerank":
       promptChars = (input.query ?? "").length + (input.documents ?? []).reduce((n, d) => n + d.length, 0);

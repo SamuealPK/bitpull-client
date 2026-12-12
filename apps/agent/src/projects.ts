@@ -1722,8 +1722,18 @@ export class ProjectManager {
    * the oldest messages were dropped in silence. A failed summary leaves that older behaviour.
    */
   private async autoCompact(s: Session) {
-    const size = s.messages.reduce((n, m) => n + m.content.length, 0);
+    let size = s.messages.reduce((n, m) => n + m.content.length, 0);
     if (size <= HISTORY_CHARS || s.messages.length < 6) return;
+    // First CLM (2026-12-12): old action results no longer needed are cut to a line, everything else stays word for
+    // word. Only when it is not enough, or CLM is not on this computer, the person's others or the community, the
+    // summary below.
+    const trimmed = await this.trimWithClm(s).catch(() => 0);
+    if (trimmed > 0) {
+      size = s.messages.reduce((n, m) => n + m.content.length, 0);
+      this.event(s, { kind: "notice", code: "compacted_clm", text: `${size + trimmed}>${size}` });
+      await this.log(s, "compact", { before: size + trimmed, after: size, clm: true });
+      if (size <= HISTORY_CHARS) return;
+    }
     let keep = 0;
     let upto = s.messages.length;
     while (upto > 1 && keep + s.messages[upto - 1]!.content.length <= HISTORY_CHARS * 0.4) keep += s.messages[--upto]!.content.length;
@@ -1749,6 +1759,39 @@ export class ProjectManager {
     } catch {
       /* the oldest messages are left out, as before */
     }
+  }
+
+  /**
+   * CLM's compaction, like fast-jev-compaction but with an open model: for each long result of an action in the older
+   * part of the session, one yes/no question — is it still needed word for word to go on? — asked with the work as it
+   * is now (the first request and the latest messages). Results it says are no longer needed keep their first line and
+   * a note; the agent's actions and every other message stay as they are. Returns the characters saved.
+   */
+  private async trimWithClm(s: Session): Promise<number> {
+    const { decide } = await import("./clm.js");
+    const recentFrom = Math.max(1, s.messages.length - 6);
+    const old = s.messages.map((m, i) => ({ m, i })).filter(({ m, i }) => i > 0 && i < recentFrom && m.role === "user" && m.content.startsWith("<result") && m.content.length > 1500);
+    if (!old.length) return 0;
+    const goal = s.messages[0]!.content.slice(0, 2000);
+    const now = s.messages.slice(recentFrom).map((m) => `${m.role === "user" ? "Person/tools" : "Agent"}: ${m.content.slice(0, 1200)}`).join("\n\n");
+    const questions: Record<string, { type: "noul"; instructions: string }> = {};
+    for (const { m, i } of old.slice(-40)) {
+      const action = s.messages[i - 1]?.role === "assistant" ? s.messages[i - 1]!.content.slice(0, 400) : "";
+      questions[`r${i}`] = { type: "noul", instructions: `An earlier step of this work: the agent did ${action || "an action"} and got this result (${m.content.length} characters), beginning: ${m.content.slice(0, 300)}\nIs this result still needed word for word to finish the work (running the action again would not do)?` };
+    }
+    const answers = await decide(this.ctx, `The person's request:\n${goal}\n\nWhat is happening now:\n${now}`, questions);
+    let saved = 0;
+    for (const [id, a] of Object.entries(answers)) {
+      if (a.type !== "noul" || a.noul >= 0.5) continue;
+      const i = Number(id.slice(1));
+      const msg = s.messages[i];
+      if (!msg) continue;
+      const head = msg.content.split("\n").slice(0, 2).join("\n").slice(0, 300);
+      const short = `${head}\n[… ${msg.content.length - head.length} characters left out as no longer needed; run the action again if you need them]`;
+      saved += msg.content.length - short.length;
+      msg.content = short;
+    }
+    return Math.max(0, saved);
   }
 
   /** "/btw" and "/recap": a question on the side, answered from the conversation, kept out of it. */

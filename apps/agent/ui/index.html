@@ -84,6 +84,18 @@
   .views { display:flex; gap:4px; } .views button { background:transparent; color:var(--muted); padding:5px 12px; } .views button.on { background:var(--bg); color:var(--text); border:1px solid var(--line); }
   /* Videos (2026-12-08): the media library on the left, the videos and their changes on the right. */
   #video-view { max-width:1200px; margin:0 auto; padding:16px; display:grid; gap:12px; grid-template-columns:minmax(260px,360px) minmax(0,1fr); }
+  #lab-view { max-width:1000px; margin:0 auto; padding:16px; }
+  #lab-view h2 { margin:0 0 6px; font-size:16px; }
+  #lab-view .lab-sec { margin-bottom:22px; }
+  #lab-view .lab-model { margin:10px 0; padding:12px; }
+  #lab-view .lab-versions { width:100%; border-collapse:collapse; margin:8px 0; }
+  #lab-view .lab-versions td { padding:4px 6px; border-top:1px solid var(--line, #333); }
+  #lab-view .lab-actions { text-align:right; white-space:nowrap; }
+  #lab-view .lab-list { list-style:none; padding:0; margin:8px 0; }
+  #lab-view .lab-list li { padding:3px 0; }
+  #lab-view label { display:block; margin:8px 0; }
+  #lab-view input[type=search] { min-width:280px; }
+  #lab-view progress { width:200px; vertical-align:middle; }
   @media (max-width:820px) { #video-view { grid-template-columns:minmax(0,1fr); } }
   #video-view h2 { margin:0 0 6px; font-size:16px; }
   .vv-drop { border:1.5px dashed var(--line); border-radius:10px; padding:14px; text-align:center; color:var(--muted); font-size:13.5px; margin:8px 0; }
@@ -487,7 +499,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
 <div id="app" hidden>
 <header>
   <h1 data-i18n="app.title"></h1>
-  <nav class="views"><button id="view-chat" data-i18n="view.chat" data-tip="tip.view.chat"></button><button id="view-projects" data-i18n="view.projects" data-tip="tip.view.projects"></button><button id="view-video" data-i18n="view.video" data-tip="tip.view.video"></button><button id="view-panel" data-i18n="view.panel" data-tip="tip.view.panel"></button></nav>
+  <nav class="views"><button id="view-chat" data-i18n="view.chat" data-tip="tip.view.chat"></button><button id="view-projects" data-i18n="view.projects" data-tip="tip.view.projects"></button><button id="view-video" data-i18n="view.video" data-tip="tip.view.video"></button><button id="view-lab" data-i18n="view.lab" data-tip="tip.view.lab"></button><button id="view-panel" data-i18n="view.panel" data-tip="tip.view.panel"></button></nav>
   <div class="head-right">
     <div class="pills" id="pills"></div>
     <button class="secondary icon" id="theme-btn" data-tip="tip.theme" aria-label="Theme"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg></button>
@@ -661,6 +673,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     </div>
   </div>
 </div>
+<div id="lab-view" hidden><div id="lab-box"></div></div>
 <div id="video-view" hidden>
   <section id="vv-library">
     <h2 data-i18n="video.library"></h2>
@@ -1874,7 +1887,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ---- open AI models to share, and the lender's limits ------------------------------------
-const TASK_ORDER = ["chat", "vision", "ocr", "translate", "embed", "rerank", "image", "upscale", "stt", "tts", "music"];
+const TASK_ORDER = ["chat", "vision", "ocr", "translate", "embed", "rerank", "decide", "image", "upscale", "stt", "tts", "music"];
 let weekModels = { mostUsed: null, mostWanted: null }, weekAt = 0;
 async function loadWeekModels() {
   if (Date.now() - weekAt < 10 * 60_000) return;
@@ -1887,10 +1900,11 @@ function renderModels(st, task, progress) {
     ? `<span class="missing">${esc(t("models.engine.unsupported"))}</span>`
     : lem.running ? `<span class="ok">✓ ${esc(t("setup.status.running"))}</span>`
     : `<button data-lemonade="1" data-tip="tip.models.engine">${esc(t(lem.installed ? "models.engine.repair" : "models.engine.install"))}</button>${progress(task("download-lemonade"))}${lem.error ? `<div class="status missing">${esc(lem.error)}</div>` : ""}`;
-  const installed = (m) => m.runtime === "ollama"
+  // CLM (decisions) has its own engine, installed with the model: it is ready whenever it can be downloaded.
+  const installed = (m) => m.runtime === "clm" ? !!(st.clm && st.clm.installed) : m.runtime === "ollama"
     ? st.ollama.models.some((x) => x === m.id || x === m.id + ":latest")
     : lem.models.includes(m.id);
-  const ready = (m) => m.runtime === "ollama" ? st.ollama.running : lem.running;
+  const ready = (m) => m.runtime === "clm" ? true : m.runtime === "ollama" ? st.ollama.running : lem.running;
   const html = [`<div class="check-row"><div style="flex:1 1 280px"><strong>${esc(t("models.engine.title"))}</strong><div class="status">${esc(t("models.engine.help"))}</div></div><div style="text-align:end;min-width:220px">${engine}</div></div>`];
   void loadWeekModels();
   // Model of the week: what the network uses most, and what it wants most for each computer that offers it.
@@ -3273,8 +3287,11 @@ window.addEventListener("resize", fitChat);
 function showView(name) {
   // Projects open in their own page, the editor: the dashboard stays as it was.
   if (name === "projects") { location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}`); return; }
-  const isChat = name === "chat", isProjects = false, isVideo = name === "video", isPanel = !isChat && !isVideo;
+  const isChat = name === "chat", isProjects = false, isVideo = name === "video", isLab = name === "lab", isPanel = !isChat && !isVideo && !isLab;
   $("chat-view").hidden = !isChat;
+  $("lab-view").hidden = !isLab;
+  $("view-lab").classList.toggle("on", isLab);
+  if (isLab) labOpen().catch((err) => { $("lab-box").textContent = explain(err); });
   $("video-view").hidden = !isVideo;
   $("view-video").classList.toggle("on", isVideo);
   if (isVideo) loadVideos().catch((err) => { $("vv-lib-msg").className = "msg error"; $("vv-lib-msg").textContent = explain(err); });
@@ -3303,6 +3320,18 @@ $("view-chat").addEventListener("click", () => showView("chat"));
 $("view-projects").addEventListener("click", () => showView("projects"));
 $("view-panel").addEventListener("click", () => showView("panel"));
 $("view-video").addEventListener("click", () => showView("video"));
+$("view-lab").addEventListener("click", () => showView("lab"));
+// ---- Models (2026-12-12): modellab.js, loaded the first time the tab opens -------------------------------------------
+let labView = null;
+async function labOpen() {
+  if (labView) return labView.refresh();
+  if (!window.BitPullModelLab) {
+    await fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": token || "" } }).catch(() => null);
+    await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/modellab.js"; sc.onload = r; sc.onerror = r; document.body.append(sc); });
+  }
+  if (!window.BitPullModelLab) throw new Error("agent_down");
+  labView = window.BitPullModelLab.mount($("lab-box"), { api, t, explain, lang });
+}
 
 // ---- Videos (2026-12-08): a description + images and sounds of the media library → a film made in Blender by code ----
 const vv = { media: [], videos: [], picked: [], current: null, mark: {}, timer: null };
@@ -4321,6 +4350,7 @@ window.addEventListener("scroll", hideTip, { passive: true });
   if (params.get("view") === "panel") view = "panel";
   if (params.get("view") === "chat") view = "chat";
   if (params.get("view") === "video") view = "video";
+  if (params.get("view") === "lab") view = "lab";
   showView(view);
   // A command of Projects ("/usage", "/groups"…) opens the part of the panel it is about.
   if (params.get("view") === "panel") setTimeout(() => openSection(params.get("section") || "folders.title"), 300);

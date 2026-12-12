@@ -3,14 +3,16 @@ import { cp, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { addMedia, mediaById, readFilm, saveFilm } from "./films.js";
 import { ToolError, useOpenModel, type AgentContext } from "./tools.js";
+import { openVoiceFor, openVoicesSupported, speakOpen } from "./openvoices.js";
 import { NATURAL_VOICES } from "./voice.js";
 
 /**
  * Dubbing a video into another of the 12 languages (gap analysis, 2026-12-11). Each voice of the video made by BitPull
  * already has its text: it is translated with an open model (free on the person's computers, or the network in
  * credits) and read again in the new language, by Kokoro where it speaks that language (English, Spanish, French,
- * Italian, Portuguese, Hindi, Chinese: free) or by a natural voice of BitPull's paid models for the others (German,
- * Russian, Arabic, Bengali, Indonesian), in credits. The result is a copy of the video's folder, "<name>-<lang>", with
+ * Italian, Portuguese, Hindi, Chinese: free), by an open Piper voice on this computer for German, Russian, Arabic and
+ * Bengali (free, from 2026-12-12: openvoices.ts), or by a natural voice of BitPull's paid models for Indonesian (and
+ * when the open voices cannot run on this computer), in credits. The result is a copy of the video's folder, "<name>-<lang>", with
  * the new voices in place of the old ones: render it, or put it together, as any video. Blender characters move their
  * mouths with the new voice through bitpull_film's lipsync() (the scenes are built again in the copy).
  */
@@ -61,8 +63,10 @@ export async function dubFilm(ctx: AgentContext, folder: string, o: { language: 
   const voices = film.sounds.filter((s) => s.role === "voice");
   if (!voices.length) throw new ToolError("subtitles_no_voice");
   const kokoro = NATURAL_VOICES[o.language];
-  const paidVoices = kokoro ? [] : ((await ctx.client.aiVoices().catch(() => ({ voices: [] }))).voices ?? []);
-  if (!kokoro && !paidVoices.length) throw new ToolError("dub_no_voice");
+  // Open voices (free, on this computer) for German, Russian, Arabic and Bengali; a paid voice is chosen only by name.
+  const open = !kokoro && openVoicesSupported() && !(o.voice && !o.voice.startsWith("piper:")) ? openVoiceFor(o.language) : [];
+  const paidVoices = kokoro || open.length ? [] : ((await ctx.client.aiVoices().catch(() => ({ voices: [] }))).voices ?? []);
+  if (!kokoro && !open.length && !paidVoices.length) throw new ToolError("dub_no_voice");
   const target = join(dirname(folder), `${basename(folder)}-${o.language}`);
   if (existsSync(target)) throw new ToolError("dub_folder_exists");
   await mkdir(target, { recursive: true });
@@ -91,6 +95,11 @@ export async function dubFilm(ctx: AgentContext, folder: string, o: { language: 
       const r = await makeVoice(ctx, { text, voice, name: `${m.name} (${o.language})`.slice(0, 80), placement: o.placement });
       item = r.media;
       cost += Number(r.cost ?? 0);
+    } else if (open.length) {
+      const voice = open.find((v) => v.id === o.voice) ?? open[0]!;
+      const parts: Buffer[] = [];
+      for (const piece of chunks(text, 500)) parts.push(await speakOpen(voice.id, piece));
+      item = await addMedia(ctx, { name: `${m.name} (${o.language})`.slice(0, 80), note: `Dubbed voice (${NAMES[o.language]}), open voice ${voice.name} (${voice.licence})`, data: `data:audio/wav;base64,${joinAudio(parts, "audio/wav").toString("base64")}`, fileName: "voice.wav", transcript: text });
     } else {
       const voice = o.voice && paidVoices.some((v) => v.id === o.voice) ? o.voice : paidVoices[0]!.id;
       const parts: Buffer[] = [];

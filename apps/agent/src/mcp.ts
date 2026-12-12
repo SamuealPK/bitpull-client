@@ -229,7 +229,7 @@ export const MCP_GROUPS: McpGroup[] = [
     notes:
       "use_open_model files must be in a folder authorised in BitPull; images and audio are saved as files and their paths returned; the computer that runs it can read the request (placement mine for private data). " +
       "Proprietary models pass through the BitPull server to the provider: NOT end-to-end encrypted; never send secrets or personal data the person has not agreed to share. Paid work costs credits: say so first.",
-    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote"],
+    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove"],
   },
   {
     tool: "bitpull_jobs",
@@ -241,7 +241,7 @@ export const MCP_GROUPS: McpGroup[] = [
     tool: "bitpull_video",
     about: "Videos like the short \"Keep Warm\" (everything built in Blender by code you write) from the person's description and their own images and sounds, kept in a media library that every video can use; rendered free on their computers and put together into one MP4.",
     notes: "Start with video_new (or videos to see the library), then open the folder and follow the make-film skill: plan the shots in film.json, build them, show one preview still per shot, render with video_render when the person agrees. A change on one shot: video_change, then change and render only that shot.",
-    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
+    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_check_ai_mark", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
   },
   {
     tool: "bitpull_repos",
@@ -796,7 +796,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     {
       description:
         "Open AI models online on the BitPull network right now, with the tasks each can do: chat, vision, ocr, translate, embed, rerank, image, upscale, stt (speech to text), tts (text to speech), music. Filter by task.",
-      inputSchema: { task: z.enum(["chat", "vision", "ocr", "translate", "embed", "rerank", "image", "upscale", "stt", "tts", "music"]).optional() },
+      inputSchema: { task: z.enum(["chat", "vision", "ocr", "translate", "embed", "rerank", "decide", "image", "upscale", "stt", "tts", "music"]).optional() },
       annotations: { readOnlyHint: true },
     },
     ({ task }) => run(() => openModelsFor(ctx, task)),

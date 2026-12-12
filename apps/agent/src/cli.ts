@@ -70,6 +70,7 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
                                   "bitpull chat kimi", -p "question" for one answer, --mine for your computers only,
                                   or pipe text in: cat log.txt | bitpull chat -p "what went wrong?"
   bitpull remote ssh user@host:/path   a server's folder for Projects (sshfs); "remote devcontainer on|off" for dev containers
+  bitpull ai-mark <file>          Whether a picture or video carries BitPull's AI mark (metadata, invisible watermark)
   bitpull blender [--sandbox] …   Blender for a video's folder (in the sandbox when it uses resources made by others)
   bitpull acp                     the agent of Projects inside JetBrains IDEs, Zed and other editors
                                   (Agent Client Protocol; BITPULL_ACP_MODEL, BITPULL_ACP_MODE)
@@ -908,6 +909,15 @@ async function main(argv: string[]): Promise<void> {
       }
       throw new Error("Usage: bitpull remote ssh user@host:/path   ·   bitpull remote devcontainer on|off (inside the project). WSL folders (\\\\wsl$\\…) need nothing.");
     }
+    case "ai-mark": {
+      // Whether a picture or video carries BitPull's AI mark (metadata and invisible watermark, 2026-12-12).
+      if (!arg) throw new Error("Usage: bitpull ai-mark <picture or video>");
+      const { checkFile } = await import("./aimark.js");
+      const r = await checkFile(resolvePath(arg));
+      console.log(r.verdict === "ai" ? "Made with AI by BitPull: the mark is there." : r.verdict === "likely" ? "Probably made with AI by BitPull: a weak mark (a heavily changed copy)." : "No BitPull mark found. This does not prove that no AI made it.");
+      console.log(`metadata: ${r.metadata ? "yes" : "no"} · watermark: ${r.watermark === null ? "not readable (Blender is needed for this kind of file)" : r.watermark}`);
+      return;
+    }
     case "blender": {
       // Blender for a video's folder; inside the sandbox when it uses resources made by others (2026-12-11).
       const all = [arg, ...rest].filter((x): x is string => typeof x === "string");
@@ -1062,7 +1072,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-const COMMANDS = ["acp", "allow", "ask", "balance", "blender", "remote", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
+const COMMANDS = ["acp", "ai-mark", "allow", "ask", "balance", "blender", "remote", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
 
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
