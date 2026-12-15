@@ -36,6 +36,15 @@
   .bp-drop-card button { min-height:40px; padding:8px 16px; border-radius:10px; border:1px solid var(--line,#33363f); font:600 14px system-ui, sans-serif; cursor:pointer;
     background:transparent; color:var(--text,#ececec); }
   .bp-drop-card button.bp-yes { background:var(--accent,#7f95ff); border-color:var(--accent,#7f95ff); color:#0d0f14; }
+  .bp-drop-card.bp-kaggle { width:min(600px,100%); max-height:calc(100vh - 32px); overflow:auto; }
+  .bp-kaggle-steps { margin:12px 0; padding-inline-start:22px; display:flex; flex-direction:column; gap:14px; font-size:14px; }
+  .bp-kaggle-steps button { margin-top:8px; }
+  .bp-kaggle-line { display:flex; gap:8px; align-items:center; }
+  .bp-kaggle-line input { flex:1; min-width:0; min-height:40px; margin-top:8px; padding:8px 12px; border-radius:10px; border:1px solid var(--line,#33363f); background:var(--bg,#16181d); color:var(--text,#ececec); font:14px ui-monospace, Menlo, Consolas, monospace; }
+  .bp-kaggle-ok { display:flex; gap:8px; align-items:flex-start; margin-top:8px; cursor:pointer; }
+  .bp-drop-card .bp-kaggle-msg { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; }
+  .bp-drop-card .bp-kaggle-msg.bp-good { color:var(--muted,#a2a19b); }
+  .bp-drop-card .bp-kaggle-fix:empty { display:none; }
   .bp-drop-card .bp-drop-msg { color:#ff8a8a; font-size:13px; min-height:1em; }`;
   document.head.appendChild(css);
 
@@ -155,6 +164,116 @@
     return dialog({ title: t("drop.files.title"), text: t("drop.files") });
   };
 
+  // ---- the person's Kaggle account (2026-12-15): three guided steps, the same window everywhere; an assistant can
+  // make it appear, never fill it. Every error says what happened and what to do.
+  const get = (path) => fetch(path, { headers: { "x-bitpull-token": token } }).then((r) => r.json());
+  const kaggleSay = (err) => {
+    const m = String((err && err.message) || err || "");
+    const code = /^((?:lab_)?kaggle_[a-z_]+)/.exec(m)?.[1];
+    const words = code ? t(`lab.err.${code}`) : "";
+    if (!code || words === `lab.err.${code}`) return /Failed to fetch|Load failed|NetworkError/.test(m) ? t("err.agent_down") : m;
+    // Kaggle's own words, or the last lines of the work, after ours.
+    const why = m.slice(code.length).replace(/^[:\s]+/, "").slice(0, 500);
+    return why && !/^\d+$/.test(why) ? `${words}\n${t("kg.original")} ${why}` : words;
+  };
+  const openPage = (url) => api("/api/open", { url }).catch(() => window.open(url, "_blank", "noopener"));
+  const KAGGLE_PAGE = { kaggle_account_new: "settings", kaggle_phone: "settings", kaggle_no_internet: "settings", kaggle_sessions: "code" };
+
+  async function kaggleWindow(onDone, another) {
+    await ready;
+    if (document.getElementById("bp-kaggle")) return;
+    const state = await get("/api/kaggle").catch(() => ({}));
+    const wrap = document.createElement("div");
+    wrap.className = "bp-drop-dialog";
+    wrap.id = "bp-kaggle";
+    wrap.setAttribute("role", "dialog");
+    wrap.setAttribute("aria-modal", "true");
+    const card = document.createElement("div");
+    card.className = "bp-drop-card bp-kaggle";
+    const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+    const close = () => { wrap.remove(); if (onDone) onDone(); };
+    const msg = el("div", "", "bp-drop-msg bp-kaggle-msg");
+    msg.setAttribute("role", "status");
+    const fix = el("div", "", "bp-drop-row bp-kaggle-fix");
+    const tell = (text, good) => { msg.textContent = text; msg.classList.toggle("bp-good", !!good); fix.textContent = ""; };
+    const fail = (err) => {
+      tell(kaggleSay(err));
+      const page = KAGGLE_PAGE[/^(kaggle_[a-z_]+)/.exec(String(err.message || err))?.[1]];
+      if (page) fix.append(button("kg.open", "tip.kg.open", "", () => openPage(`https://www.kaggle.com/${page}`)));
+    };
+
+    async function finished(user) {
+      card.textContent = "";
+      const k = await get("/api/kaggle").catch(() => ({}));
+      card.append(el("h2", t("lab.kaggle.as", { user })));
+      if (k.quota && k.quota.gpu) card.append(el("p", t("lab.kaggle.left", { gpu: k.quota.gpu.left, gputotal: k.quota.gpu.total, tpu: k.quota.tpu ? k.quota.tpu.left : 0, tputotal: k.quota.tpu ? k.quota.tpu.total : 0 })));
+      card.append(el("p", t("kg.test.why")));
+      const row = el("div", "", "bp-drop-row");
+      const go = button("kg.test", "tip.kg.test", "bp-yes", async () => {
+        go.disabled = true;
+        tell(t("kg.testing"), true);
+        try {
+          const run = await api("/api/kaggle/test", {});
+          for (;;) {
+            await new Promise((r) => setTimeout(r, 3000));
+            if (!wrap.isConnected) return;
+            const now = ((await get("/api/kaggle").catch(() => ({}))).runs || []).find((r) => r.id === run.id);
+            if (!now) continue;
+            if (now.state === "done") { tell(t("kg.test.ok"), true); break; }
+            if (now.state === "failed" || now.state === "stopped") { fail(now.error || "kaggle_stopped"); break; }
+            tell(`${t("kg.testing")} (${t(`lab.kaggle.st.${now.state}`)})`, true);
+          }
+        } catch (err) { fail(err); }
+        go.disabled = false;
+      });
+      row.append(button("kg.close", "tip.kg.close", "", close), go);
+      card.append(msg, fix, row);
+      tell("", true);
+    }
+
+    card.append(el("h2", t("kg.title")), el("p", t(another ? "kg.one" : "lab.kaggle.hint")));
+    const steps = el("ol", "", "bp-kaggle-steps");
+    const one = el("li", t("kg.step1"));
+    one.append(el("br"), button("kg.open", "tip.kg.open", "", () => openPage("https://www.kaggle.com/settings")));
+    const two = el("li", t("kg.step2"));
+    const field = document.createElement("input");
+    Object.assign(field, { type: "password", autocomplete: "off", maxLength: 1000, placeholder: "KGAT_…" });
+    field.setAttribute("aria-label", t("tip.lab.kaggle.token"));
+    field.title = t("tip.lab.kaggle.token");
+    const line = el("div", "", "bp-kaggle-line");
+    line.append(field);
+    if (navigator.clipboard && navigator.clipboard.readText) line.append(button("kg.paste", "tip.kg.paste", "", async () => {
+      try { field.value = (await navigator.clipboard.readText()).trim(); tell("", true); } catch { tell(t("kg.paste.fail")); }
+      field.focus();
+    }));
+    two.append(line);
+    const three = el("li", t("lab.kaggle.limits") + " ");
+    const label = el("label", "", "bp-kaggle-ok");
+    const ok = document.createElement("input");
+    ok.type = "checkbox";
+    label.append(ok, el("span", t("lab.kaggle.accept")));
+    three.append(label);
+    steps.append(one, two, three);
+    const join = async (b, body) => {
+      b.disabled = true;
+      tell(t("kg.checking"), true);
+      try { await finished((await api("/api/kaggle/connect", { ...body, accept: ok.checked })).user); } catch (err) { fail(err); b.disabled = false; }
+    };
+    const row = el("div", "", "bp-drop-row");
+    row.append(button("kg.close", "tip.kg.close", "", close));
+    if (state.found) { const f = button("kg.found", "tip.kg.found", "", () => join(f, { found: true })); row.append(f); }
+    const yes = button("lab.kaggle.connect", "tip.lab.kaggle.connect", "bp-yes", () => join(yes, { token: field.value }));
+    row.append(yes);
+    card.append(steps, msg, fix, row);
+    field.addEventListener("keydown", (e) => e.key === "Enter" && yes.click());
+    wrap.append(card);
+    wrap.addEventListener("keydown", (e) => e.key === "Escape" && close());
+    document.body.appendChild(wrap);
+    if (state.connected && !another) return finished(state.user);
+    setTimeout(() => field.focus(), 0);
+  }
+  window.BitPullKaggle = { open: kaggleWindow, say: async (err) => { await ready; return kaggleSay(err); } };
+
   // ---- approvals: a step an AI app asked for through MCP, or the first start of a stranger's code -------
   // The AI waits; only the person's click here lets it go on. Shown on the dashboard and in Projects alike.
   const aCss = document.createElement("style");
@@ -235,7 +354,9 @@
     try {
       const r = await fetch("/api/approvals", { headers: { "x-bitpull-token": token } });
       if (!r.ok) return;
-      list = (await r.json()).approvals || [];
+      const got = await r.json();
+      list = got.approvals || [];
+      if (got.kaggleSetup) void kaggleWindow();
     } catch {
       return;
     }

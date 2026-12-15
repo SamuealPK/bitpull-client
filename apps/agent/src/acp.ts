@@ -14,6 +14,15 @@ import type { AgentContext } from "./tools.js";
  */
 type Json = Record<string, unknown>;
 
+interface Question {
+  id: string;
+  type: string;
+  command?: string;
+  path?: string;
+  parts?: { title: string; model: string }[];
+  models?: { key: string; name: string }[];
+}
+
 export async function runAcp(cfg: Config, ctx: AgentContext, io: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream } = { input: process.stdin, output: process.stdout }) {
   const send = (msg: Json) => io.output.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
   const pending = new Map<number, (v: Json) => void>();
@@ -61,13 +70,28 @@ export async function runAcp(cfg: Config, ctx: AgentContext, io: { input: NodeJS
       .join("\n");
     s.stop = new AbortController();
     await pm.send({ id: sessionId, text });
+    // The editor asks the person; a sub-agent's question says whose it is.
+    const askPerson = async (id: string, q: Question, who = "") => {
+      // Which model works on each part, before the yes.
+      const parts = q.parts?.map((x) => `${x.title} (${q.models?.find((m) => m.key === x.model)?.name ?? "same model"})`).join(", ");
+      const answer = await request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: `p${q.id}`, title: who + (q.type === "command" ? `Run: ${q.command ?? ""}` : q.type === "write" ? `Change ${q.path ?? "a file"}` : parts ? `Start sub-agents: ${parts}` : q.type), kind: q.type === "command" ? "execute" : q.type === "write" ? "edit" : "other", status: "pending" },
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "reject", name: "Reject", kind: "reject_once" },
+        ],
+      });
+      const out = (answer.outcome ?? {}) as Json;
+      pm.approve({ id, action: q.id, approved: out.outcome === "selected" && out.optionId === "allow" });
+    };
     let cursor = 0;
     for (;;) {
       if (s.stop.signal.aborted) {
         pm.stopRun({ id: sessionId });
         return { stopReason: "cancelled" };
       }
-      const st = (await pm.state({ id: sessionId, after: cursor, wait: 10_000 })) as { status: string; total: number; events: ProjectEvent[]; pending: { id: string; type: string; command?: string; path?: string } | null };
+      const st = (await pm.state({ id: sessionId, after: cursor, wait: 10_000 })) as { status: string; total: number; events: ProjectEvent[]; pending: Question | null; waiting?: { id: string; title: string }[] };
       for (const e of st.events) {
         if (e.kind === "assistant" && e.text) update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: e.text } });
         else if (e.kind === "action") update(sessionId, { sessionUpdate: "tool_call", toolCallId: `e${e.n}`, title: `${e.action ?? "action"} ${e.path ?? e.text ?? ""}`.trim().slice(0, 200), kind: kindOf(e.action), status: "completed", ...(e.path ? { locations: [{ path: e.path }] } : {}) });
@@ -75,18 +99,14 @@ export async function runAcp(cfg: Config, ctx: AgentContext, io: { input: NodeJS
         else if (e.kind === "error") update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `\n(${e.code ?? "error"}${e.text ? `: ${e.text}` : ""})\n` } });
       }
       cursor = st.total;
+      for (const w of st.waiting ?? []) {
+        const c = (await pm.state({ id: w.id, after: Number.MAX_SAFE_INTEGER })) as { status: string; pending: typeof st.pending };
+        if (c.status === "limit") pm.stopRun({ id: w.id });
+        else if (c.pending) await askPerson(w.id, c.pending, `${w.title}: `);
+      }
+      if (st.waiting?.length) continue;
       if (st.status === "waiting" && st.pending) {
-        const q = st.pending;
-        const answer = await request("session/request_permission", {
-          sessionId,
-          toolCall: { toolCallId: `p${q.id}`, title: q.type === "command" ? `Run: ${q.command ?? ""}` : q.type === "write" ? `Change ${q.path ?? "a file"}` : q.type, kind: q.type === "command" ? "execute" : q.type === "write" ? "edit" : "other", status: "pending" },
-          options: [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
-        });
-        const out = (answer.outcome ?? {}) as Json;
-        pm.approve({ id: sessionId, action: q.id, approved: out.outcome === "selected" && out.optionId === "allow" });
+        await askPerson(sessionId, st.pending);
         continue;
       }
       if (st.status === "limit") {

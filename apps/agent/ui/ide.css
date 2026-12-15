@@ -221,8 +221,14 @@ ul.list.agents li { padding: 0 6px; border-radius: 4px; }
 .ev.action, .ev.notice { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
 .ev.error { color: var(--bad); }
 .ev.output { font: 11.5px/1.4 ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; max-height: 180px; overflow: auto; direction: ltr; text-align: left; }
-#agent-pending, #agent-limit { margin: 0 12px 8px; border: 1px solid var(--focus); border-radius: 6px; padding: 10px; background: var(--bg); }
+#agent-pending, #agent-limit, #agent-waiting { margin: 0 12px 8px; border: 1px solid var(--focus); border-radius: 6px; padding: 10px; background: var(--bg); }
 #agent-limit { border-color: var(--warn); }
+.sub-part { padding: 7px 0; border-top: 1px solid var(--line, var(--input)); }
+.sub-part:first-of-type { border-top: 0; }
+.sub-part strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.sub-part .row { flex-wrap: wrap; gap: 4px 8px; }
+.sub-part select { max-width: 100%; min-width: 0; flex: 1 1 150px; }
+.sub-choice { display: block; padding: 6px 0; }
 #agent-pending code, .code { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; background: var(--input); padding: 6px 8px; border-radius: 4px; display: block; white-space: pre-wrap; overflow-wrap: anywhere; direction: ltr; text-align: left; margin: 6px 0; }
 #agent-changes { padding: 0 12px; }
 #agent-status { padding: 2px 12px 6px; }

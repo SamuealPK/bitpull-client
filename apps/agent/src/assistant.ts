@@ -284,7 +284,9 @@ export class Assistant {
       : "When the person says they give you permission for what the task needs, propose grant_task_permission (scope task, or folder if they say always in a folder).";
     // The person's skills, which the chat's AI loads when one fits (2026-11-30).
     const skills = source === "community" ? "" : await (await import("./skillstore.js")).skillsForModel(this.ctx).catch(() => "");
-    const system = [SYSTEM(), where, granted, skills, t.system].filter(Boolean).join("\n\n");
+    // Always told, so it neither promises free graphics cards that are not there nor forgets those that are.
+    const kaggle = source === "community" ? "" : await (await import("./kaggle.js")).kaggleForAgents().catch(() => "");
+    const system = [SYSTEM(), where, granted, kaggle, skills, t.system].filter(Boolean).join("\n\n");
     let cost = 0;
     let last: Record<string, unknown> = {};
     const finished: { action: string; id: string; undoable: boolean }[] = [];

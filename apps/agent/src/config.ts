@@ -116,6 +116,8 @@ export interface Config {
   terminal?: { enabled: boolean };
   /** Tab completion in Projects, with a small local code model (see complete.ts). */
   completion?: import("./complete.js").CompletionSaved;
+  /** Which models the sub-agents of Projects and "bitpull code" work with (see submodels.ts); nothing = automatic. */
+  subagents?: import("./submodels.js").SubagentSettings;
   /** Language servers in Projects (definition, references, rename…): on unless turned off. */
   lsp?: { enabled?: boolean };
   /** Content hashes of projects' .bitpull/hooks.json the person said yes to. */

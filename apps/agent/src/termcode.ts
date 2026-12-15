@@ -41,6 +41,7 @@ const BUILTIN: TuiCommand[] = [
   { name: "init", desc: "write an instruction file for this project (BITPULL.md)" },
   { name: "plan", args: "[description]", desc: "plan first, without changing files" },
   { name: "multitask", args: "<request>", desc: "split a big request among sub-agents working at the same time, each in its own copy" },
+  { name: "subagents", args: "[auto|same|ask]", desc: "which models sub-agents use: chosen by BitPull, always yours, or asked every time", immediate: true },
   { name: "compact", args: "[focus]", desc: "summarise the conversation to make room" },
   { name: "btw", args: "<question>", desc: "a side question, kept out of the conversation", immediate: true },
   { name: "recap", desc: "what was done and what is left", immediate: true },
@@ -82,6 +83,7 @@ const NOTES: Record<string, string> = {
   diagnostics: "the language server reports {code} errors in the file just changed: the agent fixes them",
   plan_only: "plan mode: {code} not done (switch mode with shift+tab, then ask it to carry out the plan)",
   delegated: "started a sub-agent: {code}",
+  sub_fallback: "the lighter model stopped, the main one goes on: {code}",
   delegated_done: "all {code} sub-agents finished",
   merged_agents: "{code}",
   context_git: "added the project's git: branch, changes, commits and diff",
@@ -109,11 +111,19 @@ interface CodeOptions {
   prompt?: string;
 }
 
+type DelegatePending = {
+  id: string;
+  parts?: { title: string; model: string }[];
+  models?: { key: string; name: string; own: boolean; paid: boolean; leaves: boolean; upTo: number }[];
+};
+
 type View = {
   status: string;
   events: ProjectEvent[];
   total: number;
   pending: { id: string; type: string; path?: string; diff?: string; before?: string; after?: string; command?: string; cwd?: string; risk?: string } | null;
+  /** Sub-agents that wait for the person. */
+  waiting?: { id: string; title: string; status: string }[];
   used: { steps: number; minutes: number; credits: number };
   limits: { steps: number; minutes: number; credits: number };
   changes: { path: string; diff: string }[];
@@ -142,7 +152,14 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
   // "!" runs in this terminal anyway: here it does not depend on the dashboard's terminal switch.
   const local: AgentContext = { ...ctx, config: { ...cfg, terminal: { enabled: true } } };
   // The preview of a site opens in the system browser, where the AI still sees, clicks and types.
-  const pm = new ProjectManager(local, { openPreview: (url) => openInBrowser(url) });
+  const pm = new ProjectManager(local, {
+    openPreview: (url) => openInBrowser(url),
+    // Into the person's real settings, not this session's copy (which has the terminal turned on).
+    saveSubagents: async (settings) => {
+      cfg.subagents = settings;
+      await saveConfig(cfg);
+    },
+  });
   let session: { id: string } | null = null;
   let remoteConfirmed = false;
   let cursor = 0;
@@ -255,6 +272,111 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
     tui.print(result(note ? note.replace("{code}", e.text ?? "") : (e.code ?? "")));
   };
 
+  /** The sub-agents the agent wants to start, each with the model proposed for it: one yes, or another model for any part. */
+  async function answerDelegate(id: string, p: DelegatePending) {
+    const parts = p.parts ?? [];
+    const picked = parts.map((x) => x.model);
+    const modelOf = (key: string) => p.models?.find((m) => m.key === key);
+    const cost = (m?: { own: boolean; upTo: number }) => (!m || m.own ? "free, on your computers" : m.upTo ? `up to ${m.upTo} credits, then it asks` : "credits");
+    let changed = false;
+    for (;;) {
+      tui.print(`\n${box([c.bold(`Start ${parts.length} sub-agents`), "", ...parts.flatMap((x, i) => [`  • ${x.title}`, c.gray(`    ${modelOf(picked[i]!)?.name ?? ""} · ${cost(modelOf(picked[i]!))}`)]), "", c.gray("  each in its own copy of the project")], c.yellow)}`);
+      const lighter = picked.some((k) => k !== "main");
+      const choice = await tui.pick<string>("Start them?", [
+        { label: "Yes", value: "yes" },
+        ...(lighter ? [{ label: `Yes, all with ${modelOf("main")?.name ?? "my model"}`, value: "main" }] : []),
+        ...((p.models?.length ?? 0) > 1 ? [{ label: "Change a model", value: "change" }] : []),
+        { label: "No, do the work without sub-agents", hint: "esc", value: "no" },
+      ], { footer: "Enter to choose · Esc for no · /subagents sets this for good" });
+      if (choice === "change") {
+        const i = await tui.pick<number>("Which part?", parts.map((x, k) => ({ label: x.title, hint: modelOf(picked[k]!)?.name, value: k })), {});
+        if (i === null) continue;
+        const key = await tui.pick<string>(parts[i]!.title, p.models!.map((m) => ({ label: m.name, hint: cost(m), value: m.key })), { current: picked[i]! });
+        if (key) {
+          changed ||= key !== picked[i];
+          picked[i] = key;
+        }
+        continue;
+      }
+      if (choice === "main") picked.fill("main");
+      const approved = choice === "yes" || choice === "main";
+      let leaves = false;
+      if (approved && modelOf("main")?.own && picked.some((k) => modelOf(k)?.leaves)) {
+        leaves = await tui.confirm("A model you chose is not on your computers: the files those parts read leave this computer. Continue?", "Yes, continue", "No, choose again");
+        if (!leaves) continue;
+      }
+      const remember = approved && changed && choice === "yes" && (await tui.confirm("Use these models next time too, for parts like these?", "Yes, remember", "Only now"));
+      pm.approve({ id, action: p.id, approved, ...(approved ? { models: picked, remember, remoteConfirmed: leaves } : {}) });
+      return;
+    }
+  }
+
+  /** One question of the agent, or of one of its sub-agents, answered here by the person. */
+  async function answerPending(id: string, p: NonNullable<View["pending"]>) {
+    // "Yes to all" given to a sub-agent holds for that sub-agent only.
+    const modeFor = async (next: Mode) => {
+      if (id === session?.id) return setMode(next);
+      pm.setMode({ id, mode: next, remoteConfirmed });
+    };
+    if (p.type === "write") {
+      const created = p.before === undefined || p.before === "";
+      tui.print(`\n${box([c.bold(created ? "Create file" : "Edit file"), c.gray(p.path ?? "")], c.yellow)}`);
+      tui.print(p.before !== undefined && p.after !== undefined ? renderDiff(p.before, p.after, renderPlainDiff(p.diff ?? "")) : renderPlainDiff(p.diff ?? ""));
+      const choice = await tui.pick(`Do you want to ${created ? "create" : "make this edit to"} ${(p.path ?? "").split("/").pop()}?`, [
+        { label: "Yes", value: "yes" },
+        { label: "Yes, allow all edits during this session", hint: "shift+tab", value: "edits" },
+        { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
+      ], { footer: "Enter to choose · 1-3 · Esc for no" });
+      if (choice === "edits") await modeFor("edits");
+      pm.approve({ id, action: p.id, approved: choice === "yes" || choice === "edits" });
+      if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
+    } else if (p.type === "delegate") {
+      await answerDelegate(id, p as DelegatePending);
+    } else if (p.type === "merge") {
+      const { tasks = [], unfinished = [] } = p as { tasks?: string[]; unfinished?: string[] };
+      tui.print(`\n${box([c.bold(`Merge ${tasks.length} sub-agents' work`), "", ...tasks.map((x) => `  • ${x}${unfinished.includes(x) ? c.yellow(" (not finished)") : ""}`), c.gray("  into the project's current branch")], c.yellow)}`);
+      const yes = await tui.confirm("Merge now?", "Yes", "No");
+      pm.approve({ id, action: p.id, approved: yes });
+    } else if (p.type === "memory") {
+      const m = p as { memory?: string; scope?: string };
+      tui.print(`\n${box([c.bold("Remember"), "", `  ${m.memory ?? ""}`], c.yellow)}`);
+      const choice = await tui.pick("Should the agent remember this?", [
+        { label: "Yes, for this project", hint: "BITPULL.md", value: "project" },
+        { label: "Yes, for all my projects", hint: "~/.bitpull/BITPULL.md", value: "all" },
+        { label: "No", hint: "esc", value: "no" },
+      ], { footer: "Enter to choose · 1-3 · Esc for no" });
+      pm.approve({ id, action: p.id, approved: choice === "project" || choice === "all", scope: choice ?? undefined });
+    } else if ((p.type as string) === "folder") {
+      const folder = (p as { folder?: string }).folder ?? "";
+      tui.print(`\n${box([c.bold("Use another folder"), "", `  ${folder}`, c.gray("  outside this project: the agent may read and change files there")], c.yellow)}`);
+      const choice = await tui.pick("Allow it?", [
+        { label: "Only for this agent", value: "once" },
+        { label: "Always (add it to your projects)", value: "always" },
+        { label: "No", hint: "esc", value: "no" },
+      ], { footer: "Enter to choose · Esc for no" });
+      pm.approve({ id, action: p.id, approved: choice === "once" || choice === "always", scope: choice ?? undefined });
+    } else if ((p.type as string) === "site") {
+      const site = (p as { site?: string }).site ?? "";
+      tui.print(`\n${box([c.bold("Use a site in your browser"), "", `  ${site}`, c.gray("  through BitPull's browser extension; allowed from now on (Control panel › Browser)")], c.yellow)}`);
+      const yes = await tui.confirm(`Allow the agent to use ${site}?`, "Yes", "No");
+      pm.approve({ id, action: p.id, approved: yes });
+    } else if (p.type === "tool") {
+      tui.print(`\n${box([c.bold("Use tool"), "", `  ${(p as { tool?: string }).tool ?? ""}`, c.gray(`  ${((p as { args?: string }).args ?? "{}").slice(0, 300)}`)], c.yellow)}`);
+      const yes = await tui.confirm("Do you want to use this tool?", "Yes", "No, and tell the agent what to do differently");
+      pm.approve({ id, action: p.id, approved: yes });
+    } else {
+      tui.print(`\n${box([c.bold("Run command"), "", `  ${p.command}`, c.gray(`  in ${p.cwd} · on this computer`), ...(p.risk ? [c.yellow(`  ${p.risk}`)] : [])], c.yellow)}`);
+      const choice = await tui.pick("Do you want to proceed?", [
+        { label: "Yes", value: "yes" },
+        { label: "Yes, and run commands by themselves during this session", hint: "auto mode", value: "auto" },
+        { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
+      ], { footer: "Enter to choose · 1-3 · Esc for no" });
+      if (choice === "auto") await modeFor("auto");
+      pm.approve({ id, action: p.id, approved: choice === "yes" || choice === "auto" });
+      if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
+    }
+  }
+
   /** Follows the agent until it stops: shows what it does, and asks each approval here. */
   async function follow() {
     if (!session || following) return;
@@ -266,63 +388,19 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
         const v = (await pm.state({ id: session.id, after: cursor, wait: 15_000 })) as View;
         for (const e of v.events) await print(e, v);
         cursor = v.total;
+        // Its sub-agents' questions come here too: before 0.1.67 nobody saw them, and the job waited for ever.
+        for (const w of v.waiting ?? []) {
+          const sub = (await pm.state({ id: w.id, after: Number.MAX_SAFE_INTEGER })) as View;
+          if (sub.status !== "limit" && !sub.pending) continue;
+          tui.print(c.gray(`\n  Sub-agent: ${w.title}`));
+          if (sub.status === "limit") {
+            if (await tui.confirm(`It used ${sub.used.steps} steps, ${sub.used.minutes} min, ${Math.round(sub.used.credits * 100) / 100} credits: its limit. Continue anyway?`, "Continue", "Stop")) pm.proceed({ id: w.id });
+            else pm.stopRun({ id: w.id });
+          } else await answerPending(w.id, sub.pending!);
+        }
+        if (v.waiting?.length) continue;
         if (v.status === "waiting" && v.pending) {
-          const p = v.pending;
-          if (p.type === "write") {
-            const created = p.before === undefined || p.before === "";
-            tui.print(`\n${box([c.bold(created ? "Create file" : "Edit file"), c.gray(p.path ?? "")], c.yellow)}`);
-            tui.print(p.before !== undefined && p.after !== undefined ? renderDiff(p.before, p.after, renderPlainDiff(p.diff ?? "")) : renderPlainDiff(p.diff ?? ""));
-            const choice = await tui.pick(`Do you want to ${created ? "create" : "make this edit to"} ${(p.path ?? "").split("/").pop()}?`, [
-              { label: "Yes", value: "yes" },
-              { label: "Yes, allow all edits during this session", hint: "shift+tab", value: "edits" },
-              { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
-            ], { footer: "Enter to choose · 1-3 · Esc for no" });
-            if (choice === "edits") await setMode("edits");
-            pm.approve({ id: session.id, action: p.id, approved: choice === "yes" || choice === "edits" });
-            if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
-          } else if (p.type === "delegate" || p.type === "merge") {
-            const tasks = (p as { tasks?: string[] }).tasks ?? [];
-            tui.print(`\n${box([c.bold(p.type === "delegate" ? `Start ${tasks.length} sub-agents` : `Merge ${tasks.length} sub-agents' work`), "", ...tasks.map((x) => `  • ${x}`), c.gray(p.type === "delegate" ? "  each in its own copy of the project, with the same model" : "  into the project's current branch")], c.yellow)}`);
-            const yes = await tui.confirm(p.type === "delegate" ? "Start them?" : "Merge now?", "Yes", "No");
-            pm.approve({ id: session.id, action: p.id, approved: yes });
-          } else if (p.type === "memory") {
-            const m = p as { memory?: string; scope?: string };
-            tui.print(`\n${box([c.bold("Remember"), "", `  ${m.memory ?? ""}`], c.yellow)}`);
-            const choice = await tui.pick("Should the agent remember this?", [
-              { label: "Yes, for this project", hint: "BITPULL.md", value: "project" },
-              { label: "Yes, for all my projects", hint: "~/.bitpull/BITPULL.md", value: "all" },
-              { label: "No", hint: "esc", value: "no" },
-            ], { footer: "Enter to choose · 1-3 · Esc for no" });
-            pm.approve({ id: session.id, action: p.id, approved: choice === "project" || choice === "all", scope: choice ?? undefined });
-          } else if ((p.type as string) === "folder") {
-            const folder = (p as { folder?: string }).folder ?? "";
-            tui.print(`\n${box([c.bold("Use another folder"), "", `  ${folder}`, c.gray("  outside this project: the agent may read and change files there")], c.yellow)}`);
-            const choice = await tui.pick("Allow it?", [
-              { label: "Only for this agent", value: "once" },
-              { label: "Always (add it to your projects)", value: "always" },
-              { label: "No", hint: "esc", value: "no" },
-            ], { footer: "Enter to choose · Esc for no" });
-            pm.approve({ id: session.id, action: p.id, approved: choice === "once" || choice === "always", scope: choice ?? undefined });
-          } else if ((p.type as string) === "site") {
-            const site = (p as { site?: string }).site ?? "";
-            tui.print(`\n${box([c.bold("Use a site in your browser"), "", `  ${site}`, c.gray("  through BitPull's browser extension; allowed from now on (Control panel › Browser)")], c.yellow)}`);
-            const yes = await tui.confirm(`Allow the agent to use ${site}?`, "Yes", "No");
-            pm.approve({ id: session.id, action: p.id, approved: yes });
-          } else if (p.type === "tool") {
-            tui.print(`\n${box([c.bold("Use tool"), "", `  ${(p as { tool?: string }).tool ?? ""}`, c.gray(`  ${((p as { args?: string }).args ?? "{}").slice(0, 300)}`)], c.yellow)}`);
-            const yes = await tui.confirm("Do you want to use this tool?", "Yes", "No, and tell the agent what to do differently");
-            pm.approve({ id: session.id, action: p.id, approved: yes });
-          } else {
-            tui.print(`\n${box([c.bold("Run command"), "", `  ${p.command}`, c.gray(`  in ${p.cwd} · on this computer`), ...(p.risk ? [c.yellow(`  ${p.risk}`)] : [])], c.yellow)}`);
-            const choice = await tui.pick("Do you want to proceed?", [
-              { label: "Yes", value: "yes" },
-              { label: "Yes, and run commands by themselves during this session", hint: "auto mode", value: "auto" },
-              { label: "No, and tell the agent what to do differently", hint: "esc", value: "no" },
-            ], { footer: "Enter to choose · 1-3 · Esc for no" });
-            if (choice === "auto") await setMode("auto");
-            pm.approve({ id: session.id, action: p.id, approved: choice === "yes" || choice === "auto" });
-            if (choice === "no" || choice === null) tui.hint("Refused. Type what the agent should do instead.");
-          }
+          await answerPending(session.id, v.pending);
           continue;
         }
         if (v.status === "limit") {
@@ -406,6 +484,20 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
         case "multitask":
           if (!arg) return tui.print(c.gray("  Write the request after /multitask."));
           return send(arg, true);
+        case "subagents": {
+          const now = await pm.subagentSettings();
+          const kept = Object.entries(now.models);
+          const options = [
+            { label: "Automatic", hint: "easier parts to a free or cheaper model, the rest to yours; in auto mode without asking", value: "auto" },
+            { label: "Always my model", hint: "every sub-agent works with the model of the conversation", value: "same" },
+            { label: "Always ask me", hint: "the proposal is shown in auto mode too", value: "ask" },
+            ...(kept.length ? [{ label: "Forget the models I chose", hint: kept.map(([level, key]) => `${level}: ${key === "main" ? "mine" : key.replace(/^\w+:/, "")}`).join(" · "), value: "forget" }] : []),
+          ];
+          const next = ["auto", "same", "ask"].includes(arg) ? arg : await tui.pick<string>("Models of the sub-agents", options, { current: now.choice, subtitle: "They never cost more than your model, and your project goes to nobody new without your yes." });
+          if (next === "forget") await pm.subagentSettings({ forget: true });
+          else if (next) await pm.subagentSettings({ choice: next });
+          return tui.print(result(`sub-agents: ${options.find((o) => o.value === (next ?? now.choice))!.label.toLowerCase()}`));
+        }
         case "review":
         case "security-review":
         case "simplify":

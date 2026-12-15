@@ -1831,6 +1831,7 @@
     { label: t("ide.split"), run: () => { if (active) toggleSplit(); } },
     { label: t("ide.preview"), run: () => openPreview() },
     { label: t("pj.limits"), run: () => editLimits() },
+    { label: t("ide.sub.title"), run: () => subagentSettingsBox() },
     { label: t("pj.folder.add"), run: () => addFolder() },
     ...["bottom", "top", "left", "right"].map((p) => ({ label: `${t("ide.panel.position")}: ${t(`ide.panel.pos.${p}`)}`, run: () => { layoutState.panelPos = p; layout(); } })),
   ];
@@ -2519,6 +2520,7 @@
   const settingsItems = () => ([
     { label: t("ide.palette"), keys: `${MOD}⇧P`, run: palette },
     { label: t("pj.limits"), run: () => editLimits() },
+    { label: t("ide.sub.title"), run: subagentSettingsBox },
     { label: t("ide.preview"), run: openPreview },
     { label: t("ide.terminal.settings"), run: terminalSettings },
     ...(PHONE ? [] : [{ label: t("ide.complete.title"), run: completionSettingsBox }]),
@@ -3845,6 +3847,7 @@
     $("agent-undo").hidden = !v.canUndo;
     $("agent-limit").hidden = v.status !== "limit";
     if (v.status === "limit") $("agent-limit-text").textContent = t("ide.limit.text", { steps: v.limits.steps, minutes: v.limits.minutes, credits: v.limits.credits || "—" });
+    drawWaiting(v.waiting || []);
     renderPending(v.pending);
     const ch = clear($("agent-changes"));
     if (v.changes && v.changes.length) {
@@ -3885,6 +3888,69 @@
       $("prompt").value = p.text;
     } catch (err) { output(explain(err)); }
   }
+  /**
+   * The sub-agents the agent wants to start: what each one does, with which model and for how much at most. One
+   * click starts them as proposed; a menu next to each part changes its model.
+   */
+  function renderDelegate(box, p, refuse) {
+    const parts = p.parts || [];
+    const list = p.models || [];
+    const byKey = new Map(list.map((m) => [m.key, m]));
+    const mine = byKey.get("main");
+    const cost = (m) => (m.own ? t("pj.sub.free") : m.upTo ? t("pj.sub.upto", { n: m.upTo }) : t("pj.sub.credits"));
+    const keep = el("input", { type: "checkbox" });
+    const keepRow = el("label", { class: "row small", hidden: true, "data-tip": "tip.pj.sub.remember" }, keep, el("span", { text: t("pj.sub.remember") }));
+    const picks = [];
+    const changed = () => picks.some((s, i) => s.value !== parts[i].model);
+    const rows = parts.map((x) => {
+      const price = el("span", { class: "muted small" });
+      const sel = el("select", { "data-tip": "tip.pj.sub.model", "aria-label": `${t("pj.sub.model")}: ${x.title}` });
+      const group = (label, some) => { if (some.length) sel.append(el("optgroup", { label }, ...some.map((m) => el("option", { value: m.key, text: m.name })))); };
+      group(t("pj.sub.yours"), mine ? [mine] : []);
+      group(t("mp.origin.own"), list.filter((m) => m.key !== "main" && m.own));
+      group(t("mp.origin.paid"), list.filter((m) => m.key !== "main" && !m.own));
+      sel.value = x.model;
+      const draw = () => { price.textContent = cost(byKey.get(sel.value)); };
+      sel.addEventListener("change", () => { draw(); keepRow.hidden = !changed(); });
+      draw();
+      picks.push(sel);
+      return el("div", { class: "sub-part" }, el("strong", { class: "small", text: x.title }), el("div", { class: "row" }, sel, price));
+    });
+    const start = async (models, remember) => {
+      let remoteConfirmed;
+      // From a model on the person's computers to one outside: the project would leave.
+      if (mine && mine.own && models.some((k) => byKey.get(k).leaves)) { remoteConfirmed = await remoteOk(session.mode === "auto"); if (!remoteConfirmed) return; }
+      try { renderAgent(await api("/api/projects/approve", { id: session.id, action: p.id, approved: true, models, remember, remoteConfirmed })); } catch (err) { output(explain(err)); }
+    };
+    box.append(el("strong", { text: t("pj.ask.delegate", { n: parts.length }) }), ...rows, keepRow,
+      el("p", { class: "muted small", text: t("pj.ask.delegate.note") }),
+      el("div", { class: "row" },
+        el("button", { class: "primary", "data-tip": "tip.pj.sub.start", text: t("pj.sub.start"), onclick: () => start(picks.map((s) => s.value), !keepRow.hidden && keep.checked) }),
+        parts.some((x) => x.model !== "main") ? el("button", { class: "ghost", "data-tip": "tip.pj.sub.allmine", text: t("pj.sub.allmine"), onclick: () => start(parts.map(() => "main"), false) }) : "",
+        el("button", { class: "ghost", "data-tip": "tip.pj.refuse", text: t("pj.refuse"), onclick: refuse })));
+  }
+  /** A sub-agent waits for the person (a question, its limit): said in the coordinator's panel, one click opens it. */
+  function drawWaiting(list) {
+    const box = clear($("agent-waiting"));
+    box.hidden = !list.length;
+    for (const w of list) box.append(el("div", { class: "row" }, el("span", { class: "grow small", text: t("pj.sub.waits", { name: w.title }) }), el("button", { type: "button", class: "primary small", "data-tip": "tip.pj.sub.open", text: t("pj.sub.open"), onclick: () => selectAgent(w.id) })));
+  }
+  /** "Models of the sub-agents": automatic, always the person's, or ask every time. */
+  async function subagentSettingsBox() {
+    let now;
+    try { now = await api("/api/projects/subagents"); } catch (err) { return output(explain(err)); }
+    const kept = Object.keys(now.models).length;
+    const radios = ["auto", "same", "ask"].map((value) => {
+      const input = el("input", { type: "radio", name: "subagents", value });
+      input.checked = now.choice === value;
+      return { input, row: el("label", { class: "sub-choice" }, el("span", { class: "row" }, input, el("strong", { text: t(`ide.sub.${value}`) })), el("span", { class: "muted small", text: t(`ide.sub.${value}.what`) })) };
+    });
+    const forget = el("input", { type: "checkbox" });
+    const go = await modal(t("ide.sub.title"), [el("p", { text: t("ide.sub.intro") }), ...radios.map((x) => x.row), kept ? el("label", { class: "row small" }, forget, el("span", { text: t("ide.sub.forget") })) : "", el("p", { class: "muted small", text: t("ide.sub.rules") })],
+      [{ label: t("pj.no"), ghost: true, value: null }, { label: t("ide.ok"), value: true }]);
+    if (!go) return;
+    try { await api("/api/projects/subagents", { choice: radios.find((x) => x.input.checked).input.value, forget: forget.checked }); output(t("ide.sub.saved")); } catch (err) { output(explain(err)); }
+  }
   let shownPending = null;
   function renderPending(p) {
     const box = $("agent-pending");
@@ -3898,11 +3964,14 @@
       box.append(el("strong", { text: t("pj.ask.write", { path: p.path }) }));
       box.append(el("div", { class: "row" }, el("button", { class: "ghost", "data-tip": "tip.ide.review.open", text: t("ide.review.open"), onclick: () => showReview({ title: t("pj.ask.write", { path: p.path }), before: p.before, after: p.after, path: p.path, pieces: false, acceptLabel: t("pj.approve"), rejectLabel: t("pj.refuse"), accept: () => answer(true), reject: () => answer(false) }) })));
       if (monaco && p.before !== undefined) showReview({ title: t("pj.ask.write", { path: p.path }), before: p.before, after: p.after, path: p.path, pieces: false, acceptLabel: t("pj.approve"), rejectLabel: t("pj.refuse"), accept: () => answer(true), reject: () => answer(false) });
-    } else if (p.type === "delegate" || p.type === "merge") {
-      // The coordinator asks to start sub-agents, or to merge their work into the project.
-      box.append(el("strong", { text: t(p.type === "delegate" ? "pj.ask.delegate" : "pj.ask.merge", { n: (p.tasks || []).length }) }),
+    } else if (p.type === "delegate") {
+      return renderDelegate(box, p, () => answer(false));
+    } else if (p.type === "merge") {
+      // The coordinator asks to merge the sub-agents' work into the project.
+      box.append(el("strong", { text: t("pj.ask.merge", { n: (p.tasks || []).length }) }),
         el("ul", { class: "small" }, ...(p.tasks || []).map((x) => el("li", { text: x }))),
-        el("p", { class: "muted small", text: t(p.type === "delegate" ? "pj.ask.delegate.note" : "pj.ask.merge.note") }));
+        (p.unfinished || []).length ? el("p", { class: "small", text: t("pj.ask.merge.unfinished", { list: p.unfinished.join(", ") }) }) : "",
+        el("p", { class: "muted small", text: t("pj.ask.merge.note") }));
     } else if (p.type === "memory") {
       // A memory: the person decides whether to keep it, and where.
       const where = el("select", { "data-tip": "tip.pj.memory.where" },

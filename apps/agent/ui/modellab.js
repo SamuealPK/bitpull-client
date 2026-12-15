@@ -10,8 +10,11 @@
     const { api, t, explain } = o;
     const say = (err) => {
       const m = String((err && err.message) || err);
-      const code = /^(lab_[a-z_]+)/.exec(m)?.[1];
-      return code && t(`lab.err.${code}`) !== `lab.err.${code}` ? t(`lab.err.${code}`) : explain(err);
+      const code = /^((?:lab|kaggle)_[a-z_]+)/.exec(m)?.[1];
+      if (!code || t(`lab.err.${code}`) === `lab.err.${code}`) return explain(err);
+      // Kaggle's own words, or the last lines of the run, after ours.
+      const why = code.startsWith("kaggle_") ? m.slice(code.length).replace(/^[:\s]+/, "").slice(0, 500) : "";
+      return t(`lab.err.${code}`) + (why && !/^\d+$/.test(why) ? `\n${t("kg.original")} ${why}` : "");
     };
     box.innerHTML = `
       <section class="lab-sec">
@@ -126,7 +129,7 @@
         <label>${esc(t("lab.train.task"))} <select id="lab-task" data-tip="tip.lab.task"><option value="sft">${esc(t("lab.task.sft"))}</option><option value="dpo">${esc(t("lab.task.dpo"))}</option></select></label>
         <label>${esc(t("lab.train.epochs"))} <input type="number" id="lab-epochs" min="1" max="20" value="3" data-tip="tip.lab.epochs"></label>
         <label>${esc(t("lab.train.base"))} <input id="lab-base" maxlength="200" value="${esc(m.trainBase || "")}" placeholder="owner/model" data-tip="tip.lab.base"></label>
-        <label>${esc(t("lab.train.place"))} <select id="lab-place" data-tip="tip.lab.place"><option value="mine">${esc(t("lab.place.mine"))}</option><option value="group">${esc(t("lab.place.group"))}</option><option value="community">${esc(t("lab.place.community"))}</option><option value="rented">${esc(t("lab.place.rented"))}</option></select></label>
+        <label>${esc(t("lab.train.place"))} <select id="lab-place" data-tip="tip.lab.place"><option value="mine">${esc(t("lab.place.mine"))}</option><option value="group">${esc(t("lab.place.group"))}</option><option value="community">${esc(t("lab.place.community"))}</option><option value="rented">${esc(t("lab.place.rented"))}</option><option value="kaggle">${esc(t("lab.place.kaggle"))}</option></select></label>
         <p class="hint" id="lab-place-hint">${esc(t("lab.place.mine.hint"))}</p>
         <div class="row"><button id="lab-go" data-tip="tip.lab.go">${esc(t("lab.train.go"))}</button> <button class="secondary" id="lab-cancel" data-tip="tip.lab.cancel">${esc(t("lab.cancel"))}</button></div>
         <div class="msg" id="lab-train-msg"></div>`;
@@ -141,7 +144,7 @@
         try {
           // What it needs and costs, said first; paid places only after a yes.
           const q = await api("/api/lab/quote", { id: m.id, base: s.querySelector("#lab-base").value.trim(), place: place.value });
-          const parts = [t("lab.quote.card", { gpu: q.gpu })];
+          const parts = place.value === "kaggle" ? [t("lab.kaggle.as", { user: q.kaggleUser }), t("lab.quote.kaggle", { n: q.kaggleHoursLeft ?? "?" })] : [t("lab.quote.card", { gpu: q.gpu })];
           if (q.stream) parts.push(t("lab.quote.stream"));
           if (q.creditsPerHour > 0) parts.push(t("lab.quote.price", { n: q.creditsPerHour }));
           if (q.gated) parts.push(t("lab.quote.gated"));
@@ -150,7 +153,11 @@
           s.hidden = true;
           msg(t("lab.train.started"));
           draw();
-        } catch (err) { out.className = "msg error"; out.textContent = say(err); }
+        } catch (err) {
+          out.className = "msg error"; out.textContent = say(err);
+          // No account yet: the guided window, then the person presses Start again.
+          if (/kaggle_not_connected/.test(String(err.message || err))) window.BitPullKaggle.open(() => { out.textContent = ""; });
+        }
       });
       s.scrollIntoView({ behavior: "smooth" });
     }

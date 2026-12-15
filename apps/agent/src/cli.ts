@@ -123,6 +123,13 @@ Shared compute
   bitpull ask "<prompt>"          ask an open model on the network
         [--model <id>] [--rented]   --rented: a GPU BitPull rents may answer (bought credits, time + tokens)
 
+Your own Kaggle account (free graphics cards for your personal, non-commercial work; the app must be open)
+  bitpull kaggle                  the free hours left this week and your work there
+  bitpull kaggle connect          paste your Kaggle token (kaggle.com/settings/api)
+  bitpull kaggle run <script.py> [files…] [--packages "a b"] [--tpu|--cpu] [--hours n]
+  bitpull kaggle ask <questions.txt> [--model owner/name]   ·   transcribe <files…>   ·   images <descriptions.txt>
+  bitpull kaggle stop <id>        stop one and remove it from Kaggle
+
 Scheduled tasks (reminders, and prompts a model answers at a time; they run while the app is open)
   bitpull schedule                list them; add, edit, on, off, run, rm: see "bitpull schedule help"
 
@@ -968,6 +975,16 @@ async function main(argv: string[]): Promise<void> {
       for (const line of computersText(list)) console.log(line);
       console.log('\n✓ = in your network: it runs your jobs first, for free. Add one with "bitpull network add <computer>".');
       return;
+    }
+    case "kaggle": {
+      const { kaggleCommand } = await import("./kagglecli.js");
+      const { kaggleHelp } = await import("./kaggle.js");
+      return kaggleCommand([arg, ...rest].filter((x): x is string => !!x), (path, body) =>
+        appApi(cfg, path, body).catch(async (err: Error) => {
+          const help = await kaggleHelp(err.message);
+          throw help ? new Error(`${help}\n(${err.message})`) : err;
+        }),
+      );
     }
     case "ask": {
       requireLogin(cfg);

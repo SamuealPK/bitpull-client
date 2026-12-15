@@ -1,3 +1,4 @@
+import { kaggleRun } from "./kagglerun.js";
 import { fingerprint } from "./knownkeys.js";
 import { newerVersion, UPDATE_MANIFEST } from "./updatenote.js";
 import { findEditors, importPreview, vscodeImport, type EditorId } from "./importide.js";
@@ -480,7 +481,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/browser/sites/remove": async (b) => browser.removeSite(b),
     "POST /api/browser/command": async (b) => ({ result: await browser.command(b) }),
     // ---- the person's approvals: what an AI client asked through MCP, a template's first start ----
-    "GET /api/approvals": async () => ({ approvals: approvals.pending() }),
+    "GET /api/approvals": async () => ({ approvals: approvals.pending(), kaggleSetup: (await import("./kaggle.js")).takeSetup() }),
     "POST /api/approvals/request": async (b) => {
       const action = actionByName(String(b.action ?? ""));
       if (!action || action.mcp === false || !mcpNeedsApproval(action, b.args)) throw new ToolError("approval_not_needed");
@@ -1124,6 +1125,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/projects/autopilot/stop": async (b) => projects.autopilotStop(b),
     "POST /api/projects/resolve-conflict": async (b) => projects.resolveConflict(b as never),
     "POST /api/projects/mode": async (b) => projects.setMode(b),
+    "GET /api/projects/subagents": async () => projects.subagentSettings(),
+    "POST /api/projects/subagents": async (b) => projects.subagentSettings(b),
     "POST /api/projects/limits": async (b) => projects.setLimits(b),
     "POST /api/projects/approve": async (b) => projects.approve(b),
     "POST /api/projects/continue": async (b) => projects.proceed(b),
@@ -1508,6 +1511,38 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return setNightly(folder, b.on === true);
     },
     "GET /api/lora": async () => ({ projects: Object.values(await (await import("./lora.js")).loraStates()) }),
+    // The person's own Kaggle account (2026-12-15): free graphics cards for their own work, never for other people's.
+    "GET /api/kaggle": async () => {
+      const k = await import("./kaggle.js");
+      const s = await k.kaggleStatus();
+      return { ...s, account: await k.kaggleState(60_000).catch(() => null), runs: (await k.kaggleRuns()).reverse(), found: !s.connected && !!(await k.tokenOnComputer()) };
+    },
+    "GET /api/kaggle/state": async () => {
+      const k = await import("./kaggle.js");
+      return { ...(await k.kaggleState()), forAgents: await k.kaggleForAgents() };
+    },
+    "POST /api/kaggle/connect": async (b) => {
+      const k = await import("./kaggle.js");
+      return k.connectKaggle(b.found === true ? ((await k.tokenOnComputer()) ?? "") : String(b.token ?? ""), b.accept === true);
+    },
+    "POST /api/kaggle/setup": async () => {
+      const k = await import("./kaggle.js");
+      const s = await k.kaggleStatus();
+      if (!s.connected) k.askSetup();
+      return s.connected ? { connected: true, user: s.user } : { connected: false, opened: true, next: "A window in the BitPull app guides the person in 3 steps (open Kaggle, paste the token, accept the limits). Ask them to bring the app to the front. Never ask for the token here: it goes only in that window. Then check with the action kaggle." };
+    },
+    "POST /api/kaggle/test": async () => (await import("./kaggle.js")).testKaggle(),
+    "POST /api/kaggle/use": async (b) => (await import("./kaggle.js")).useKaggle(String(b.user ?? "")),
+    "POST /api/kaggle/disconnect": async () => {
+      await (await import("./kaggle.js")).disconnectKaggle();
+      return { ok: true };
+    },
+    "POST /api/kaggle/run": async (b) => kaggleRun(ctx.config, b),
+    "POST /api/kaggle/stop": async (b) => (await import("./kaggle.js")).stopKaggle(String(b.id ?? "")),
+    "POST /api/kaggle/forget": async (b) => {
+      await (await import("./kaggle.js")).forgetKaggle(String(b.id ?? ""));
+      return { ok: true };
+    },
     // Models tab (2026-12-12): any open-weight model from Hugging Face, trained with Soup, in versions, lent if wanted.
     "GET /api/lab": async () => {
       const lab = await import("./modellab.js");
@@ -1531,12 +1566,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         const text = typeof b.dataText === "string" ? b.dataText : await readFile(data, "utf8");
         return lab.trainElsewhere(ctx, { id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, place, teamId: typeof b.teamId === "string" ? b.teamId : undefined });
       }
+      if (place === "kaggle") {
+        const text = typeof b.dataText === "string" ? b.dataText : await readFile(data, "utf8");
+        return lab.trainOnKaggle({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined });
+      }
       if (place !== "mine") throw new ToolError("lab_place_not_here");
       const gpus = (await machineInfo()).gpus;
       const nvidia = gpus.filter((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name));
       return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined });
     },
-    "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: String(b.id ?? ""), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
+    "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: String(b.id ?? ""), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented", "kaggle"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
     "POST /api/lab/finish": async (b) => (await import("./modellab.js")).finishVersion({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), n: Number(b.n) }),
     "POST /api/lab/lend": async (b) => (await import("./modellab.js")).setLend(String(b.id ?? ""), b.on === true, b.accept === true),
     "POST /api/lab/token": async (b) => {
@@ -2149,7 +2188,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!handler) return send(res, 404, { error: "not_found" });
       // Only the name of the action, and only if the person turned the statistics on.
       if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
-      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" || url.pathname === "/api/lab/train" ? 150_000_000 : undefined) : {};
+      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" || url.pathname === "/api/lab/train" || url.pathname === "/api/kaggle/run" ? 150_000_000 : undefined) : {};
       if (req.headers["x-bitpull-keepalive"] !== "1") return send(res, 200, await handler(input));
       // The desktop window gives up on a request silent for 60 seconds ("BitPull does not answer" while a rented
       // GPU was starting, ~4 minutes: owner's report, 2026-11-29). For pages that ask: after 15 seconds the
@@ -2185,6 +2224,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     if (!browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
   });
   const stopUsage = startUsageReports(ctx);
+  // Work left at the person's Kaggle when BitPull was closed: followed again, its results come home.
+  void (async () => {
+    const { resumeKaggle } = await import("./kaggle.js");
+    await resumeKaggle();
+    await (await import("./modellab.js")).resumeKaggleTraining(ctx.config.ollamaUrl);
+  })().catch(() => undefined);
   server.on("close", () => {
     stopUsage();
     scheduler.stop();

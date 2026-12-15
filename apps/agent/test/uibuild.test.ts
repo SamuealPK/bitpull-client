@@ -8,6 +8,6 @@ describe("the app's build", () => {
     const build = readFileSync(join(__dirname, "..", "build.mjs"), "utf8");
     const scripts = readdirSync(join(__dirname, "..", "ui")).filter((f) => f.endsWith(".js"));
     expect(scripts).toContain("modellab.js");
-    for (const f of scripts) expect(build, f).toContain(`"${f}"`);
+    for (const f of scripts) expect(build.includes(`["${f}", join(here, "ui", "${f}")]`) || new RegExp(`^(?!.*out\\.push\\(\\["${f.replace(".", "\\.")}"[^\\n]*"[^\\n]*\\.js",).*"${f.replace(".", "\\.")}"`, "m").test(build), f).toBe(true);
   });
 });

@@ -296,7 +296,7 @@ export async function runCloudWorker(d: WorkerDeps): Promise<number> {
       }
       await rm(file, { force: true });
     }
-    const pm = new ProjectManager({ config: { ...d.config, folders: [dir], terminal: { enabled: true } }, client: d.client as CoordinatorClient, save: async () => {} } as never, { notify: () => {}, keepAwake: () => () => {}, ...d.projects });
+    const pm = new ProjectManager({ config: { ...d.config, folders: [dir], terminal: { enabled: true }, subagents: { choice: "same" } }, client: d.client as CoordinatorClient, save: async () => {} } as never, { notify: () => {}, keepAwake: () => () => {}, ...d.projects });
     const v = (await pm.open({ folder: dir, model: t.model, modelName: t.modelName, paid: t.paid, rented: t.rented, placement: "auto", mode: "auto", remoteConfirmed: true, background: true, workspace: "folder" })) as { id: string };
     let message = firstMessage(t);
     let prUrl: string | null = null;

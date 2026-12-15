@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,4 +40,25 @@ describe("bitpull code -p (no terminal)", () => {
     const other = realpathSync(mkdtempSync(join(tmpdir(), "bp-headless-other-")));
     await expect(runCodeHeadless({ folders: [] } as never, {} as never, { prompt: "x", cwd: other, out: s.out, manager: s.pm })).rejects.toThrow("--allow-folder");
   });
+
+  it("answers the sub-agents' questions by the same rules, so the job ends", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bp-headless-sub-")));
+    for (const a of [["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"], ["commit", "-q", "--allow-empty", "-m", "x"]]) execFileSync("git", a, { cwd: root, stdio: "pipe" });
+    const config = { folders: [root], lending: { sandbox: "auto" }, terminal: { enabled: true } };
+    const pm = new ProjectManager({ config, client: {} } as never, {
+      model: async (r) => {
+        const sub = /Your part:/.test(r.messages.find((m) => m.role === "user")!.content);
+        const turns = r.messages.filter((m) => m.role === "assistant").length;
+        if (turns) return { content: '{"action":"done","message":"ok"}' };
+        return { content: sub ? '{"action":"run","command":"touch x"}' : '{"action":"delegate","tasks":[{"title":"a","prompt":"a"},{"title":"b","prompt":"b"}]}' };
+      },
+      modelInfo: async () => ({ size: "small", creditsPerMillion: 1 }),
+      notify: () => {},
+      keepAwake: () => () => {},
+    });
+    const lines: string[] = [];
+    expect(await runCodeHeadless(config as never, {} as never, { prompt: "x", cwd: root, mode: "edits", yes: true, out: (l) => lines.push(l), manager: pm })).toBe(0);
+    expect(lines).toContain("· approved delegate");
+    expect(lines.filter((l) => /^· [ab]: refused command/.test(l)).length).toBeGreaterThan(0);
+  }, 20_000);
 });

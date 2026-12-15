@@ -550,7 +550,10 @@ describe("the chat's AI tests the pages it writes (2026-11-30)", () => {
         }
         await new Promise((r) => setTimeout(r, 40));
       }
-    })();
+    })().catch((err) => {
+      // The test ended and its server closed with a question still on its way: not a failure.
+      if (!stop) throw err;
+    });
     return { seen, close: () => ((stop = true), sockets.forEach((w) => w.close())) };
   }
 

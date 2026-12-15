@@ -95,6 +95,8 @@
   #lab-view .lab-list li { padding:3px 0; }
   #lab-view label { display:block; margin:8px 0; }
   #lab-view input[type=search] { min-width:280px; }
+  #lab-view select { width:auto; max-width:100%; }
+  .kg-why { white-space:pre-wrap; overflow-wrap:anywhere; }
   #lab-view progress { width:200px; vertical-align:middle; }
   @media (max-width:820px) { #video-view { grid-template-columns:minmax(0,1fr); } }
   #video-view h2 { margin:0 0 6px; font-size:16px; }
@@ -886,6 +888,12 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div class="msg" id="group-msg"></div>
   </section>
 
+  <section class="full acc" id="kaggle-sec">
+    <h2 data-i18n="lab.kaggle.title"></h2>
+    <p class="hint" data-i18n="lab.kaggle.hint"></p>
+    <div id="kaggle-box"></div>
+  </section>
+
   <section class="full acc" id="teams">
     <h2 data-i18n="team.title"></h2>
     <p class="hint" data-i18n="team.hint"></p>
@@ -1457,6 +1465,14 @@ function explain(err) {
 /** Runs a button's action: disables it at once, shows "Working…", then the result next to it. */
 /** The person's computers: those in the network run their jobs first, for free. */
 let myNetHtml = "";
+/** The person's own Kaggle account (2026-12-15), next to their computers: for their work only, read at most every 10 minutes. */
+let myKaggle = "", kaggleAt = 0;
+document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("[data-kaggle-open]")) window.BitPullKaggle.open(() => { kaggleAt = 0; kagglePanel?.refresh(); }); });
+function lookAtKaggle() {
+  if (Date.now() - kaggleAt < 600_000) return;
+  kaggleAt = Date.now();
+  api("/api/kaggle").then((k) => { myKaggle = !k.connected ? `<li><span><strong>Kaggle</strong><br><span class="hint">${esc(t("kg.net.none"))}</span></span><button class="secondary" data-kaggle-open data-tip="tip.kg.setup">${esc(t("kg.setup"))}</button></li>` : `<li><span><strong>Kaggle</strong><br><span class="hint">${esc(t("lab.kaggle.net", { user: k.user, gpu: k.quota && k.quota.gpu ? k.quota.gpu.left : "?" }))}</span></span></li>`; }).catch(() => {});
+}
 function renderMyNetwork(s) {
   const nodes = (s.me && s.me.nodes) || [];
   const html = nodes.length ? nodes.map((n) => {
@@ -1476,7 +1492,9 @@ function renderMyNetwork(s) {
     return `<li><span><strong>${esc(name)}</strong><br><span class="hint">${esc(facts)}</span></span><button class="secondary" data-net="${esc(n.id)}" data-net-on="${n.inNetwork ? "" : "1"}" data-tip="${tip}">${esc(t(n.inNetwork ? "mynet.remove" : "mynet.add"))}</button></li>`;
   }).join("") : `<li><span class="hint">${esc(t("mynet.none"))}</span></li>`;
   // Rewritten only when something changed: the refresh must not swallow a click.
-  if (html !== myNetHtml) { myNetHtml = html; $("mynet").innerHTML = html; }
+  const all = html + myKaggle;
+  if (all !== myNetHtml) { myNetHtml = all; $("mynet").innerHTML = all; }
+  lookAtKaggle();
   $("mynet-key").textContent = s.ownKeyPrint ? t("mynet.key.own", { key: s.ownKeyPrint }) : "";
   // A computer of this account that is not in the network (a new login, 2026-12-09): asked once, here and on it.
   let skipped = [];
@@ -3291,6 +3309,7 @@ function showView(name) {
   $("chat-view").hidden = !isChat;
   $("lab-view").hidden = !isLab;
   $("view-lab").classList.toggle("on", isLab);
+  if (isPanel) void kaggleOpen();
   if (isLab) labOpen().catch((err) => { $("lab-box").textContent = explain(err); });
   $("video-view").hidden = !isVideo;
   $("view-video").classList.toggle("on", isVideo);
@@ -3321,6 +3340,16 @@ $("view-projects").addEventListener("click", () => showView("projects"));
 $("view-panel").addEventListener("click", () => showView("panel"));
 $("view-video").addEventListener("click", () => showView("video"));
 $("view-lab").addEventListener("click", () => showView("lab"));
+// ---- the panel's Kaggle section (2026-12-15): kagglepanel.js, when the panel is first shown ----------------------------
+let kagglePanel = null;
+async function kaggleOpen() {
+  if (kagglePanel) return kagglePanel.refresh();
+  if (!window.BitPullKagglePanel) {
+    await fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": token || "" } }).catch(() => null);
+    await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/kagglepanel.js"; sc.onload = r; sc.onerror = r; document.body.append(sc); });
+  }
+  if (window.BitPullKagglePanel && !kagglePanel) kagglePanel = window.BitPullKagglePanel.mount($("kaggle-box"), { api, t });
+}
 // ---- Models (2026-12-12): modellab.js, loaded the first time the tab opens -------------------------------------------
 let labView = null;
 async function labOpen() {

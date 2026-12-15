@@ -39,7 +39,7 @@ const PYTHON = "3.12";
 export const LENDABLE = /^(apache-2\.0|mit|bsd(-[23]-clause)?|gemma|llama3(\.[123])?|llama4|qwen|openrail|openrail\+\+|creativeml-openrail-m|cc-by-4\.0|cc-by-sa-4\.0|cc0-1\.0|deepseek|glm-4|mistral)$/;
 export const lendable = (license: string | null | undefined) => !!license && LENDABLE.test(license.toLowerCase());
 
-export type Place = "mine" | "group" | "community" | "rented";
+export type Place = "mine" | "group" | "community" | "rented" | "kaggle";
 export type LabVersion = {
   n: number;
   kind: "download" | "train";
@@ -57,6 +57,8 @@ export type LabVersion = {
   epochs?: number;
   error?: string;
   log?: string[];
+  /** Training on the person's Kaggle account: the run, so it is followed again after BitPull restarts. */
+  kaggle?: string;
 };
 export type LabModel = {
   id: string;
@@ -565,6 +567,8 @@ export async function finishVersion(o: { ollamaUrl: string; id: string; n: numbe
   if (v.status !== "ready") throw new ToolError("lab_version_not_ready");
   if (v.ollama) await ollamaCopy(o.ollamaUrl, v.ollama, currentName(m), http);
   return update(m.id, (x) => {
+    // Kaggle's free hours are for personal use: what is made with them is never lent for credits.
+    if (v.place === "kaggle") x.lend = false;
     for (const y of x.versions) if (y.n === o.n) y.finished = true;
     x.current = o.n;
   });
@@ -577,6 +581,7 @@ export async function setLend(id: string, on: boolean, accept = false) {
   // The person is told the licence (or that there is none) and confirms; the terms ask lenders to respect it.
   if (on && !lendable(m.license) && !accept) throw new ToolError("lab_license_confirm");
   if (on && m.current === null) throw new ToolError("lab_nothing_finished");
+  if (on && m.versions.some((v) => v.n === m.current && v.place === "kaggle")) throw new ToolError("lab_kaggle_no_lend");
   return update(id, (x) => (x.lend = on));
 }
 
@@ -731,6 +736,98 @@ export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataTex
   return { version: v, task: t, gpu: need.gpu, stream: need.stream };
 }
 
+/** A base model larger than this (about 8 billion parameters) does not fit Kaggle's disk and memory while it is merged. */
+export const KAGGLE_BASE_MAX = 17_500_000_000;
+
+/** The training of Dockerfile.trainer, on Kaggle: the same Soup, llama.cpp and steps, installed at the start of the run. */
+export const KAGGLE_TRAIN = `import glob, os, shutil, subprocess, sys
+env = dict(os.environ, CUDA_VISIBLE_DEVICES="0")
+def step(*c, **k):
+    print("BITPULL", " ".join(c)[:200], flush=True)
+    subprocess.run(list(c), check=True, env=env, **k)
+work = "/tmp/bitpull"
+venv = work + "/venv"
+py = venv + "/bin/python"
+step(sys.executable, "-m", "pip", "install", "-q", "uv")
+step(sys.executable, "-m", "uv", "venv", "--python", "3.12", venv)
+step(sys.executable, "-m", "uv", "pip", "install", "--python", py, "soup-cli[train]==${SOUP_VERSION}", "gguf>=0.17", "sentencepiece", "protobuf", "cmake")
+step("git", "clone", "-q", "--depth", "1", "--branch", "b6000", "https://github.com/ggml-org/llama.cpp", work + "/llama.cpp")
+step(venv + "/bin/cmake", "-S", work + "/llama.cpp", "-B", work + "/build", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF")
+step(venv + "/bin/cmake", "--build", work + "/build", "--target", "llama-quantize", "-j", "4")
+os.makedirs(work + "/data", exist_ok=True)
+shutil.copy(os.environ["BITPULL_INPUT"] + "/train.jsonl", work + "/data/train.jsonl")
+soup = venv + "/bin/soup"
+step(soup, "train", "--config", os.environ["BITPULL_INPUT"] + "/soup.yaml", cwd=work)
+step(soup, "merge", "--adapter", work + "/adapter", "--output", work + "/merged", cwd=work)
+shutil.rmtree(os.path.expanduser("~/.cache/huggingface"), ignore_errors=True)
+step(py, work + "/llama.cpp/convert_hf_to_gguf.py", work + "/merged", "--outfile", work + "/f16.gguf", "--outtype", "f16")
+shutil.rmtree(work + "/merged", ignore_errors=True)
+step(glob.glob(work + "/build/bin/llama-quantize")[0], work + "/f16.gguf", os.environ["BITPULL_OUTPUT"] + "/model.gguf", "Q4_K_M")
+`;
+
+/** Trains a new version on the free graphics cards of the person's own Kaggle account. */
+export async function trainOnKaggle(o: { ollamaUrl: string; id: string; dataText: string; task?: "sft" | "dpo"; epochs?: number; base?: string }) {
+  const m = (await labModels()).find((x) => x.id === o.id);
+  if (!m) throw new ToolError("lab_model_not_found");
+  if (m.versions.some((v) => v.status === "running")) throw new ToolError("lab_busy");
+  const base = o.base || m.trainBase;
+  if (!base) throw new ToolError("lab_needs_base");
+  const weights = await baseWeights(base);
+  // The person's Hugging Face token never goes into a script on somebody else's computer.
+  if (weights.gated) throw new ToolError("lab_base_gated");
+  if (weights.bytes > KAGGLE_BASE_MAX) throw new ToolError("lab_kaggle_base_too_large");
+  const n = Math.max(...m.versions.map((v) => v.n), 0) + 1;
+  const dir = join(root(), m.id, `v${n}`);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "data.jsonl"), o.dataText);
+  const data = await prepareData(join(dir, "data.jsonl"), dir);
+  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: "kaggle", base, data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
+  const cfg = soupConfig({ base, data: "/tmp/bitpull/data/train.jsonl", task: v.task!, epochs: v.epochs!, output: "/tmp/bitpull/adapter", backend: "cuda" });
+  const { startKaggle } = await import("./kaggle.js");
+  const run = await startKaggle({ kind: "train", title: `${m.name} v${n}`, code: KAGGLE_TRAIN, inputs: [{ name: "soup.yaml", data: Buffer.from(cfg) }, { name: "train.jsonl", path: data.file }], folder: join(dir, "kaggle") });
+  v.kaggle = run.id;
+  await update(m.id, (x) => x.versions.push(v));
+  return { version: v, task: followTraining(o.ollamaUrl, m, v) };
+}
+
+const followed = new Set<string>();
+function followTraining(ollamaUrl: string, m: LabModel, v: LabVersion): LabTask {
+  const t = newTask(m.id, "train");
+  followed.add(v.kaggle!);
+  void (async () => {
+    const { followKaggle, kaggleRuns } = await import("./kaggle.js");
+    const words: Record<string, string> = { preparing: "Sending the data to your Kaggle account…", queued: "Waiting for a graphics card at Kaggle…", running: "Training on Kaggle…", saving: "Bringing the model here…" };
+    const look = setInterval(() => void kaggleRuns().then((l) => {
+      const state = l.find((x) => x.id === v.kaggle)?.state ?? "";
+      if (words[state] && t.lines[t.lines.length - 1] !== words[state]) say(t, words[state]!);
+      t.progress = ({ preparing: 5, queued: 10, running: 40, saving: 85 } as Record<string, number>)[state] ?? t.progress;
+    }), 2000);
+    try {
+      const run = await followKaggle(v.kaggle!);
+      if (run.state !== "done") throw new ToolError(run.state === "stopped" ? "kaggle_stopped" : (run.error ?? "kaggle_run_failed"));
+      const gguf = run.files.includes("model.gguf") ? join(run.folder, "model.gguf") : null;
+      if (!gguf) throw new ToolError("lab_no_gguf");
+      await ollamaFromGguf(ollamaUrl, ollamaName(m, v.n), gguf);
+      await rm(gguf, { force: true });
+      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "ready", ollama: ollamaName(x, v.n) }));
+      Object.assign(t, { state: "done", progress: 100 });
+      say(t, `Done: ${ollamaName(m, v.n)}. Try it, then press "Finished".`);
+    } catch (err) {
+      const msg = (err as Error).message.slice(0, 400);
+      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "failed", error: msg })).catch(() => undefined);
+      Object.assign(t, { state: "failed", error: msg });
+    } finally {
+      clearInterval(look);
+    }
+  })();
+  return t;
+}
+
+/** After a restart: the trainings still at Kaggle are followed again, to their model. */
+export async function resumeKaggleTraining(ollamaUrl: string) {
+  for (const m of await labModels()) for (const v of m.versions) if (v.place === "kaggle" && v.status === "running" && v.kaggle && !followed.has(v.kaggle)) followTraining(ollamaUrl, m, v);
+}
+
 /** What a training run would need and cost, before it starts: the card, layer streaming, credits an hour. */
 export async function trainQuote(ctx: AgentContext, o: { id: string; base?: string; place: Place }) {
   const m = (await labModels()).find((x) => x.id === o.id);
@@ -741,6 +838,13 @@ export async function trainQuote(ctx: AgentContext, o: { id: string; base?: stri
   const need = gpuFor(w.bytes);
   const out = { gpu: need.gpu, stream: need.stream, baseBytes: w.bytes, gated: w.gated, license: m.license };
   if (o.place === "mine" || o.place === "group") return { ...out, creditsPerHour: 0 };
+  if (o.place === "kaggle") {
+    if (w.gated) throw new ToolError("lab_base_gated");
+    if (w.bytes > KAGGLE_BASE_MAX) throw new ToolError("lab_kaggle_base_too_large");
+    const s = await (await import("./kaggle.js")).kaggleStatus();
+    if (!s.connected) throw new ToolError("kaggle_not_connected");
+    return { ...out, gpu: "T4", stream: false, creditsPerHour: 0, kaggleHoursLeft: s.quota?.gpu?.left ?? null, kaggleUser: s.user };
+  }
   if (o.place === "rented") {
     const q = await ctx.client.rentedTrainQuote(need.gpu);
     if (!q.available) throw new ToolError("lab_rented_unavailable");

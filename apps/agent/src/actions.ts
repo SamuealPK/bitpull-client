@@ -1,3 +1,5 @@
+import { ToolError } from "./tools.js";
+import { KaggleAsk } from "./kagglerun.js";
 import { GPU_CLASSES, maskSecrets } from "@bitpull/core";
 import { isSecretPath } from "./projects.js";
 import { z } from "zod";
@@ -69,6 +71,16 @@ const firstGroup = async (call: RouteCall, id?: string) => {
   return g.id as string;
 };
 const read = (name: string, description: string, route: string, mcp: string | false = `bitpull_${name}`): AppAction => ({ name, description, level: "read", input: None, routes: [route], mcp, run: (_a, call) => call(route) });
+
+/** A refusal about Kaggle, with what it means and what to do next to its code. */
+async function kaggleCall(answer: Promise<unknown>): Promise<unknown> {
+  try {
+    return await answer;
+  } catch (err) {
+    const help = await (await import("./kaggle.js")).kaggleHelp((err as Error).message);
+    throw help ? new ToolError(`${(err as Error).message} — ${help}`) : err;
+  }
+}
 
 export const APP_ACTIONS: AppAction[] = [
   // ---- reading -----------------------------------------------------------------------------------
@@ -613,6 +625,47 @@ export const APP_ACTIONS: AppAction[] = [
     run: (_a, call) => call("GET /api/lab"),
   },
   {
+    name: "kaggle",
+    mcp: "bitpull_kaggle",
+    description: "The person's own Kaggle account in BitPull: whether it is connected, the free GPU and TPU hours left this week, and their runs with state, error, results' folder and files. Free. Not connected: use kaggle_connect.",
+    level: "read",
+    input: z.object({}).strict(),
+    routes: ["GET /api/kaggle", "GET /api/kaggle/state"],
+    // A failed run comes with what its code means and what to do, not only the code.
+    run: async (_a, call) => {
+      const k = (await call("GET /api/kaggle")) as { runs?: { error?: string | null }[]; problem?: string };
+      const { kaggleHelp } = await import("./kaggle.js");
+      return { ...k, ...(k.problem ? { problemHelp: await kaggleHelp(k.problem) } : {}), runs: await Promise.all((k.runs ?? []).slice(0, 20).map(async (r) => (r.error ? { ...r, errorHelp: await kaggleHelp(r.error) } : r))) };
+    },
+  },
+  {
+    name: "kaggle_connect",
+    mcp: "bitpull_kaggle_connect",
+    description: "Starts connecting the person's own Kaggle account: the BitPull app shows a window that guides them in 3 short steps. Use it when they want free graphics cards or kaggle says connected: false. The token is pasted only in that window: never ask for it, and if they write it in the chat tell them to delete it on kaggle.com and make a new one. Then check with kaggle.",
+    level: "change",
+    input: z.object({}).strict(),
+    routes: ["POST /api/kaggle/setup"],
+    run: (_a, call) => kaggleCall(call("POST /api/kaggle/setup", {})),
+  },
+  {
+    name: "kaggle_run",
+    mcp: "bitpull_kaggle_run",
+    description: "Runs work on the free graphics cards (2 NVIDIA T4) or TPU of the person's own Kaggle account: a Python script with its files, many questions to an open model, audio or video to text and subtitles, pictures from descriptions. It starts, works (12 hours at most) and ends; the results are saved on this computer and removed from Kaggle: follow it with kaggle. Costs no credits, uses their weekly free hours. Only for the person's own, personal and non-commercial work (Kaggle's terms); never a server, a tunnel or mining. Kaggle can read what is sent.",
+    level: "sensitive",
+    input: KaggleAsk,
+    routes: ["POST /api/kaggle/run"],
+    run: (a, call) => kaggleCall(call("POST /api/kaggle/run", a)),
+  },
+  {
+    name: "kaggle_stop",
+    mcp: "bitpull_kaggle_stop",
+    description: "Stops one of the person's Kaggle runs (its id, from kaggle) and removes it from their Kaggle account; its results are lost.",
+    level: "change",
+    input: z.object({ id: z.string().min(1).max(60) }).strict(),
+    routes: ["POST /api/kaggle/stop"],
+    run: (a, call) => kaggleCall(call("POST /api/kaggle/stop", a)),
+  },
+  {
     name: "lab_search",
     mcp: "bitpull_lab_search",
     description: "Searches Hugging Face for open-weight models in GGUF form (q: words such as \"qwen 7b instruct\"), most downloaded first, with each one's licence and whether it can be lent to others (lendable). Free.",
@@ -642,18 +695,18 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "lab_train",
     mcp: "bitpull_lab_train",
-    description: "Trains a new version of a model of the Models tab with Soup (LoRA fine-tuning; task sft, or dpo for preference pairs) on the person's data: path, a JSONL file on this computer (chat messages, Alpaca, ShareGPT, {\"text\"} or chosen/rejected pairs). place mine trains on this computer (Apple MLX, NVIDIA, or the processor), the data never leave it; the first time installs Soup's environment (a few GB). The result is a draft version lab-<name>:v<n>: try it, then lab_finish. Free on this computer.",
+    description: "Trains a new version of a model of the Models tab with Soup (LoRA fine-tuning; task sft, or dpo for preference pairs) on the person's data: path, a JSONL file on this computer (chat messages, Alpaca, ShareGPT, {\"text\"} or chosen/rejected pairs). place mine trains on this computer (Apple MLX, NVIDIA, or the processor), the data never leave it; the first time installs Soup's environment (a few GB). The result is a draft version lab-<name>:v<n>: try it, then lab_finish. Free on this computer. place kaggle uses the free graphics cards of the person's own Kaggle account (models up to about 8 billion parameters, not lent afterwards): the data go to Kaggle, so ask the person first.",
     level: "change",
-    input: z.object({ id: z.string().min(1).max(100), path: z.string().min(1).max(4000), task: z.enum(["sft", "dpo"]).optional(), epochs: z.number().int().min(1).max(20).optional(), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented"]).optional() }).strict(),
+    input: z.object({ id: z.string().min(1).max(100), path: z.string().min(1).max(4000), task: z.enum(["sft", "dpo"]).optional(), epochs: z.number().int().min(1).max(20).optional(), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented", "kaggle"]).optional() }).strict(),
     routes: ["POST /api/lab/train"],
     run: (a, call) => call("POST /api/lab/train", a),
   },
   {
     name: "lab_quote",
     mcp: "bitpull_lab_quote",
-    description: "Before lab_train: what training a model of the Models tab needs and costs at a place (mine, group, community, rented): the graphics card class, whether layer streaming is used (small cards train medium models), the base model's size, whether it needs the person's Hugging Face approval, and credits an hour (0 on the person's own computers and their group's). Tell the person the price before a paid place. Free.",
+    description: "Before lab_train: what training a model of the Models tab needs and costs at a place (mine, group, community, rented, kaggle): the graphics card class, whether layer streaming is used (small cards train medium models), the base model's size, whether it needs the person's Hugging Face approval, and credits an hour (0 on the person's own computers and their group's). Tell the person the price before a paid place. Free.",
     level: "read",
-    input: z.object({ id: z.string().min(1).max(100), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented"]) }).strict(),
+    input: z.object({ id: z.string().min(1).max(100), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented", "kaggle"]) }).strict(),
     routes: ["POST /api/lab/quote"],
     run: (a, call) => call("POST /api/lab/quote", a),
   },
@@ -1057,9 +1110,9 @@ export const APP_ACTIONS: AppAction[] = [
   },
   {
     name: "schedule_delete",
-    description: "Delete a scheduled task.",
+    description: "Delete a scheduled task for good: it never runs again (chats it already saved stay). To pause or change it use schedule_save with its id.",
     level: "change",
-    input: z.object({ id: z.string().uuid() }).strict(),
+    input: z.object({ id: z.string().uuid().describe("The task's id, from the list of tasks") }).strict(),
     routes: ["POST /api/schedule/delete"],
     run: (a, call) => call("POST /api/schedule/delete", a),
   },
@@ -1619,6 +1672,11 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/skills/item": "The Skills page's detail view of a catalog skill (skills_search covers the AI).",
   "POST /api/skills/check-updates": "Runs by itself every 12 hours; skill_update updates one.",
   "POST /api/skills/update-preview": "The Skills page shows an update's differences to the person before they take it.",
+  "POST /api/kaggle/connect": "The Kaggle token is the person's own, typed by them in the guided window after reading Kaggle's limits, and kept on this computer.",
+  "POST /api/kaggle/use": "Which of their Kaggle accounts to use is the person's own choice: an AI that could change it would get round Kaggle's weekly limit.",
+  "POST /api/kaggle/disconnect": "Only the person disconnects their Kaggle account.",
+  "POST /api/kaggle/test": "The person's \"Try it\" button after connecting; an assistant runs real work with kaggle_run.",
+  "POST /api/kaggle/forget": "Tidying the list of runs, in the panel.",
   "POST /api/lab/token": "The Hugging Face token is the person's own, typed by them in the Models tab and kept on this computer.",
   "POST /api/hooks/service-secret": "Pasting Slack's or Linear's signing secret is the person's own step, in Projects › Agents.",
   "POST /api/hooks/approve": "Approving an agent file again after it changed is the person's own reading, in Projects › Agents.",
@@ -1813,6 +1871,8 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/projects/commit-message": "Projects' own button: the person writes or keeps the message.",
   "POST /api/projects/resolve-conflict": "Projects' own button: the person sees the result and accepts it.",
   "POST /api/projects/mode": "Projects have their own approvals.",
+  "GET /api/projects/subagents": "Projects' own setting: which models sub-agents work with.",
+  "POST /api/projects/subagents": "Projects' own setting: the person chooses which models sub-agents work with.",
   "POST /api/projects/limits": "Projects have their own approvals.",
   "POST /api/projects/approve": "Projects have their own approvals.",
   "POST /api/projects/continue": "Projects have their own approvals.",
