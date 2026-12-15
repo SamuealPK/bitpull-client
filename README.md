@@ -1,5 +1,7 @@
 # BitPull client
 
+[![SamuealPK/bitpull-client MCP server](https://glama.ai/mcp/servers/SamuealPK/bitpull-client/badges/score.svg)](https://glama.ai/mcp/servers/SamuealPK/bitpull-client)
+
 This is the source code of the BitPull client: the desktop app, the `bitpull` command line, the MCP server (`npx -y bitpull mcp`), the local dashboard and the worker that runs jobs when you lend your computer.
 
 You can read exactly what runs on your computer: what lending does, how jobs are sandboxed, what the app sends to https://bitpull.cloud and what stays on your machine.
