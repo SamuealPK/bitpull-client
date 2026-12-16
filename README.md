@@ -13,6 +13,30 @@ The server (website, API, network, billing) is not part of this repository.
 - Downloads and releases: https://github.com/SamuealPK/bitpull-releases
 - From a phone, with nothing to install: Crea con BitPull at https://app.bitpull.cloud makes and publishes sites and apps by chatting (it runs on the server and is not in this repository). Projects made there open in the desktop app from version 0.1.55.
 
+## Install the MCP server
+
+Requires Node.js 20 or later, or the BitPull app. Add this to your MCP client's settings (Cursor, Windsurf, Claude Desktop, Gemini CLI and others):
+
+```json
+{
+  "mcpServers": {
+    "bitpull": {
+      "command": "npx",
+      "args": ["-y", "bitpull", "mcp"]
+    }
+  }
+}
+```
+
+For Claude Code or Codex, run one of these in the terminal:
+
+```sh
+claude mcp add bitpull -- npx -y bitpull mcp
+codex mcp add bitpull -- npx -y bitpull mcp
+```
+
+Then ask your assistant to log in to BitPull: it shows a code, which you approve on the website. The 25 tools, one-click buttons and common questions: https://bitpull.cloud/guides/mcp-server-for-claude-code-and-cursor
+
 ## What is here
 
 | Folder | What it is |
