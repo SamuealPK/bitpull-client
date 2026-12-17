@@ -84,6 +84,43 @@ describe("BitPull in the browser: the machine", () => {
     expect(beats.at(-1).events[0].text).toMatch(/saved|could not/);
   });
 
+  it("another browser's key: the old work is never written over, the right key can still come, or a fresh start", async () => {
+    for (const how of ["leaves", "right", "fresh"] as const) {
+      resetWorkspaceKey();
+      const s = await store();
+      const key = randomBytes(32);
+      const src = await mkdtemp(join(tmpdir(), "bp-ws6-"));
+      await mkdir(join(src, "projects", "shop"), { recursive: true });
+      await writeFile(join(src, "projects", "shop", "a.txt"), "old");
+      await save(s.url, src, fetch, key, async () => ({ ok: true }));
+      const home = await mkdtemp(join(tmpdir(), "bp-ws7-"));
+      await mkdir(join(home, "projects"), { recursive: true });
+      const panel = (async (url: string | URL) => new Response(new URL(String(url)).pathname === "/api/remote/pair" ? '{"link":"https://bitpull.test/app#pair=abc"}' : '{"phones":[{}],"connected":"p"}')) as typeof fetch;
+      const other = randomBytes(32).toString("base64");
+      let beats = 0;
+      await runWorkspace({ workspace: true, id: "w3", restore: s.url, save: s.url, idleMinutes: 15, maxHours: 12 }, {
+        client: { cloud: async (_m: string, p: string) => {
+          if (p === "/machine/snapshot-quote") return { ok: true };
+          beats++;
+          if (beats === 1) {
+            expect(await workspaceUnlock({ key: other })).toMatchObject({ wrongKey: true });
+            if (how === "right") expect(await workspaceUnlock({ key: key.toString("base64") })).toMatchObject({ restored: true });
+            if (how === "fresh") expect(await workspaceUnlock({ key: other, fresh: true })).toMatchObject({ restored: false });
+            await writeFile(join(home, "projects", "new.txt"), "new");
+          }
+          return { stop: beats >= 2 };
+        } } as never,
+        home, panel: { port: 1, token: "t" }, beatMs: 1, stopApp: async () => undefined,
+        http: (async (url: string | URL, init?: RequestInit) => (String(url).startsWith("http://127.0.0.1:1/") ? panel(url) : fetch(url, init))) as typeof fetch,
+      });
+      const back = await mkdtemp(join(tmpdir(), "bp-ws8-"));
+      await restore(s.url, back, fetch, how === "fresh" ? Buffer.from(other, "base64") : key);
+      const has = (f: string) => readFile(join(back, "projects", f), "utf8").catch(() => null);
+      expect([await has("shop/a.txt"), await has("new.txt")]).toEqual(how === "leaves" ? ["old", null] : how === "right" ? ["old", "new"] : [null, "new"]);
+      s.close();
+    }
+  });
+
   it("restores the work only when the browser gives the key, and opens a cloud copy it is given", async () => {
     resetWorkspaceKey();
     const s = await store();

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { branchRequest, reviewDiff } from "../src/review.js";
 import http, { type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -170,5 +171,31 @@ describe("the agent with @ context and pictures", () => {
     // Not a picture: refused.
     const r = await p.api("/api/projects/send", { id, text: "x", images: ["data:text/html;base64,PGI+"] });
     expect(r.error).toBeTruthy();
+  });
+
+  it.skipIf(process.platform === "win32")("@pr reads a pull request with the host's own command line, keys masked and key files left out", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "bp-prctx-")));
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "gh"), `#!/bin/sh
+case "$*" in
+  *"--json number"*) echo 7 ;;
+  "pr view 7"*) echo '{"title":"Faster search","body":"Why","baseRefName":"main","headRefName":"fast"}' ;;
+  "pr diff 7") printf 'diff --git a/a.ts b/a.ts\n+const k = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789"\ndiff --git a/.env b/.env\n+TOKEN=9\n' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    try {
+      expect(await branchRequest(dir)).toBe("7");
+      const r = await reviewDiff({ pr: "7", cwd: dir });
+      expect(r.title).toContain("Pull request #7: Faster search (fast → main)");
+      expect(r.diff).toContain("a/a.ts");
+      expect(r.diff).not.toMatch(/abcdefghijklmnopqrstuvwxyz0123456789|TOKEN=9/);
+    } finally {
+      process.env.PATH = path;
+    }
   });
 });

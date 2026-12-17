@@ -60,6 +60,8 @@
   button:disabled { opacity:.6; cursor:progress; }
   button.danger { background:var(--bad); color:#fff; }
   .row { display:flex; gap:8px; align-items:center; margin-top:10px; flex-wrap:wrap; }
+  /* A tick box and its words stay together. */
+  label.row { justify-content:flex-start; }
   ul.list { list-style:none; padding:0; margin:8px 0 0; }
   ul.list li { display:flex; justify-content:space-between; gap:8px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; }
   ul.list li span.path { overflow-wrap:anywhere; }
@@ -105,7 +107,7 @@
   .vv-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(100px,1fr)); gap:8px; }
   .vv-item { position:relative; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg); cursor:pointer; }
   .vv-item.picked { outline:3px solid var(--accent, #2563eb); }
-  .vv-item img { display:block; width:100%; aspect-ratio:1; object-fit:cover; }
+  .vv-item img, .vv-item video { display:block; width:100%; aspect-ratio:1; object-fit:cover; pointer-events:none; }
   .vv-item .vv-sound { display:flex; align-items:center; justify-content:center; aspect-ratio:1; font-size:30px; }
   .vv-item .vv-name { font-size:12px; padding:4px 6px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .vv-item .vv-del { position:absolute; top:4px; inset-inline-end:4px; padding:0 6px; line-height:20px; }
@@ -113,6 +115,7 @@
   .vv-card:hover { border-color:var(--accent, #2563eb); }
   .vv-card .vv-title { font-weight:600; }
   .vv-pick { display:grid; grid-template-columns:48px minmax(0,1fr) auto; gap:8px; align-items:center; margin:6px 0; }
+  .vv-pick video { width:48px; height:48px; object-fit:cover; border-radius:8px; }
   .vv-pick img, .vv-pick .vv-sound { width:48px; height:48px; object-fit:cover; border-radius:8px; display:flex; align-items:center; justify-content:center; background:var(--bg); }
   .vv-shots { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:8px; }
   #vv-new .field label, #vv-detail .field label { grid-template-columns:minmax(0,1fr); }
@@ -211,6 +214,9 @@
   .sk-reasons { display:flex; flex-direction:column; gap:4px; margin:8px 0; }
   .sk-ask .field { text-align:start; display:flex; flex-direction:column; gap:5px; border:0; font-size:13px; color:var(--muted); }
   .sk-ask textarea { width:100%; }
+  .sk-ask label.check, #lab-view label.check { display:flex; gap:10px; justify-content:flex-start; align-items:flex-start; text-align:start; min-height:0; }
+  .sk-ask label.check input, #lab-view label.check input { flex:none; width:auto; margin-top:4px; }
+  .sk-ask label.check[hidden], #lab-view label.check[hidden] { display:none; }
   .sched-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:8px; }
   .sched-head h2 { font-size:26px; margin:0; font-family:ui-serif, Georgia, serif; font-weight:500; }
   .sched-head button { display:inline-flex; align-items:center; gap:6px; }
@@ -680,7 +686,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
   <section id="vv-library">
     <h2 data-i18n="video.library"></h2>
     <p class="hint" data-i18n="video.library.hint"></p>
-    <div class="vv-drop" id="vv-drop"><span data-i18n="video.drop"></span> <button type="button" class="secondary" id="vv-add" data-i18n="video.add" data-tip="tip.video.add"></button><input type="file" id="vv-file" multiple accept="image/png,image/jpeg,image/webp,image/gif,audio/*" hidden></div>
+    <div class="vv-drop" id="vv-drop"><span data-i18n="video.drop"></span> <button type="button" class="secondary" id="vv-add" data-i18n="video.add" data-tip="tip.video.add"></button><input type="file" id="vv-file" multiple accept="image/png,image/jpeg,image/webp,image/gif,audio/*,video/mp4,video/quicktime,video/webm,.mkv" hidden></div>
     <div class="msg" id="vv-lib-msg"></div>
     <div class="vv-grid" id="vv-media"></div>
     <div class="vv-shot" id="vv-edit" hidden style="margin-top:10px">
@@ -713,14 +719,23 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       </div>
       <p class="hint" data-i18n="video.pick.hint"></p>
       <div id="vv-picked"></div>
+      <button type="button" class="secondary" id="vv-pick-add" data-i18n="video.refs.add" data-tip="tip.video.refs.add"></button>
       <div class="vv-row"><button type="button" id="vv-create" data-i18n="video.create" data-tip="tip.video.create"></button><button type="button" class="secondary" id="vv-cancel" data-i18n="video.cancel" data-tip="tip.video.cancel"></button></div>
       <div class="msg" id="vv-new-msg"></div>
     </div>
     <div id="vv-detail" hidden>
       <div class="vv-row"><button type="button" class="secondary" id="vv-back" data-i18n="video.back" data-tip="tip.video.back"></button><h2 id="vv-d-title" style="margin:0"></h2></div>
       <video id="vv-player" controls hidden></video>
+      <div id="vv-real" hidden></div>
       <div id="vv-studio"></div>
       <p class="hint" id="vv-d-state"></p>
+      <button type="button" class="secondary" id="vv-render-stop" data-i18n="vs.stop" data-tip="vs.tip.stop" hidden></button>
+      <details class="vv-more" id="vv-refs" open><summary><strong data-i18n="video.refs"></strong> <span id="vv-refs-n"></span></summary>
+        <p class="hint" data-i18n="video.refs.hint"></p>
+        <div id="vv-refs-list"></div>
+        <div class="vv-row"><button type="button" class="secondary" id="vv-refs-add" data-i18n="video.refs.add" data-tip="tip.video.refs.add"></button><button type="button" id="vv-refs-sound" data-i18n="video.refs.sound" data-tip="tip.video.refs.sound" hidden></button></div>
+        <div class="msg" id="vv-refs-msg"></div>
+      </details>
       <details class="vv-more"><summary data-i18n="vs.more"></summary>
       <div class="vv-row">
         <button type="button" id="vv-open" data-i18n="video.open" data-tip="tip.video.open"></button>
@@ -728,7 +743,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
         <button type="button" class="secondary" id="vv-make" data-i18n="video.make" data-tip="tip.video.make"></button>
       </div>
       </details>
-      <div class="field"><label><span data-i18n="video.change.all"></span><textarea id="vv-change-all" rows="2" maxlength="4000"></textarea></label><button type="button" class="secondary" id="vv-change-all-btn" data-i18n="video.change.send" data-tip="tip.video.change.send"></button></div>
+      <div class="field"><label><span data-i18n="video.change.all"></span><textarea id="vv-change-all" rows="2" maxlength="4000"></textarea></label><div id="vv-change-refs"></div><button type="button" class="secondary" id="vv-change-ref" data-i18n="video.refs.attach" data-tip="tip.video.refs.attach"></button> <button type="button" class="secondary" id="vv-change-all-btn" data-i18n="video.change.send" data-tip="tip.video.change.send"></button></div>
       <h2 data-i18n="video.shots" style="margin-top:12px"></h2>
       <p class="hint" data-i18n="video.shots.hint"></p>
       <div class="vv-shots" id="vv-shots"></div>
@@ -992,6 +1007,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <h2 data-i18n="update.title"></h2>
     <p class="hint" id="update-info"></p>
     <div class="row"><button id="update-btn" data-i18n="update.button" data-tip="tip.update"></button></div>
+    <label class="check" id="update-auto-row" data-tip="tip.update.auto" hidden><input type="checkbox" id="update-auto"> <span data-i18n="update.auto"></span></label>
     <div class="msg" id="update-msg"></div>
   </section>
 
@@ -1312,7 +1328,7 @@ function render() {
     if (lb && !lb.received && lb.left > 0) $("lender-bonus").textContent = t("credits.bonus", { credits: fmt(lb.credits), hours: fmt(lb.hours), left: fmt(lb.left), done: fmt(Math.min(lb.hoursLent, lb.hours)) });
     // Plans: shown when asked for, or by themselves when fewer than 10 credits are left.
     if (!plansAsked) $("plan-cards").hidden = !(s.me.balance < 10);
-    $("plan").textContent = t("credits.plan.name", { plan: t(`plan.${s.me.plan}`) }) + (s.me.heldCredits > 0 ? ` · ${t("credits.held", { n: fmt(s.me.heldCredits) })}` : "");
+    $("plan").textContent = t("credits.plan.name", { plan: s.me.business && s.me.business.active ? "Business" : t(`plan.${s.me.plan}`) }) + (s.me.heldCredits > 0 ? ` · ${t("credits.held", { n: fmt(s.me.heldCredits) })}` : "");
     const via = (s.me.logins || []).map((m) => (m === "password" ? t("account.via.email") : m === "github" ? "GitHub" : "Google")).join(", ");
     $("account-line").textContent = t("account.line", { email: s.me.email }) + (via ? ` · ${via}` : "");
     renderPlans(s.me.plan);
@@ -1400,6 +1416,8 @@ function explain(err) {
   if (/billing_not_configured/.test(m)) return t("err.billing");
   if (/no_network_computer/.test(m)) return t("mynet.none_ready");
   if (/daily_spend_cap/.test(m)) return t("err.daily_spend_cap");
+  // A rule or a limit of the person's company (BitPull Business).
+  { const bz = /\b(business_[a-z_]+|project_company_asks)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); if (/kaggle_company/.test(m)) return t("lab.err.kaggle_company"); }
   if (/browser_pair_wrong_code/.test(m)) return t("br.pair.wrong");
   if (/browser_pair_gone/.test(m)) return t("br.pair.gone");
   if (/no_shared_group/.test(m)) return t("chat.err.noshared");
@@ -1407,6 +1425,7 @@ function explain(err) {
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
   { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
   { const vd = /\b((?:video|media|assets?|library|sounds?|voice|music|studio)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) { const why = /^(asset_code_refused|asset_preview_failed)$/.test(vd[1]) ? m.slice(vd.index + vd[1].length).replace(/^[:\s]+/, "").slice(0, 300) : ""; return t(`video.err.${vd[1]}`) + (why ? ` (${why})` : ""); } }
+  { const fr = /\bfar_(too_long|time_over|results_not_sent)\b/.exec(m); if (fr) return t(`err.far_${fr[1]}`); const rl = /\b(realistic_[a-z_]+)\b/.exec(m); if (rl) { const k = /^realistic_place_/.test(rl[1]) ? "err.realistic_no_place" : `err.${rl[1]}`; if (t(k) !== k) return t(k); } }
   { const pc = /pcfiles_([a-z_]+)/.exec(m); if (pc && t(`pc.err.${pc[1]}`) !== `pc.err.${pc[1]}`) return t(`pc.err.${pc[1]}`); }
   if (/voice_preparing/.test(m)) return t("voice.err.preparing");
   if (/voice_no_model/.test(m)) return t("voice.err.nomodel", { where: `${t("view.panel")} › ${t("models.title")}` });
@@ -1426,7 +1445,12 @@ function explain(err) {
   if (/group_custom_private/.test(m)) return t("mygroup.err.private");
   if (/group_needs_plan/.test(m)) return t("mygroup.err.plan");
   if (/group_hours_used/.test(m)) return t("mygroup.err.hours");
-  if (/group_limit_plan/.test(m)) return t("team.err.limit.plan", { n: (/(\d+)\s*$/.exec(m) || [])[1] || "1" });
+  if (/group_limit_plan/.test(m)) {
+    const n = (/(\d+)\s*$/.exec(m) || [])[1] || "1";
+    const using = groupsInUse(m);
+    const names = using ? [...(using.own ? [t("team.err.limit.mine", { model: using.own.model })] : []), ...using.groups] : [];
+    return t(n === "1" ? "team.err.limit.plan.one" : "team.err.limit.plan", { n }) + (names.length ? ` ${t("team.err.limit.using", { names: names.join(", ") })}` : "");
+  }
   if (/group_private_needs_plan/.test(m)) return t("mygroup.err.private.plan");
   if (/group_private_maker_only/.test(m)) return t("mygroup.err.private.maker");
   if (/needs_paid_credits/.test(m)) return t("chat.err.paid");
@@ -1683,6 +1707,25 @@ $("mynet").addEventListener("click", (e) => {
   act(b, $("mynet-msg"), async () => { await api("/api/network", { id: b.dataset.net, inNetwork: b.dataset.netOn === "1" }); await refresh(); });
 });
 
+/** The groups that take the plan's places, as the server lists them in "group_limit_plan" (from 1.68.0). */
+function groupsInUse(m) {
+  try {
+    const u = JSON.parse((/In use now: (\{.*\})\. Groups your plan/.exec(m) || [])[1]);
+    return { own: u.own && typeof u.own.id === "string" ? { id: u.own.id, model: String(u.own.model) } : null, groups: (Array.isArray(u.groups) ? u.groups : []).map(String) };
+  } catch { return null; }
+}
+/** Under the limit's message: one click stops the model on the person's own computers, which frees its place. */
+function offerToFreeGroup(msgEl, err) {
+  const m = String((err && err.message) || err);
+  const using = /group_limit_plan/.test(m) ? groupsInUse(m) : null;
+  if (!using || !using.own) return;
+  const stop = document.createElement("button");
+  stop.className = "secondary";
+  stop.textContent = t("team.err.limit.stop");
+  stop.dataset.tip = "tip.team.err.limit.stop";
+  stop.addEventListener("click", () => act(stop, msgEl, async () => { await api("/api/groups/stop", { id: using.own.id }); await refresh(); }, t("team.err.limit.stopped")));
+  msgEl.append(document.createElement("br"), stop);
+}
 async function act(btn, msgEl, fn, okText) {
   if (btn.disabled) return;
   const label = btn.textContent;
@@ -1697,7 +1740,7 @@ async function act(btn, msgEl, fn, okText) {
     if (msgEl && text) { msgEl.className = "msg ok"; msgEl.textContent = text; }
     return r;
   } catch (err) {
-    if (msgEl) { msgEl.className = "msg error"; msgEl.textContent = explain(err); }
+    if (msgEl) { msgEl.className = "msg error"; msgEl.textContent = explain(err); offerToFreeGroup(msgEl, err); }
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -1763,6 +1806,7 @@ document.addEventListener("click", (e) => {
   }, (r) => t("folders.published", { name: r.repo.name, n: r.files }));
   if (b.dataset.unpublish) act(b, $("repos-msg"), async () => { await api("/api/repos/remove", { id: b.dataset.unpublish }); await refresh(); }, t("repos.withdrawn"));
   if (b.dataset.buy) showSummary(b.dataset.buy);
+  if (b.dataset.biz) act(b, $("buy-msg"), () => api("/api/open", { url: `https://bitpull.cloud${b.dataset.biz}` }), "");
   if (b.dataset.pay) act(b, $("buy-msg"), async () => { const { url } = await api("/api/checkout", { product: b.dataset.pay, lang, ...(b.dataset.pay === "recharge" ? { amountEur: rechargeEur() } : {}) }); await api("/api/open", { url }); $("buy-summary").hidden = true; }, t("buy.ok"));
   if (b.id === "buy-cancel") $("buy-summary").hidden = true;
 });
@@ -1774,6 +1818,13 @@ const rechargeEur = () => Math.round(Number(($("recharge-eur") || {}).value)) ||
 const rechargeOk = (n) => n >= plansInfo.recharge.minEur && n <= plansInfo.recharge.maxEur;
 const planLines = (id) => (id === "recharge" ? [t("plans.recharge.1", { n: fmt(rechargeEur() * plansInfo.recharge.creditsPerEur) }), t("plans.recharge.2"), t("plans.recharge.3")] : [1, 2, 3].map((i) => t(`plan.${id}.${i}`)));
 const planName = (id) => (id === "recharge" ? t("plans.recharge.title") : t(`plan.${id}`));
+/** BitPull Business: the person's company and its dashboard, or what it is and how to ask for it. */
+function businessCard() {
+  const c = state && state.me && state.me.business;
+  if (c) return `<div class="plan"><h3>BitPull Business</h3><div class="price">${esc(c.name)}</div><p class="hint">${esc(t("biz.managed", { name: c.name }))}</p><button class="secondary" data-biz="/business/dashboard" data-tip="tip.biz.open">${esc(t("biz.open"))}</button></div>`;
+  if (!plansInfo.business) return "";
+  return `<div class="plan"><h3>BitPull Business</h3><div class="price">${esc(t("biz.price"))}</div><p class="hint">${esc(t("biz.tag"))}</p><ul>${["dashboard", "sso", "policies", "budgets", "audit", "invoice"].map((k) => `<li>${esc(t(`biz.${k}.t`))}</li>`).join("")}</ul><button class="secondary" data-biz="/business?from=app#contact" data-tip="tip.biz.contact">${esc(t("biz.contact"))}</button></div>`;
+}
 async function renderPlans(current) {
   currentPlan = current;
   if (!plansInfo) plansInfo = await api("/api/plans").catch(() => null);
@@ -1783,7 +1834,7 @@ async function renderPlans(current) {
   const keep = rechargeEur();
   const html = items.map((p) => `<div class="plan${p.id === current ? " current" : ""}"><h3>${esc(planName(p.id))}${p.id === current ? `<span class="badge">${esc(t("plans.current"))}</span>` : ""}</h3>` +
     `<div class="price">${esc(p.price)}<span class="hint">${esc(p.per)}</span></div>${p.id === "recharge" ? rechargeBox : `<ul>${planLines(p.id).map((l) => `<li>${esc(l)}</li>`).join("")}</ul>`}` +
-    (p.id === "free" || p.id === current ? "" : `<button class="secondary" data-buy="${p.id}" data-tip="tip.plans.choose">${esc(t("plans.choose", { plan: planName(p.id) }))}</button>`) + `</div>`).join("");
+    (p.id === "free" || p.id === current ? "" : `<button class="secondary" data-buy="${p.id}" data-tip="tip.plans.choose">${esc(t("plans.choose", { plan: planName(p.id) }))}</button>`) + `</div>`).join("") + businessCard();
   if ($("plan-cards").dataset.html !== html) {
     $("plan-cards").dataset.html = html;
     $("plan-cards").innerHTML = html;
@@ -1869,6 +1920,13 @@ async function refreshSetup() {
   }
   if (st.nvidia !== null)
     rows.push(row(t("setup.nvidia.title"), st.nvidia, t("setup.status.found"), t("setup.status.not_found"), install("nvidia", t("setup.nvidia.get")), t("setup.nvidia.help")));
+  // The person's own Kaggle (owner's request, 2026-12-16): optional, so never counted among what is missing to lend.
+  if (st.kaggle) {
+    const { users, problem } = st.kaggle;
+    const state = !users.length ? t("setup.kaggle.none") : t(/^kaggle_(no_internet|phone)$/.test(problem) ? "kg.state.step" : problem === "kaggle_account_new" ? "kg.state.wait" : "kg.state.blocked");
+    rows.push(row(t("setup.kaggle.title"), users.length > 0 && !problem, t("setup.kaggle.have", { names: users.join(", ") }), state,
+      `<button class="${users.length ? "secondary" : ""}" data-kaggle="1" data-tip="tip.setup.kaggle">${esc(t(users.length ? "setup.kaggle.see" : "setup.kaggle.add"))}</button>`, t("setup.kaggle.help")));
+  }
   $("setup").innerHTML = rows.join("") + `<div class="row"><button class="secondary" id="recheck" data-tip="tip.setup.recheck">${esc(t("setup.recheck"))}</button></div>`;
   // What is missing to lend: shown in red at the top, next to the computer's state, with a way to fix it.
   const missing = [
@@ -1900,6 +1958,7 @@ document.addEventListener("click", (e) => {
   }, (r) => (r && r.restarted ? t("setup.docker.restarted") : r && r.running ? t("setup.docker.running") : t("setup.ok.start")));
   if (b.dataset.pull) act(b, m, () => api("/api/setup/pull", { model: b.dataset.pull }), t("setup.ok.pull"));
   if (b.dataset.open) act(b, m, () => api("/api/open", { url: b.dataset.open }), t("setup.ok.page"));
+  if (b.dataset.kaggle) return openSection("lab.kaggle.title");
   if (b.id === "recheck") act(b, m, () => api("/api/setup/recheck", {}), t("setup.ok.recheck"));
   setTimeout(refreshSetup, 1000);
 });
@@ -2455,15 +2514,32 @@ let update = null;
  */
 function renderUpdateNote() {
   const u = update;
-  const show = !!(u && u.available && u.latest && u.later !== u.latest);
+  // First what already happened: the app updated itself while nobody was looking (2026-12-16).
+  const done = !!(u && u.updatedTo && u.updatedTo === u.current);
+  const show = done || !!(u && u.available && u.latest && u.later !== u.latest);
   $("upd-note").hidden = !show;
   if (!show) return;
+  if (done) {
+    $("upd-note-text").textContent = t("update.done", { v: u.updatedTo });
+    $("upd-note-go").textContent = t("update.done.news");
+    $("upd-note-later").textContent = t("update.done.ok");
+    return;
+  }
   $("upd-note-text").textContent = t("update.note", { v: u.latest, current: u.current });
   $("upd-note-go").textContent = t("update.note.go");
   $("upd-note-later").textContent = t("update.note.later");
 }
-$("upd-note-go").addEventListener("click", () => { $("upd-note").hidden = true; showView("panel"); setTimeout(() => openSection("update.title"), 120); });
+/** The notice "BitPull was updated" is closed for good: true when it was that one. */
+function closeUpdatedNote() {
+  if (!update || !update.updatedTo || update.updatedTo !== update.current) return false;
+  update.updatedTo = null;
+  api("/api/update/seen", {}).catch(() => null);
+  renderUpdateNote();
+  return true;
+}
+$("upd-note-go").addEventListener("click", () => { if (closeUpdatedNote()) { const url = "https://bitpull.cloud/changelog"; if (onPhone) return void window.open(url, "_blank", "noopener"); return void api("/api/open", { url }).catch(() => window.open(url, "_blank", "noopener")); } $("upd-note").hidden = true; showView("panel"); setTimeout(() => openSection("update.title"), 120); });
 $("upd-note-later").addEventListener("click", async () => {
+  if (closeUpdatedNote()) return;
   $("upd-note").hidden = true;
   if (update) update.later = update.latest;
   await api("/api/update/later", { version: update && update.latest }).catch(() => null);
@@ -2480,7 +2556,10 @@ async function refreshUpdate() {
   $("update-info").textContent = `${t("update.current", { v: u.current })}${u.latest ? " · " + t("update.latest", { v: u.latest }) : ""}`;
   const btn = $("update-btn");
   if (!btn.disabled) btn.textContent = u.available ? t("update.install", { v: u.latest }) : t("update.button");
-  const st = u.status;
+  $("update-auto-row").hidden = !u.inApp;
+  $("update-auto").checked = u.auto !== false;
+  // Downloaded before the person turned automatic installs off: it waits for the button, so it is only "available".
+  const st = u.status && u.status.state === "ready" && u.auto === false ? null : u.status;
   // "Ready" stays shown: the update waits for a moment when BitPull is not in use (or for the button).
   const fresh = st && (st.state === "ready" || Date.now() / 1000 - Number(st.at || 0) < 600);
   const m = $("update-msg");
@@ -2491,6 +2570,10 @@ async function refreshUpdate() {
     if (["requested", "checking", "downloading", "installing", "restarting"].includes(st.state)) setTimeout(refreshUpdate, 1500);
   } else if (u.available) { m.className = "msg"; m.textContent = t("update.available", { v: u.latest }); }
 }
+$("update-auto").addEventListener("change", async (e) => {
+  try { await api("/api/update/auto", { on: e.target.checked }); } catch (err) { e.target.checked = !e.target.checked; $("update-msg").className = "msg error"; $("update-msg").textContent = explain(err); return; }
+  refreshUpdate();
+});
 $("update-btn").addEventListener("click", () => {
   act($("update-btn"), null, async () => {
     try { await api("/api/update", {}); }
@@ -3363,7 +3446,7 @@ async function labOpen() {
 }
 
 // ---- Videos (2026-12-08): a description + images and sounds of the media library → a film made in Blender by code ----
-const vv = { media: [], videos: [], picked: [], current: null, mark: {}, timer: null };
+const vv = { media: [], videos: [], picked: [], refs: [], allRefs: [], shotRefs: {}, shotText: {}, film: null, current: null, mark: {}, timer: null };
 const vvUrls = new Map();
 /** A picture, sound or video of the library or of a video: fetched with the app's token, shown from memory. */
 async function vvUrl(path) {
@@ -3374,7 +3457,10 @@ async function vvUrl(path) {
   vvUrls.set(path, url);
   return url;
 }
-const vvPath = (m) => `${vv.mediaDir}/${m.kind === "image" ? "images" : "audio"}/${m.file}`;
+const vvPath = (m) => m.path || `${vv.mediaDir}/${{ image: "images", audio: "audio", video: "videos" }[m.kind]}/${m.file}`;
+/** What an item looks like: the picture, the first moment of a video, a note for a sound. */
+const vvThumb = (m) => (m.kind === "image" ? `<img alt="">` : m.kind === "video" ? `<video muted playsinline preload="metadata"></video>` : `<div class="vv-sound">♪</div>`);
+const vvFillThumb = (box, m) => { if (m.kind !== "audio") vvUrl(vvPath(m)).then((u) => { const e = box.querySelector("img, video"); if (u && e) e.src = m.kind === "video" ? `${u}#t=0.1` : u; }); };
 async function loadVideos() {
   const r = await api("/api/video");
   Object.assign(vv, { media: r.media, videos: r.videos, mediaDir: r.mediaDir });
@@ -3389,8 +3475,15 @@ function renderMedia() {
     const card = document.createElement("div");
     card.className = "vv-item" + (vv.picked.some((p) => p.mediaId === m.id) ? " picked" : "");
     card.title = `${m.name}${m.note ? ` — ${m.note}` : ""}\n${t(!$("vv-new").hidden ? "video.pick.tip" : "video.edit.tip")}`;
-    card.innerHTML = `${m.kind === "image" ? `<img alt="">` : `<div class="vv-sound">♪</div>`}<div class="vv-name">${esc(m.name)}</div>`;
-    if (m.kind === "image") vvUrl(vvPath(m)).then((u) => { if (u) card.querySelector("img").src = u; });
+    card.innerHTML = `${vvThumb(m)}<div class="vv-name">${esc(m.name)}</div><button type="button" class="secondary vv-del" data-tip="tip.video.media.remove" aria-label="${esc(t("video.media.remove"))} ${esc(m.name)}">×</button>`;
+    vvFillThumb(card, m);
+    // Deleting asks for a second click, like everywhere else.
+    const del = card.querySelector(".vv-del");
+    del.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = t("video.media.remove.again"); setTimeout(() => { del.textContent = "×"; delete del.dataset.armed; }, 4000); return; }
+      await vvDeleteMedia(m);
+    });
     card.addEventListener("click", () => (!$("vv-new").hidden ? vvToggle(m) : vvEdit(m)));
     box.append(card);
   }
@@ -3414,16 +3507,22 @@ $("vv-edit-save").addEventListener("click", () => act($("vv-edit-save"), $("vv-l
 $("vv-edit-del").addEventListener("click", async () => {
   const b = $("vv-edit-del");
   if (!b.dataset.armed) { b.dataset.armed = "1"; b.textContent = t("video.media.remove.again"); return; }
+  await vvDeleteMedia(vv.editing);
+});
+/** Off the library, and off every list on the page. */
+async function vvDeleteMedia(m) {
   try {
-    const r = await api("/api/video/media/remove", { id: vv.editing.id });
+    const r = await api("/api/video/media/remove", { id: m.id });
     $("vv-lib-msg").className = "msg";
     $("vv-lib-msg").textContent = r.usedBy.length ? t("video.media.removed.used", { list: r.usedBy.join(", ") }) : t("video.media.removed");
-    vv.picked = vv.picked.filter((p) => p.mediaId !== vv.editing.id);
+    for (const list of [vv.picked, vv.refs, vv.allRefs, ...Object.values(vv.shotRefs)]) for (let i = list.length - 1; i >= 0; i--) if (list[i].mediaId === m.id) list.splice(i, 1);
     $("vv-edit").hidden = true;
+    vvUrls.delete(vvPath(m));
     await loadVideos();
     renderPicked();
+    if (!$("vv-detail").hidden) { renderRefs(); renderChangeRefs(); }
   } catch (err) { $("vv-lib-msg").className = "msg error"; $("vv-lib-msg").textContent = explain(err); }
-});
+}
 function renderVideos() {
   const box = $("vv-videos");
   box.innerHTML = vv.videos.length ? "" : `<p class="hint">${esc(t("video.none"))}</p>`;
@@ -3438,16 +3537,25 @@ function renderVideos() {
 }
 async function addFiles(files) {
   const msg = $("vv-lib-msg");
+  const added = [];
   msg.className = "msg";
   for (const f of files) {
     msg.textContent = t("video.adding", { name: f.name });
     try {
-      const data = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(r.error); r.readAsDataURL(f); });
-      await api("/api/video/media/upload", { data, fileName: f.name });
-    } catch (err) { msg.className = "msg error"; msg.textContent = explain(err); return; }
+      if (onPhone) {
+        const data = await new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => ko(r.error); r.readAsDataURL(f); });
+        added.push(await api("/api/video/media/upload", { data, fileName: f.name }));
+      } else {
+        const res = await fetch(`/api/video/media/file?name=${encodeURIComponent(f.name)}`, { method: "POST", headers: { "x-bitpull-token": token || "", "content-type": "application/octet-stream" }, body: f });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(r.error || "agent_down");
+        added.push(r);
+      }
+    } catch (err) { msg.className = "msg error"; msg.textContent = explain(err); return added; }
   }
   msg.textContent = "";
   await loadVideos();
+  return added;
 }
 // From a phone (2026-12-10): the computer's files first, the phone's one tap away; on the computer, its own picker.
 $("vv-add").addEventListener("click", async () => {
@@ -3480,30 +3588,124 @@ $("vv-assets-back").addEventListener("click", () => vvShow("vv-list"));
 $("vv-new-btn").addEventListener("click", () => { vvStudioLib().then((L) => L?.ideas($("vv-ideas"), t, vvFill)); vv.picked = []; $("vv-name").value = ""; $("vv-brief").value = ""; renderPicked(); vvShow("vv-new"); $("vv-name").focus(); });
 $("vv-cancel").addEventListener("click", () => vvShow("vv-list"));
 $("vv-back").addEventListener("click", () => { clearInterval(vv.timer); vvStudio?.stop(); vvShow("vv-list"); loadVideos().catch(() => {}); });
+/** A library item as a reference, with the likeliest use already chosen. */
+const vvAsRef = (m, list) => m.kind === "audio" ? { mediaId: m.id, kind: "audio", role: "music", startSec: 0, volume: 1 } : { mediaId: m.id, kind: m.kind, role: m.kind === "video" ? "motion" : list.some((p) => p.role === "character") ? "setting" : "character" };
 function vvToggle(m) {
   const i = vv.picked.findIndex((p) => p.mediaId === m.id);
   if (i >= 0) vv.picked.splice(i, 1);
-  else vv.picked.push(m.kind === "image" ? { mediaId: m.id, kind: "image", role: vv.picked.some((p) => p.role === "character") ? "setting" : "character" } : { mediaId: m.id, kind: "audio", role: "music", startSec: 0, volume: 1 });
+  else vv.picked.push(vvAsRef(m, vv.picked));
   renderMedia();
   renderPicked();
 }
-function renderPicked() {
-  const box = $("vv-picked");
-  box.innerHTML = vv.picked.length ? "" : `<p class="hint">${esc(t("video.pick.none"))}</p>`;
-  for (const p of vv.picked) {
-    const m = vv.media.find((x) => x.id === p.mediaId);
+/** A list of references: what each is for, when a sound starts, and × to take it off (the file stays in the library). */
+function vvRows(box, list, changed, o = {}) {
+  box.innerHTML = "";
+  for (const p of list) {
+    // A file an AI wrote down by its path, outside the library: shown too, and never lost.
+    const m = vv.media.find((x) => x.id === p.mediaId) || (p.path ? { name: p.name || p.path.split(/[\\/]/).pop(), kind: /\.(mp4|m4v|mov|webm|mkv)$/i.test(p.path) ? "video" : "image", path: /^(\/|[a-z]:)/i.test(p.path) ? p.path : `${vv.current}/${p.path}` } : null);
     if (!m) continue;
     const row = document.createElement("div");
     row.className = "vv-pick";
-    const roles = p.kind === "image" ? ["character", "setting", "style", "object", "logo", "other"] : ["music", "voice", "sound"];
-    row.innerHTML = `${m.kind === "image" ? "<img alt=\"\">" : "<div class=\"vv-sound\">♪</div>"}<div><div>${esc(m.name)}</div><div class="vv-row" style="margin:2px 0"><select aria-label="${esc(t("video.role"))}" data-tip="tip.video.role">${roles.map((r) => `<option value="${r}"${r === p.role ? " selected" : ""}>${esc(t(`video.role.${r}`))}</option>`).join("")}</select>${p.kind === "audio" ? `<label class="hint">${esc(t("video.start"))} <input type="number" min="0" step="0.5" value="${p.startSec}" style="width:70px" data-k="startSec"></label><label class="hint">${esc(t("video.volume"))} <input type="number" min="0" max="2" step="0.1" value="${p.volume}" style="width:60px" data-k="volume"></label>` : ""}</div></div><button type="button" class="secondary" data-tip="tip.video.unpick" aria-label="${esc(t("video.unpick"))}">×</button>`;
-    if (m.kind === "image") vvUrl(vvPath(m)).then((u) => { if (u) row.querySelector("img").src = u; });
-    row.querySelector("select").addEventListener("change", (e) => (p.role = e.target.value));
-    row.querySelectorAll("input[data-k]").forEach((inp) => inp.addEventListener("change", () => (p[inp.dataset.k] = Number(inp.value) || 0)));
-    row.querySelector("button").addEventListener("click", () => vvToggle(m));
+    const roles = p.kind === "audio" ? ["music", "voice", "sound"] : p.kind === "video" ? ["motion", "style", "setting", "character", "object", "other"] : ["character", "setting", "style", "object", "logo", "other"];
+    // A role in an AI's own words stays as it is.
+    if (!roles.includes(p.role)) roles.unshift(p.role);
+    const roleName = (r) => (t(`video.role.${r}`) === `video.role.${r}` ? r : t(`video.role.${r}`));
+    const shots = o.shots && p.kind !== "audio" && o.shots.length ? `<select data-shot aria-label="${esc(t("video.refs.for"))}" data-tip="tip.video.refs.for"><option value="">${esc(t("video.refs.all"))}</option>${o.shots.map((s) => `<option value="${esc(s.id)}"${s.id === p.shot ? " selected" : ""}>${esc(s.title || s.id)}</option>`).join("")}</select>` : "";
+    row.innerHTML = `${vvThumb(m)}<div><div>${esc(m.name)}</div><div class="vv-row" style="margin:2px 0"><select data-role aria-label="${esc(t("video.role"))}" data-tip="tip.video.role">${roles.map((r) => `<option value="${esc(r)}"${r === p.role ? " selected" : ""}>${esc(roleName(r))}</option>`).join("")}</select>${shots}${p.kind === "audio" ? `<label class="hint">${esc(t("video.start"))} <input type="number" min="0" step="0.5" value="${Number(p.startSec) || 0}" style="width:70px" data-k="startSec"></label><label class="hint">${esc(t("video.volume"))} <input type="number" min="0" max="2" step="0.1" value="${Number(p.volume ?? 1) || 0}" style="width:60px" data-k="volume"></label>` : ""}</div></div><button type="button" class="secondary" data-tip="tip.video.unpick" aria-label="${esc(t("video.unpick"))}">×</button>`;
+    vvFillThumb(row, m);
+    row.querySelector("[data-role]").addEventListener("change", (e) => { p.role = e.target.value; changed(); });
+    row.querySelector("[data-shot]")?.addEventListener("change", (e) => { p.shot = e.target.value || undefined; changed(); });
+    row.querySelectorAll("input[data-k]").forEach((inp) => inp.addEventListener("change", () => { p[inp.dataset.k] = Number(inp.value) || 0; changed(); }));
+    row.querySelector("button").addEventListener("click", () => { list.splice(list.indexOf(p), 1); changed(true); });
     box.append(row);
   }
 }
+function renderPicked() {
+  if (!vv.picked.length) { $("vv-picked").innerHTML = `<p class="hint">${esc(t("video.pick.none"))}</p>`; return; }
+  vvRows($("vv-picked"), vv.picked, (gone) => { if (gone) { renderPicked(); renderMedia(); } });
+}
+/** Choosing references in one window: files from the computer, or what is already in the library. Adds them to `list`. */
+function vvChoose(list, done) {
+  const d = document.createElement("div");
+  d.className = "sk-ask";
+  d.innerHTML = `<div class="sheet sk-detail" role="dialog" aria-modal="true" aria-label="${esc(t("video.refs.add"))}"><h3>${esc(t("video.refs.add"))}</h3><p class="hint">${esc(t("video.refs.choose"))}</p><div class="vv-drop" data-drop>${esc(t("video.drop"))} <button type="button" class="secondary" data-file data-tip="tip.video.add">${esc(t("video.add"))}</button></div><div class="msg" data-msg></div><div class="vv-grid" data-grid></div><div class="row"><button type="button" data-ok data-tip="tip.video.refs.ok">${esc(t("video.refs.ok"))}</button><button type="button" class="secondary" data-no data-tip="tip.video.cancel">${esc(t("video.cancel"))}</button></div></div>`;
+  const chosen = new Set();
+  const q = (x) => d.querySelector(x);
+  const draw = () => {
+    q("[data-grid]").innerHTML = "";
+    for (const m of [...vv.media].sort((a, b) => b.added.localeCompare(a.added))) {
+      const here = list.some((p) => p.mediaId === m.id);
+      const b = document.createElement("div");
+      b.className = `vv-item${chosen.has(m.id) || here ? " picked" : ""}`;
+      b.tabIndex = 0;
+      b.setAttribute("role", "checkbox");
+      b.setAttribute("aria-checked", String(chosen.has(m.id) || here));
+      b.setAttribute("aria-label", m.name);
+      b.innerHTML = `${vvThumb(m)}<div class="vv-name">${esc(m.name)}</div>`;
+      vvFillThumb(b, m);
+      const flip = () => { if (here) return; chosen.has(m.id) ? chosen.delete(m.id) : chosen.add(m.id); const on = chosen.has(m.id); b.classList.toggle("picked", on); b.setAttribute("aria-checked", String(on)); };
+      b.addEventListener("click", flip);
+      b.addEventListener("keydown", (e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); flip(); } });
+      q("[data-grid]").append(b);
+    }
+  };
+  const take = async (files) => {
+    q("[data-msg]").className = "msg";
+    q("[data-msg]").textContent = t("video.adding", { name: files.map((f) => f.name).join(", ").slice(0, 120) });
+    // New files are chosen already: that is why they were added.
+    for (const m of await addFiles(files)) chosen.add(m.id);
+    q("[data-msg]").className = $("vv-lib-msg").className;
+    q("[data-msg]").textContent = $("vv-lib-msg").textContent;
+    draw();
+  };
+  const input = Object.assign(document.createElement("input"), { type: "file", multiple: true, accept: $("vv-file").accept });
+  input.addEventListener("change", () => { take([...input.files]); input.value = ""; });
+  q("[data-file]").onclick = () => input.click();
+  q("[data-drop]").addEventListener("dragover", (e) => { e.preventDefault(); e.currentTarget.classList.add("over"); });
+  q("[data-drop]").addEventListener("dragleave", (e) => e.currentTarget.classList.remove("over"));
+  q("[data-drop]").addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.remove("over"); take([...e.dataTransfer.files]); });
+  d.addEventListener("keydown", (e) => { if (e.key === "Escape") d.remove(); });
+  q("[data-no]").onclick = () => d.remove();
+  q("[data-ok]").onclick = () => { for (const id of chosen) { const m = vv.media.find((x) => x.id === id); if (m) list.push(vvAsRef(m, list)); } d.remove(); done(); };
+  document.body.append(d);
+  draw();
+  q("[data-file]").focus();
+}
+const vvSplit = (list) => ({
+  references: list.filter((p) => p.kind !== "audio").map((p) => ({ ...(p.mediaId ? { mediaId: p.mediaId } : { path: p.path, ...(p.name ? { name: p.name } : {}) }), role: p.role, ...(p.note ? { note: p.note } : {}), ...(p.shot ? { shot: p.shot } : {}) })),
+  sounds: list.filter((p) => p.kind === "audio" && p.mediaId).map((p) => ({ mediaId: p.mediaId, role: p.role, startSec: p.startSec ?? 0, volume: p.volume ?? 1, ...(p.note ? { note: p.note } : {}) })),
+});
+/** The open video's own references: saved at every change. */
+function renderRefs() {
+  vvRows($("vv-refs-list"), vv.refs, (gone) => { if (gone) renderRefs(); vvSaveRefs(); }, { shots: vv.film?.shots });
+  $("vv-refs-n").textContent = vv.refs.length ? `(${vv.refs.length})` : "";
+}
+function vvTakeRefs(film) {
+  vv.film = film;
+  const of = (id) => vv.media.find((m) => m.id === id || m.also?.includes(id));
+  const kind = (id, k) => of(id)?.kind || k;
+  vv.refs = [...film.references.map((r) => ({ ...r, mediaId: of(r.mediaId)?.id || r.mediaId, kind: kind(r.mediaId, "image") })), ...film.sounds.filter((s) => s.mediaId).map((s) => ({ ...s, mediaId: of(s.mediaId)?.id || s.mediaId, kind: "audio" }))];
+  renderRefs();
+}
+async function vvSaveRefs() {
+  const folder = vv.current;
+  $("vv-refs-msg").className = "msg";
+  try {
+    const r = await api("/api/video/references", { folder, ...vvSplit(vv.refs) });
+    if (vv.current !== folder) return;
+    vv.film = r.film;
+    vv.refsKey = vvRefsKey(r.film);
+    if (r.soundsChanged) $("vv-refs-sound").hidden = false;
+    $("vv-refs-msg").textContent = t(r.film.shots.length ? "video.refs.saved.change" : "video.refs.saved");
+  } catch (err) { $("vv-refs-msg").className = "msg error"; $("vv-refs-msg").textContent = explain(err); }
+}
+const vvRefsKey = (f) => `${vv.current}|${JSON.stringify([f.references, f.sounds, f.shots.map((s) => s.id + s.title)])}`;
+$("vv-pick-add").addEventListener("click", () => vvChoose(vv.picked, () => { renderPicked(); renderMedia(); }));
+$("vv-refs-add").addEventListener("click", () => vvChoose(vv.refs, () => { renderRefs(); vvSaveRefs(); }));
+$("vv-refs-sound").addEventListener("click", () => act($("vv-refs-sound"), $("vv-refs-msg"), async () => { await api("/api/video/sounds/apply", { folder: vv.current }); vvUrls.clear(); $("vv-refs-sound").hidden = true; await drawVideo(); }, t("video.refs.sound.done")));
+/** References for one correction of the whole video. */
+const renderChangeRefs = () => vvRows($("vv-change-refs"), vv.allRefs, (gone) => { if (gone) renderChangeRefs(); });
+$("vv-change-ref").addEventListener("click", () => vvChoose(vv.allRefs, renderChangeRefs));
 /** Opens Projects on the video's folder with the request written, ready to send with the model the person chooses. */
 const vvToProjects = (folder, prompt) => location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}&folder=${encodeURIComponent(folder)}&prompt=${encodeURIComponent(prompt)}`);
 $("vv-aspect").addEventListener("change", () => ($("vv-custom").hidden = $("vv-aspect").value !== "custom"));
@@ -3515,8 +3717,7 @@ $("vv-create").addEventListener("click", () => act($("vv-create"), $("vv-new-msg
     quality: $("vv-quality").value,
     fps: Number($("vv-fps").value) || 24,
     ...($("vv-aspect").value === "custom" ? { width: Number($("vv-w").value), height: Number($("vv-h").value) } : { aspect: $("vv-aspect").value }),
-    references: vv.picked.filter((p) => p.kind === "image").map((p) => ({ mediaId: p.mediaId, role: p.role })),
-    sounds: vv.picked.filter((p) => p.kind === "audio").map((p) => ({ mediaId: p.mediaId, role: p.role, startSec: p.startSec, volume: p.volume })),
+    ...vvSplit(vv.picked),
   });
   const L = await vvStudioLib();
   const where = L ? await L.afterCreate(t) : "projects";
@@ -3554,9 +3755,17 @@ const vvStudioBox = async () => {
 async function vvVideoFile() {
   const r = await api("/api/video/info", { folder: vv.current });
   if (!r.video) throw new Error("video_not_ready");
-  const blob = await (await fetch(await vvUrl(r.video))).blob();
+  const blob = await (await fetch(await vvUrl(vv.look === "realistic" && r.realistic ? r.realistic : r.video))).blob();
   return new File([blob], `${(r.film.title || "video").replace(/[^\p{L}\p{N} _-]+/gu, "").trim() || "video"}.mp4`, { type: "video/mp4" });
 }
+/** "Make it realistic" under the player, with the two versions to switch between. */
+let vvReal = null;
+const vvRealBox = async () => (vvReal ||= (await vvStudioLib())?.realistic($("vv-real"), {
+  api, t, say: (e) => /^(Error: )?kaggle_/.test(String((e && e.message) || e)) ? vvKaggleSay(e) : explain(e),
+  look: (which) => { vv.look = which; drawVideo(true).catch(() => {}); },
+  refresh: () => drawVideo(true).catch(() => {}),
+}) || null);
+const vvKaggleSay = (e) => { const c = /kaggle_[a-z_]+/.exec(String((e && e.message) || e))[0]; const w = t(`lab.err.${c}`); return w === `lab.err.${c}` ? t("lab.err.kaggle_run_failed") : w; };
 async function vvDownload() {
   try {
     const f = await vvVideoFile();
@@ -3576,6 +3785,7 @@ async function vvShare() {
   } catch (e) { if (e && e.name !== "AbortError") $("vv-d-msg").textContent = explain(e); }
 }
 async function openVideo(folder, o = {}) {
+  if (vv.current !== folder) { vv.look = "render"; vv.refsKey = ""; vv.allRefs = []; vv.shotRefs = {}; vv.shotText = {}; renderChangeRefs(); $("vv-refs-sound").hidden = true; $("vv-refs-msg").textContent = ""; }
   vv.current = folder;
   vv.mark = {};
   vvShow("vv-detail");
@@ -3588,29 +3798,42 @@ async function drawVideo(quiet) {
   const r = await api("/api/video/info", { folder: vv.current });
   const f = r.film;
   $("vv-d-title").textContent = f.title;
-  if (r.video) {
+  // Drawn again only when they changed elsewhere (an AI, another window), never while the person edits them.
+  if (vv.refsKey !== vvRefsKey(f) && !$("vv-refs").contains(document.activeElement)) { vv.refsKey = vvRefsKey(f); vvTakeRefs(f); }
+  const shown = vv.look === "realistic" && r.realistic ? r.realistic : r.video;
+  vvRealBox().then((b) => { if (vv.current === r.folder) b?.draw(r.folder, { video: r.video, realistic: r.realistic, making: r.making }); }).catch(() => {});
+  if (shown) {
     // A new version of the video (made again after a change) is fetched again.
-    const key = `${r.video}|${f.updated}`;
-    if ($("vv-player").dataset.key !== key) { vvUrls.delete(r.video); $("vv-player").src = await vvUrl(r.video); $("vv-player").dataset.key = key; }
+    const key = `${shown}|${f.updated}`;
+    if ($("vv-player").dataset.key !== key) { vvUrls.delete(shown); $("vv-player").src = await vvUrl(shown); $("vv-player").dataset.key = key; }
     $("vv-player").hidden = false;
   } else $("vv-player").hidden = true;
   const run = r.run;
   $("vv-d-state").textContent = run
-    ? run.state === "failed" ? t("video.state.failed", { error: run.error || "" })
+    ? run.state === "failed" ? t("video.state.failed", { error: /kaggle_[a-z_]+/.test(run.error || "") ? vvKaggleSay(run.error) : /\b(far|realistic)_[a-z_]+/.test(run.error || "") ? explain(run.error) : run.error || "" })
       : run.state === "done" ? t("video.state.done")
       : run.state === "assembling" ? t("video.state.assembling")
       : t("video.state.rendering", { list: `${Math.min(100, Math.round((100 * run.shots.reduce((n, s) => n + (s.framesDone || 0), 0)) / Math.max(1, run.shots.reduce((n, s) => n + (s.frames || 0), 0))))}%` })
     : f.shots.length ? t("video.state.shots", { n: f.shots.length }) : t("video.state.empty");
+  $("vv-render-stop").hidden = !run || !["rendering", "assembling"].includes(run.state) || (vvStudio && vvStudio.started());
   // Drawn again only when the film changed, so edits not yet saved stay while the page refreshes.
   if (vvTl.key !== `${vv.current}|${f.updated}`) { vvTl.key = `${vv.current}|${f.updated}`; drawTimeline(f); }
-  if (quiet && document.activeElement && document.activeElement.closest && document.activeElement.closest("#vv-shots")) return;
+  // Never under the person's hands: while they write, or choose references in the window above.
+  if (quiet && (document.querySelector(".sk-ask") || document.activeElement?.closest?.("#vv-shots"))) return;
   const box = $("vv-shots");
   box.innerHTML = "";
   for (const s of f.shots) {
     const card = document.createElement("div");
     card.className = "vv-shot";
     const pending = f.changes.filter((c) => c.shot === s.id && !c.done).length;
-    card.innerHTML = `<div class="vv-still" data-tip="tip.video.point">${s.preview ? "<img alt=\"\">" : `<p class="hint" style="padding:10px;color:#ccc">${esc(t("video.nopreview"))}</p>`}</div><div class="vv-row" style="margin:6px 0"><strong>${esc(s.id)}</strong> ${esc(s.title || "")} <span class="hint">${esc(t(`video.shot.${s.status || "planned"}`))}${pending ? " · " + esc(t("video.shot.pending", { n: pending })) : ""}</span></div><textarea rows="2" maxlength="4000" placeholder="${esc(t("video.change.placeholder"))}"></textarea><div class="vv-row"><button type="button" class="secondary" data-tip="tip.video.change.shot">${esc(t("video.change.shot"))}</button></div>`;
+    card.innerHTML = `<div class="vv-still" data-tip="tip.video.point">${s.preview ? "<img alt=\"\">" : `<p class="hint" style="padding:10px;color:#ccc">${esc(t("video.nopreview"))}</p>`}</div><div class="vv-row" style="margin:6px 0"><strong>${esc(s.id)}</strong> ${esc(s.title || "")} <span class="hint">${esc(t(`video.shot.${s.status || "planned"}`))}${pending ? " · " + esc(t("video.shot.pending", { n: pending })) : ""}</span></div><textarea rows="2" maxlength="4000" placeholder="${esc(t("video.change.placeholder"))}"></textarea><div data-refs></div><div class="vv-row"><button type="button" class="secondary" data-ref data-tip="tip.video.refs.attach">${esc(t("video.refs.attach"))}</button><button type="button" class="secondary" data-ask data-tip="tip.video.change.shot">${esc(t("video.change.shot"))}</button></div>`;
+    const words = card.querySelector("textarea");
+    words.value = vv.shotText[s.id] || "";
+    words.addEventListener("input", () => (vv.shotText[s.id] = words.value));
+    const given = (vv.shotRefs[s.id] ||= []);
+    const drawGiven = () => vvRows(card.querySelector("[data-refs]"), given, (gone) => { if (gone) drawGiven(); });
+    drawGiven();
+    card.querySelector("[data-ref]").addEventListener("click", () => vvChoose(given, drawGiven));
     const still = card.querySelector(".vv-still");
     if (s.preview) vvUrl(`${vv.current}/${s.preview}`).then((u) => { if (u) still.querySelector("img").src = u; });
     still.addEventListener("click", (e) => {
@@ -3624,10 +3847,12 @@ async function drawVideo(quiet) {
       still.append(dot);
       card.querySelector("textarea").focus();
     });
-    card.querySelector("button").addEventListener("click", () => act(card.querySelector("button"), $("vv-d-msg"), async () => {
+    card.querySelector("[data-ask]").addEventListener("click", () => act(card.querySelector("[data-ask]"), $("vv-d-msg"), async () => {
       const text = card.querySelector("textarea").value.trim();
       if (!text) throw new Error("video_change_missing");
-      const c = await api("/api/video/change", { folder: vv.current, shot: s.id, text, ...(vv.mark[s.id] ? { at: vv.mark[s.id] } : {}) });
+      const c = await api("/api/video/change", { folder: vv.current, shot: s.id, text, ...(vv.mark[s.id] ? { at: vv.mark[s.id] } : {}), ...vvSplit(given), sounds: given.filter((p) => p.kind === "audio").map((p) => ({ mediaId: p.mediaId, role: p.role, volume: p.volume, ...(p.startSec ? { startSec: p.startSec } : {}) })) });
+      given.splice(0);
+      delete vv.shotText[s.id];
       await vvChange(c, text);
     }, t("video.change.sent")));
     box.append(card);
@@ -3687,12 +3912,24 @@ async function vvChange(c, text) {
   vvToProjects(vv.current, c.prompt);
 }
 $("vv-open").addEventListener("click", async () => { const r = await api("/api/video/info", { folder: vv.current }); vvToProjects(vv.current, r.prompt || ""); });
-$("vv-render").addEventListener("click", () => act($("vv-render"), $("vv-d-msg"), async () => { await api("/api/video/render", { folder: vv.current, placement: "mine" }); await drawVideo(); }, t("video.render.started")));
+$("vv-render").addEventListener("click", async () => {
+  const where = await (await vvStudioLib())?.choosePlace(api, t, vv.current, true);
+  if (!where) return;
+  let limit = {};
+  if (where.placement === "auto" || where.placement === "rented") {
+    try { limit = await (await vvStudioLib()).agree(api, t, vv.current, where.placement); } catch (err) { $("vv-d-msg").className = "msg error"; $("vv-d-msg").textContent = explain(err); return; }
+    if (!limit) return;
+  }
+  act($("vv-render"), $("vv-d-msg"), async () => { await api("/api/video/render", { folder: vv.current, placement: where.placement, ...limit, ...(where.teamId ? { teamId: where.teamId } : {}) }); await drawVideo(); }, t("video.render.started"));
+});
+$("vv-render-stop").addEventListener("click", () => act($("vv-render-stop"), $("vv-d-msg"), async () => { await api("/api/video/studio/stop", { folder: vv.current }); await drawVideo(); }, t("lab.stopped")));
 $("vv-make").addEventListener("click", () => act($("vv-make"), $("vv-d-msg"), async () => { await api("/api/video/make", { folder: vv.current }); vvUrls.clear(); await drawVideo(); }, t("video.made")));
 $("vv-change-all-btn").addEventListener("click", () => act($("vv-change-all-btn"), $("vv-d-msg"), async () => {
   const text = $("vv-change-all").value.trim();
   if (!text) throw new Error("video_change_missing");
-  const c = await api("/api/video/change", { folder: vv.current, shot: null, text });
+  const c = await api("/api/video/change", { folder: vv.current, shot: null, text, ...vvSplit(vv.allRefs) });
+  vv.allRefs = [];
+  renderChangeRefs();
   await vvChange(c, text);
 }, t("video.change.sent")));
 const startChat = () => { updateOccasion(); showSched(false); showSkills(false); chat = null; chatGroupForNew = null; $("chat-view").classList.remove("side"); renderChat(); renderChatHint(); $("chat-input").focus(); };

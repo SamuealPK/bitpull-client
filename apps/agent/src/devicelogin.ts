@@ -26,7 +26,7 @@ export async function logoutComputer(cfg: Config): Promise<{ wasLoggedIn: boolea
 }
 
 /** Asks the website for a login code; the person approves it there (no password on this computer). */
-export async function startDeviceLogin(cfg: Config, via?: "github" | "google" | "email"): Promise<DeviceStart> {
+export async function startDeviceLogin(cfg: Config, via?: "github" | "google" | "apple" | "microsoft" | "email"): Promise<DeviceStart> {
   const base = cfg.coordinatorUrl.replace(/\/+$/, "");
   const res = await fetch(`${base}/public/device/start`, {
     method: "POST",

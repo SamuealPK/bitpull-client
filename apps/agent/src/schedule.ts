@@ -1,3 +1,4 @@
+import { uiAsset } from "./uiassets.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -206,6 +207,14 @@ export async function scheduleOverview() {
 // ---- running them --------------------------------------------------------------------------------
 
 /** A notification of the system, where there is a way to show one; nothing breaks without it. */
+/** A text of the app in the person's language, for what is said outside its window. */
+export async function uiText(ctx: { config: { language?: string } }, key: string, vars: Record<string, string> = {}): Promise<string> {
+  const lang = /^[a-z]{2}$/.test(ctx.config.language ?? "") ? ctx.config.language! : "en";
+  const words = async (l: string) => JSON.parse(((await uiAsset(`i18n/${l}.json`).catch(() => null)) ?? Buffer.from("{}")).toString()) as Record<string, string>;
+  const dict = { ...(await words("en").catch(() => ({}))), ...(await words(lang).catch(() => ({}))) } as Record<string, string>;
+  return Object.entries(vars).reduce((s, [k, v]) => s.split(`{${k}}`).join(v), dict[key] ?? key);
+}
+
 export function systemNotify(title: string, body: string) {
   // Tests and trials on a developer's computer: no real notifications.
   if (process.env.BITPULL_NO_NOTIFY === "1") return;

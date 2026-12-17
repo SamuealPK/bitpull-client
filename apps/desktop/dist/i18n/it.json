@@ -26,6 +26,8 @@
   "tip.lang": "Lingua dell'app.",
   "github": "Continua con GitHub",
   "google": "Continua con Google",
+  "apple": "Continua con Apple",
+  "microsoft": "Continua con Microsoft",
   "or": "oppure con email",
   "social.note": "Si apre il browser su bitpull.cloud: accedi (o crea l'account) e approva questo computer.",
   "browser_wait": "Completa nel browser appena aperto: accedi e approva questo computer…",
@@ -35,5 +37,7 @@
   "err.expired": "L'accesso ha richiesto troppo tempo. Riprova.",
   "tip.github": "Apre bitpull.cloud nel browser per accedere con il tuo account GitHub. Nessuna password viene scritta nell'app.",
   "tip.google": "Apre bitpull.cloud nel browser per accedere con il tuo account Google. Nessuna password viene scritta nell'app.",
+  "tip.apple": "Apre bitpull.cloud nel browser per accedere con il tuo account Apple. Nessuna password viene scritta nell'app.",
+  "tip.microsoft": "Apre bitpull.cloud nel browser per accedere con il tuo account Microsoft. Nessuna password viene scritta nell'app.",
   "err.two_step": "Questo account usa la verifica in due passaggi: completa l'accesso nel browser appena aperto, dove ti viene chiesto il codice, e approva questo computer…"
 }

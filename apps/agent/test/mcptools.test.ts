@@ -7,15 +7,26 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it } from "vitest";
 import { APP_ACTIONS, mcpNeedsApproval } from "../src/actions.js";
+import { ACTION_LINES, GROUP_INSTEAD, GROUP_RETURNS, PARAM_WORDS } from "../src/mcpdocs.js";
 import { appActionOf, createMcpServer, MCP_GROUPS, MCP_INSTRUCTIONS, MCP_OLD_NAMES, MCP_STANDALONE, mcpToolNeedsApproval, type McpApprover } from "../src/mcp.js";
 
 /** Every tool the MCP server listed up to 0.1.58: each must still be reachable. */
 const OLD_TOOLS = [
-      "ask_ai_model", "ask_group_model", "ask_open_model", "bitpull_add_model_folder", "bitpull_authorize_folder", "bitpull_chat_models", "bitpull_check_updates", "bitpull_claim_database", "bitpull_cloud_agent_message", "bitpull_cloud_agent_start", "bitpull_cloud_agent_status", "bitpull_cloud_agent_stop", "bitpull_cloud_agents", "bitpull_cloud_bring_back", "bitpull_cloud_github", "bitpull_cloud_quote", "bitpull_community_templates", "bitpull_connect_account_page", "bitpull_connect_tool", "bitpull_connector_add", "bitpull_connector_reconnect", "bitpull_connectors", "bitpull_create_site_service", "bitpull_disconnect_account", "bitpull_download_model", "bitpull_file_limits", "bitpull_group_preview", "bitpull_group_ready", "bitpull_group_reserve", "bitpull_groups", "bitpull_hosted_sites", "bitpull_hub_files", "bitpull_install", "bitpull_integrations", "bitpull_language", "bitpull_lend_for_a_while", "bitpull_login", "bitpull_logout", "bitpull_my_sites", "bitpull_network", "bitpull_new_project", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_open_account_page", "bitpull_open_payment_page", "bitpull_pause_lending", "bitpull_php_machine_quote", "bitpull_plans", "bitpull_preview_job", "bitpull_publish_site", "bitpull_recheck_setup", "bitpull_remove_folder", "bitpull_remove_model_folder", "bitpull_remove_repo", "bitpull_schedule", "bitpull_schedule_delete", "bitpull_schedule_run", "bitpull_schedule_save", "bitpull_search_hub", "bitpull_set_ai_limits", "bitpull_quiet_lending", "bitpull_set_language", "bitpull_set_lending_rules", "bitpull_set_network", "bitpull_setup_status", "bitpull_share_group", "bitpull_site_accounts", "bitpull_site_domain_add", "bitpull_site_domain_check", "bitpull_site_domain_remove", "bitpull_site_info", "bitpull_site_job", "bitpull_site_rollback", "bitpull_site_security_check", "bitpull_site_stats", "bitpull_site_stats_switch", "bitpull_site_versions", "bitpull_start_app", "bitpull_start_group", "bitpull_start_preview", "bitpull_status", "bitpull_stop_group", "bitpull_stop_lending_window", "bitpull_template_copy", "bitpull_template_publish", "bitpull_unpublish_site", "bitpull_updates", "bitpull_use_connector", "bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_check_ai_mark", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove", "bitpull_web_project_open", "bitpull_web_project_sync", "bitpull_web_projects", "fetch_files", "generate_image_ai", "job_status", "list_ai_models", "list_group_models", "list_open_models", "my_balance", "prepare_publish", "preview_click", "preview_look", "preview_open", "preview_screenshot", "preview_scroll", "preview_type", "publish_repo", "read_manifest", "rented_gpu_quote", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove", "run_job", "save_job_files", "bitpull_cancel_job", "search_repos", "use_open_model",
+      "ask_ai_model", "ask_group_model", "ask_open_model", "bitpull_add_model_folder", "bitpull_authorize_folder", "bitpull_chat_models", "bitpull_check_updates", "bitpull_claim_database", "bitpull_cloud_agent_message", "bitpull_cloud_agent_start", "bitpull_cloud_agent_status", "bitpull_cloud_agent_stop", "bitpull_cloud_agents", "bitpull_cloud_bring_back", "bitpull_cloud_github", "bitpull_cloud_quote", "bitpull_community_templates", "bitpull_connect_account_page", "bitpull_connect_tool", "bitpull_connector_add", "bitpull_connector_reconnect", "bitpull_connectors", "bitpull_create_site_service", "bitpull_disconnect_account", "bitpull_download_model", "bitpull_file_limits", "bitpull_group_preview", "bitpull_group_ready", "bitpull_group_reserve", "bitpull_groups", "bitpull_hosted_sites", "bitpull_hub_files", "bitpull_install", "bitpull_integrations", "bitpull_language", "bitpull_lend_for_a_while", "bitpull_login", "bitpull_logout", "bitpull_my_sites", "bitpull_network", "bitpull_new_project", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_open_account_page", "bitpull_open_payment_page", "bitpull_pause_lending", "bitpull_php_machine_quote", "bitpull_plans", "bitpull_preview_job", "bitpull_publish_site", "bitpull_recheck_setup", "bitpull_remove_folder", "bitpull_remove_model_folder", "bitpull_remove_repo", "bitpull_schedule", "bitpull_schedule_delete", "bitpull_schedule_run", "bitpull_schedule_save", "bitpull_search_hub", "bitpull_set_ai_limits", "bitpull_quiet_lending", "bitpull_set_language", "bitpull_set_lending_rules", "bitpull_set_network", "bitpull_setup_status", "bitpull_share_group", "bitpull_site_accounts", "bitpull_site_domain_add", "bitpull_site_domain_check", "bitpull_site_domain_remove", "bitpull_site_info", "bitpull_site_job", "bitpull_site_rollback", "bitpull_site_security_check", "bitpull_site_stats", "bitpull_site_stats_switch", "bitpull_site_versions", "bitpull_start_app", "bitpull_start_group", "bitpull_start_preview", "bitpull_status", "bitpull_stop_group", "bitpull_stop_lending_window", "bitpull_template_copy", "bitpull_template_publish", "bitpull_unpublish_site", "bitpull_updates", "bitpull_use_connector", "bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_references", "bitpull_video_render", "bitpull_video_places", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_check_ai_mark", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove", "bitpull_web_project_open", "bitpull_web_project_sync", "bitpull_web_projects", "fetch_files", "generate_image_ai", "job_status", "list_ai_models", "list_group_models", "list_open_models", "my_balance", "prepare_publish", "preview_click", "preview_look", "preview_open", "preview_screenshot", "preview_scroll", "preview_type", "publish_repo", "read_manifest", "rented_gpu_quote", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove", "run_job", "save_job_files", "bitpull_cancel_job", "search_repos", "use_open_model",
       // Blender renders (0.1.60): new actions of bitpull_jobs, with the names they would have had as tools.
       "bitpull_render_plan", "bitpull_render", "bitpull_render_status", "bitpull_render_stop",
       // The person's own Kaggle account (0.1.67).
       "bitpull_kaggle", "bitpull_kaggle_connect", "bitpull_kaggle_run", "bitpull_kaggle_stop",
+      // Automatic updates on or off (1.68.0).
+      "bitpull_auto_update",
+      // Leaving a rented GPU before its 10 quiet minutes (after 1.68.0).
+      "rented_gpu_leave",
+      // The project index, for other assistants too.
+      "bitpull_find_code",
+      // Apps with their own server on a rented machine (1.68.0).
+      "bitpull_use_machine",
+      // Models without refusals (1.68.0).
+      "bitpull_lab_unfilter_places", "bitpull_lab_unfilter", "bitpull_lab_stop",
 ];
 
 const servers: Server[] = [];
@@ -57,7 +68,7 @@ describe("MCP tools grouped by domain (from 0.1.59)", () => {
       const tool = tools.find((t) => t.name === g.tool)!;
       const actions = (tool.inputSchema.properties as any).action.enum as string[];
       expect(actions.length, g.tool).toBe(g.old.length);
-      for (const a of actions) expect(tool.description, `${g.tool} ${a}`).toContain(`\n- ${a}: `);
+      for (const a of actions) expect(tool.description, `${g.tool} ${a}`).toMatch(new RegExp(`\\n- ${a}(\\([^)]*\\))?: `));
       // A grouped tool is read-only only when all its actions are.
       // Deleting or removing something is never presented as harmless.
       if (g.old.some((o) => /(^|_)(delete|remove|unpublish)(_|$)/.test(o))) expect(tool.annotations?.destructiveHint, g.tool).toBe(true);
@@ -66,6 +77,50 @@ describe("MCP tools grouped by domain (from 0.1.59)", () => {
     // The instructions name only tools that exist.
     const names = new Set(tools.map((t) => t.name));
     for (const named of MCP_INSTRUCTIONS.match(/\bbitpull_[a-z_]+/g) ?? []) expect(names.has(named), named).toBe(true);
+    await ai.close();
+  });
+
+  // What assistants and the catalogues that rate the server (Glama, LobeHub) read: nothing missing, nothing cut (2026-12-16).
+  it("explains every parameter, cuts no line, and says what each grouped tool returns and which tool to use instead", async () => {
+    const { ai } = await mcpWith(1);
+    const { tools } = await ai.listTools();
+    const names = new Set(tools.map((t) => t.name));
+    const problems: string[] = [];
+    for (const t of tools) {
+      for (const [k, v] of Object.entries((t.inputSchema.properties ?? {}) as Record<string, { description?: string }>)) if (!v.description?.trim()) problems.push(`${t.name}.${k} has no description`);
+      for (const line of t.description!.split("\n")) if (/…( \[waits[^\]]*\])?$/.test(line)) problems.push(`${t.name}: cut line: ${line.slice(0, 80)}`);
+      for (const named of t.description!.match(/\b(?:bitpull|ask)_[a-z_]+[a-z]\b/g) ?? []) if (!names.has(named)) problems.push(`${t.name} names ${named}, which does not exist`);
+    }
+    for (const g of MCP_GROUPS) {
+      const tool = tools.find((t) => t.name === g.tool)!;
+      if (!GROUP_RETURNS[g.tool]) problems.push(`${g.tool} does not say what it returns`);
+      if (!GROUP_INSTEAD[g.tool]) problems.push(`${g.tool} does not say which tool to use instead`);
+      const params = Object.keys(tool.inputSchema.properties as object);
+      for (const k of Object.keys(PARAM_WORDS[g.tool] ?? {})) if (!params.includes(k)) problems.push(`mcpdocs: ${g.tool} has no parameter ${k}`);
+    }
+    const old = new Set(MCP_GROUPS.flatMap((g) => g.old));
+    for (const k of Object.keys(ACTION_LINES)) if (!old.has(k)) problems.push(`mcpdocs: no action ${k}`);
+    expect(problems).toEqual([]);
+    // A tool that can write files is never presented as read-only.
+    expect(tools.find((t) => t.name === "job_status")!.annotations?.readOnlyHint).toBe(false);
+    await ai.close();
+  });
+
+  it("searches the code by meaning only in folders the person authorised", async () => {
+    const { ai } = await mcpWith(1, undefined, { folders: [] });
+    const r = await ai.callTool({ name: "bitpull_projects", arguments: { action: "find_code", folder: "/etc", query: "passwords" } });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toContain("not authorised");
+    await ai.close();
+  });
+  it("offers a quick guide and the list of actions as resources, with nothing personal", async () => {
+    const { ai, home } = await mcpWith(1);
+    expect((await ai.listResources()).resources.map((r) => r.uri).sort()).toEqual(["bitpull://actions", "bitpull://guide"]);
+    const read = async (uri: string) => String((await ai.readResource({ uri })).contents.map((c) => ("text" in c ? c.text : ""))[0]);
+    expect(await read("bitpull://guide")).toContain("https://bitpull.cloud/llms.txt");
+    const actions = await read("bitpull://actions");
+    for (const name of [...MCP_STANDALONE, ...MCP_GROUPS.map((g) => g.tool)]) expect(actions).toContain(name);
+    for (const text of [actions, await read("bitpull://guide")]) expect(text).not.toMatch(new RegExp(`local-control-token|${home}`));
     await ai.close();
   });
 

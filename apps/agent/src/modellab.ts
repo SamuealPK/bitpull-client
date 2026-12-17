@@ -42,7 +42,8 @@ export const lendable = (license: string | null | undefined) => !!license && LEN
 export type Place = "mine" | "group" | "community" | "rented" | "kaggle";
 export type LabVersion = {
   n: number;
-  kind: "download" | "train";
+  /** "unfilter": the model without refusals (Heretic, unfilter.ts). */
+  kind: "download" | "train" | "unfilter" | "realistic";
   at: string;
   /** Ollama's name for this version. */
   ollama: string | null;
@@ -57,6 +58,8 @@ export type LabVersion = {
   epochs?: number;
   error?: string;
   log?: string[];
+  /** Made without refusals: kept by the person, never lent. What Heretic measured: refusals out of 100, before and after. */
+  unfiltered?: { refusals?: string; before?: string; change?: number };
   /** Training on the person's Kaggle account: the run, so it is followed again after BitPull restarts. */
   kaggle?: string;
 };
@@ -75,7 +78,8 @@ export type LabModel = {
   createdAt: string;
 };
 
-const root = () => join(bitpullHome(), "lab");
+export const labRoot = () => join(bitpullHome(), "lab");
+const root = labRoot;
 const stateFile = () => join(root(), "models.json");
 const envDir = () => join(bitpullHome(), "runtimes", "soup");
 export const slugName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "model";
@@ -89,12 +93,12 @@ export async function labModels(): Promise<LabModel[]> {
     return [];
   }
 }
-async function saveModels(list: LabModel[]) {
+export async function saveModels(list: LabModel[]) {
   await mkdir(root(), { recursive: true });
   await writeFile(`${stateFile()}.part`, JSON.stringify(list, null, 2));
   await rename(`${stateFile()}.part`, stateFile());
 }
-async function update(id: string, fn: (m: LabModel) => void) {
+export async function updateModel(id: string, fn: (m: LabModel) => void) {
   const list = await labModels();
   const m = list.find((x) => x.id === id);
   if (!m) throw new ToolError("lab_model_not_found");
@@ -187,15 +191,15 @@ export const quantOf = (file: string) => /(I?Q\d_[A-Z0-9_]+|Q\d_\d|Q\d|F16|BF16|
 
 // ---- tasks the page follows ---------------------------------------------------------------------------------------
 
-export type LabTask = { id: string; model: string; what: "download" | "train"; state: "running" | "done" | "failed"; progress: number; lines: string[]; error?: string };
+export type LabTask = { id: string; model: string; what: "download" | "train" | "unfilter" | "realistic"; state: "running" | "done" | "failed"; progress: number; lines: string[]; error?: string; /** The person pressed Stop. */ stop?: boolean };
 const tasks = new Map<string, LabTask>();
 export const labTasks = () => [...tasks.values()];
-const newTask = (model: string, what: LabTask["what"]): LabTask => {
+export const newTask = (model: string, what: LabTask["what"]): LabTask => {
   const t: LabTask = { id: `${what}-${model}-${Date.now()}`, model, what, state: "running", progress: 0, lines: [] };
   tasks.set(t.id, t);
   return t;
 };
-const say = (t: LabTask, line: string) => {
+export const say = (t: LabTask, line: string) => {
   t.lines.push(line.slice(0, 300));
   if (t.lines.length > 200) t.lines.splice(0, t.lines.length - 200);
 };
@@ -225,8 +229,8 @@ export async function downloadModel(o: { ollamaUrl: string; repo: string; file: 
   const task = newTask(model.id, "download");
   if (model.scope === "group") {
     // The group downloads it on its own computers when it starts with this model (groups: "a model from Hugging Face").
-    await update(model.id, (m) => Object.assign(m.versions[0]!, { status: "ready", finished: true, ollama: null }, { place: "group" as Place }));
-    await update(model.id, (m) => (m.current = 1));
+    await updateModel(model.id, (m) => Object.assign(m.versions[0]!, { status: "ready", finished: true, ollama: null }, { place: "group" as Place }));
+    await updateModel(model.id, (m) => (m.current = 1));
     Object.assign(task, { state: "done", progress: 100 });
     return { model: await (await labModels()).find((m) => m.id === model.id)!, task };
   }
@@ -257,13 +261,13 @@ export async function downloadModel(o: { ollamaUrl: string; repo: string; file: 
         await ollamaCopy(o.ollamaUrl, tag, ollamaName(model, 1), http);
         await ollamaCopy(o.ollamaUrl, tag, currentName(model), http);
       }
-      await update(model.id, (m) => {
+      await updateModel(model.id, (m) => {
         Object.assign(m.versions[0]!, { status: "ready", finished: true, ollama: ollamaName(m, 1) });
         m.current = 1;
       });
       Object.assign(task, { state: "done", progress: 100 });
     } catch (err) {
-      await update(model.id, (m) => Object.assign(m.versions[0]!, { status: "failed", error: (err as Error).message.slice(0, 300) })).catch(() => undefined);
+      await updateModel(model.id, (m) => Object.assign(m.versions[0]!, { status: "failed", error: (err as Error).message.slice(0, 300) })).catch(() => undefined);
       Object.assign(task, { state: "failed", error: (err as Error).message.slice(0, 300) });
     }
   })();
@@ -388,9 +392,24 @@ export async function prepareData(file: string, into: string) {
 const exe = (dir: string, name: string) => join(dir, process.platform === "win32" ? `${name}.exe` : name);
 const venvBin = (name: string) => join(envDir(), "venv", process.platform === "win32" ? "Scripts" : "bin", process.platform === "win32" ? `${name}.exe` : name);
 
-function runLogged(cmd: string, args: string[], cwd: string, onLine: (l: string) => void, env: Record<string, string> = {}) {
+export function runLogged(cmd: string, args: string[], cwd: string, onLine: (l: string) => void, env: Record<string, string> = {}, stopped?: () => boolean) {
   return new Promise<void>((ok, ko) => {
-    const p = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: { ...process.env, PYTHONUNBUFFERED: "1", TOKENIZERS_PARALLELISM: "false", ...env } });
+    // What can be stopped gets a group of its own: the programs it starts end with it, and free the card.
+    const group = !!stopped && process.platform !== "win32";
+    const p = spawn(cmd, args, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached: group, env: { ...process.env, PYTHONUNBUFFERED: "1", TOKENIZERS_PARALLELISM: "false", ...env } });
+    const end = () => {
+      if (!p.pid) return;
+      if (process.platform === "win32") return void spawn("taskkill", ["/pid", String(p.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => p.kill());
+      try {
+        process.kill(group ? -p.pid : p.pid, "SIGKILL");
+      } catch {
+        /* already ended */
+      }
+    };
+    // BitPull closing ends it too: nobody would read what it makes.
+    if (group) process.once("exit", end);
+    const watch = stopped ? setInterval(() => void (stopped() && end()), 2000) : undefined;
+    p.on("close", () => (clearInterval(watch), process.removeListener("exit", end)));
     let tail = "";
     const line = (d: Buffer) => {
       const t = d.toString();
@@ -400,15 +419,12 @@ function runLogged(cmd: string, args: string[], cwd: string, onLine: (l: string)
     p.stdout.on("data", line);
     p.stderr.on("data", line);
     p.on("error", ko);
-    p.on("close", (c) => (c === 0 ? ok() : ko(new ToolError(`lab_step_failed: ${tail.slice(-500)}`))));
+    p.on("close", (c) => (stopped?.() ? ko(new ToolError("lab_stopped")) : c === 0 ? ok() : ko(new ToolError(`lab_step_failed: ${tail.slice(-500)}`))));
   });
 }
 
-/** uv, then a Python 3.12 environment with Soup (once; a few GB with PyTorch, less with MLX). */
-async function ensureSoup(backend: Backend, t: LabTask) {
-  const want = backend === "mlx" ? "mlx" : "train";
-  const mark = join(envDir(), `soup-${SOUP_VERSION}-${want}.ok`);
-  if (existsSync(mark) && existsSync(venvBin("soup"))) return;
+/** uv (Astral), downloaded once and checked. */
+export async function ensureUv(t: LabTask): Promise<string> {
   const a = UV[`${process.platform}-${process.arch}`];
   if (!a) throw new ToolError("lab_unsupported_system");
   const uvDir = join(envDir(), `uv-${UV_VERSION}`);
@@ -423,10 +439,23 @@ async function ensureSoup(backend: Backend, t: LabTask) {
     uv = await findFile(uvDir, process.platform === "win32" ? "uv.exe" : "uv");
     if (!uv) throw new ToolError("lab_uv_missing");
   }
+  return uv;
+}
+/** Where uv keeps the Python it downloads and its packages, shared by the environments of this folder. */
+export const uvEnv = () => ({ UV_PYTHON_INSTALL_DIR: join(envDir(), "python"), UV_CACHE_DIR: join(envDir(), "cache") });
+export const LAB_PYTHON = PYTHON;
+
+/** uv, then a Python 3.12 environment with Soup (once; a few GB with PyTorch, less with MLX). */
+async function ensureSoup(backend: Backend, t: LabTask) {
+  const want = backend === "mlx" ? "mlx" : "train";
+  const mark = join(envDir(), `soup-${SOUP_VERSION}-${want}.ok`);
+  if (existsSync(mark) && existsSync(venvBin("soup"))) return;
+  const uv = await ensureUv(t);
   say(t, `Making the training environment (Python ${PYTHON}, Soup ${SOUP_VERSION}${backend === "mlx" ? " with MLX" : " with PyTorch"}): once, a few minutes…`);
-  const env = { UV_PYTHON_INSTALL_DIR: join(envDir(), "python"), UV_CACHE_DIR: join(envDir(), "cache") };
+  const env = uvEnv();
   await runLogged(uv, ["venv", "--python", PYTHON, join(envDir(), "venv")], envDir(), (l) => say(t, l), env);
-  await runLogged(uv, ["pip", "install", "--python", venvBin("python"), `soup-cli[${want}]==${SOUP_VERSION}`, "gguf", "sentencepiece", "protobuf"], envDir(), (l) => say(t, l), env);
+  // With an NVIDIA card, PyTorch for that card: on Windows the plain one works only on the processor.
+  await runLogged(uv, ["pip", "install", ...(backend === "cuda" ? ["--torch-backend", "auto"] : []), "--python", venvBin("python"), `soup-cli[${want}]==${SOUP_VERSION}`, "gguf", "sentencepiece", "protobuf"], envDir(), (l) => say(t, l), env);
   await writeFile(mark, new Date().toISOString());
 }
 async function findFile(dir: string, name: string): Promise<string | null> {
@@ -457,7 +486,7 @@ async function newestGguf(dir: string): Promise<string | null> {
 }
 
 /** An Ollama model from a GGUF file on this computer (blob upload, then create). */
-async function ollamaFromGguf(url: string, name: string, gguf: string, http: typeof fetch = fetch) {
+export async function ollamaFromGguf(url: string, name: string, gguf: string, http: typeof fetch = fetch) {
   const hash = createHash("sha256");
   await new Promise<void>((ok, ko) => createReadStream(gguf).on("data", (c) => hash.update(c)).on("end", () => ok()).on("error", ko));
   const digest = `sha256:${hash.digest("hex")}`;
@@ -471,7 +500,7 @@ async function ollamaFromGguf(url: string, name: string, gguf: string, http: typ
 }
 
 /** An Ollama model from a folder of safetensors files (config, tokenizer, weights): on Apple silicon it runs on MLX. */
-export async function ollamaFromFolder(url: string, name: string, dir: string, http: typeof fetch = fetch) {
+export async function ollamaFromFolder(url: string, name: string, dir: string, http: typeof fetch = fetch, quantize?: string) {
   const files: Record<string, string> = {};
   const walk = async (d: string, rel = "") => {
     for (const e of await readdir(d, { withFileTypes: true })) {
@@ -494,15 +523,21 @@ export async function ollamaFromFolder(url: string, name: string, dir: string, h
     }
     digests[rel] = digest;
   }
-  const res = await http(new URL("/api/create", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: name, files: digests, stream: false }) });
+  const res = await http(new URL("/api/create", url), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: name, files: digests, stream: false, ...(quantize ? { quantize } : {}) }) });
   if (!res.ok) throw new ToolError(`lab_ollama_failed: ${res.status} ${(await res.text()).slice(0, 200)}`);
+}
+
+/** What was learned (the adapter) put into the model it was learned from: full weights in a folder. */
+export async function mergeAdapter(backend: Backend, adapter: string, out: string, dir: string, t: LabTask) {
+  await ensureSoup(backend, t);
+  await runLogged(venvBin("soup"), ["merge", ...(backend === "mlx" ? ["--backend", "mlx"] : []), "--adapter", adapter, "--output", out], dir, (l) => say(t, l), {}, () => !!t.stop);
 }
 
 /**
  * Trains a new version of a model on this computer: Soup with the person's data (LoRA; SFT or DPO), merged, turned into
  * GGUF and into the Ollama model lab-<name>:v<n>. The new version is a draft until the owner says it is finished.
  */
-export async function trainHere(o: { ollamaUrl: string; id: string; data: string; task?: "sft" | "dpo"; epochs?: number; base?: string; hasNvidia: boolean; vramMb?: number }) {
+export async function trainHere(o: { ollamaUrl: string; id: string; data: string; task?: "sft" | "dpo"; epochs?: number; base?: string; hasNvidia: boolean; vramMb?: number; unfilter?: boolean }) {
   const list = await labModels();
   const m = list.find((x) => x.id === o.id);
   if (!m) throw new ToolError("lab_model_not_found");
@@ -513,8 +548,8 @@ export async function trainHere(o: { ollamaUrl: string; id: string; data: string
   const dir = join(root(), m.id, `v${n}`);
   const data = await prepareData(o.data, dir);
   const backend = backendHere(o.hasNvidia);
-  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: "mine", base, data: { file: o.data, rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
-  await update(m.id, (x) => x.versions.push(v));
+  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: "mine", base, ...(o.unfilter ? { unfiltered: {} } : {}), data: { file: o.data, rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
+  await updateModel(m.id, (x) => x.versions.push(v));
   const t = newTask(m.id, "train");
   void (async () => {
     try {
@@ -531,27 +566,29 @@ export async function trainHere(o: { ollamaUrl: string; id: string; data: string
         if (/loss|epoch|step|error|warn/i.test(l)) say(t, l);
         const pct = /(\d{1,3})%\|/.exec(l);
         if (pct) t.progress = 10 + Math.round(Number(pct[1]) * 0.7);
-      }, token ? { HF_TOKEN: token } : {});
+      }, token ? { HF_TOKEN: token } : {}, () => !!t.stop);
       say(t, "Merging and making the GGUF file…");
-      await runLogged(venvBin("soup"), ["merge", ...(backend === "mlx" ? ["--backend", "mlx"] : []), "--adapter", join(dir, "adapter"), "--output", join(dir, "merged")], dir, (l) => say(t, l));
+      await runLogged(venvBin("soup"), ["merge", ...(backend === "mlx" ? ["--backend", "mlx"] : []), "--adapter", join(dir, "adapter"), "--output", join(dir, "merged")], dir, (l) => say(t, l), {}, () => !!t.stop);
       t.progress = 85;
       // On Apple silicon the merged model goes to Ollama as it is (safetensors) and runs on MLX; elsewhere, or if Ollama
       // does not take this architecture on MLX, as a GGUF file.
-      const asMlx = backend === "mlx" ? await ollamaFromFolder(o.ollamaUrl, ollamaName(m, n), join(dir, "merged")).then(() => true).catch(() => false) : false;
+      // "Without refusals" chosen with the training: on the trained model, before it becomes an Ollama one.
+      const found = o.unfilter ? await (await import("./unfilter.js")).hereticHere({ config: { ollamaUrl: o.ollamaUrl } }, ollamaName(m, n), dir, { model: join(dir, "merged"), bytes }, o.hasNvidia, t) : null;
+      const asMlx = found ? true : backend === "mlx" ? await ollamaFromFolder(o.ollamaUrl, ollamaName(m, n), join(dir, "merged")).then(() => true).catch(() => false) : false;
       if (!asMlx) {
-        await runLogged(venvBin("soup"), ["export", "--model", join(dir, "merged"), "--format", "gguf", "--quant", "q4_k_m"], dir, (l) => say(t, l));
+        await runLogged(venvBin("soup"), ["export", "--model", join(dir, "merged"), "--format", "gguf", "--quant", "q4_k_m"], dir, (l) => say(t, l), {}, () => !!t.stop);
         const gguf = await newestGguf(dir);
         if (!gguf) throw new ToolError("lab_no_gguf");
         await ollamaFromGguf(o.ollamaUrl, ollamaName(m, n), gguf);
       }
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "ready", ollama: ollamaName(x, n) }));
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "ready", ollama: ollamaName(x, n), ...(found ? { unfiltered: found } : {}) }));
       // The big intermediate copies go: the GGUF stays (in Ollama), with the data and the adapter.
       await rm(join(dir, "merged"), { recursive: true, force: true });
       Object.assign(t, { state: "done", progress: 100 });
       say(t, `Done: ${ollamaName(m, n)}. Try it, then press "Finished" to make it the model's current version.`);
     } catch (err) {
       const msg = (err as Error).message.slice(0, 400);
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
       Object.assign(t, { state: "failed", error: msg });
     }
   })();
@@ -566,9 +603,9 @@ export async function finishVersion(o: { ollamaUrl: string; id: string; n: numbe
   if (!m || !v) throw new ToolError("lab_model_not_found");
   if (v.status !== "ready") throw new ToolError("lab_version_not_ready");
   if (v.ollama) await ollamaCopy(o.ollamaUrl, v.ollama, currentName(m), http);
-  return update(m.id, (x) => {
+  return updateModel(m.id, (x) => {
     // Kaggle's free hours are for personal use: what is made with them is never lent for credits.
-    if (v.place === "kaggle") x.lend = false;
+    if (v.place === "kaggle" || v.unfiltered) x.lend = false;
     for (const y of x.versions) if (y.n === o.n) y.finished = true;
     x.current = o.n;
   });
@@ -581,8 +618,9 @@ export async function setLend(id: string, on: boolean, accept = false) {
   // The person is told the licence (or that there is none) and confirms; the terms ask lenders to respect it.
   if (on && !lendable(m.license) && !accept) throw new ToolError("lab_license_confirm");
   if (on && m.current === null) throw new ToolError("lab_nothing_finished");
+  if (on && m.versions.some((v) => v.n === m.current && v.unfiltered)) throw new ToolError("lab_unfilter_no_lend");
   if (on && m.versions.some((v) => v.n === m.current && v.place === "kaggle")) throw new ToolError("lab_kaggle_no_lend");
-  return update(id, (x) => (x.lend = on));
+  return updateModel(id, (x) => (x.lend = on));
 }
 
 /** Removes a version (its Ollama model), or the whole model when no version is left. The current one goes last. */
@@ -609,13 +647,13 @@ export async function removeVersion(o: { ollamaUrl: string; id: string; n: numbe
 // ---- training on other computers: the group's, the community's (2026-12-12) -------------------------------------------
 
 /** BitPull's training image (Dockerfile.trainer): Soup, PyTorch with CUDA, llama.cpp's converter and quantizer. */
-export const TRAINER_IMAGE = `ghcr.io/samuealpk/bitpull-trainer:${SOUP_VERSION}`;
+export const TRAINER_IMAGE = `ghcr.io/samuealpk/bitpull-trainer:${SOUP_VERSION}-2`;
 /** Data up to this size travel inside the encrypted job; larger data as an encrypted job file (the limit is then what
  * the computers online lend, and the person's plan or credits, like every job's files). */
 export const INLINE_DATA_MAX = 1_000_000;
 
 /** A base model's files that training needs, at one commit, with Hugging Face's fingerprints. */
-export async function baseWeights(base: string, http: typeof fetch = fetch): Promise<JobWeights & { bytes: number; gated: boolean }> {
+export async function baseWeights(base: string, http: typeof fetch = fetch, o: { /** Every file of a model made of several parts (video models), not only the usual ones. */ whole?: boolean } = {}): Promise<JobWeights & { bytes: number; gated: boolean }> {
   if (!/^[\w.-]+\/[\w.-]+$/.test(base)) throw new ToolError("lab_needs_base");
   const headers = await auth();
   const info = await http(`${HF}/api/models/${base}`, { headers, signal: AbortSignal.timeout(20_000) });
@@ -627,7 +665,7 @@ export async function baseWeights(base: string, http: typeof fetch = fetch): Pro
   const tree = (await (await http(`${HF}/api/models/${base}/tree/${meta.sha}?recursive=true`, { headers, signal: AbortSignal.timeout(30_000) })).json()) as { type?: string; path: string; size?: number; oid?: string; lfs?: { oid?: string; size?: number } }[];
   const hasSafetensors = tree.some((f) => f.path.endsWith(".safetensors"));
   const files = tree
-    .filter((f) => f.type !== "directory" && neededWeightFile(f.path, hasSafetensors))
+    .filter((f) => f.type !== "directory" && (neededWeightFile(f.path, hasSafetensors) || (o.whole && /^[\w./-]+\.json$/.test(f.path) && !f.path.startsWith("assets/"))))
     .map((f): JobWeights["files"][number] => (f.lfs?.oid ? { path: f.path, bytes: f.lfs.size ?? f.size ?? 0, sha256: f.lfs.oid } : { path: f.path, bytes: f.size ?? 0, sha1: f.oid ?? "" }))
     .filter((f) => !!f.sha256 || /^[0-9a-f]{40}$/.test(f.sha1 ?? ""));
   if (!files.some((f) => /\.(safetensors|bin)$/.test(f.path))) throw new ToolError("lab_base_no_weights");
@@ -659,13 +697,15 @@ export function gpuFor(bytes: number, stream = true): { gpu: string; memoryMb: n
  * approval there, by this computer with the person's token and sent encrypted with the job. The GGUF comes back
  * encrypted and becomes the Ollama model lab-<name>:v<n> here.
  */
-export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataText: string; task?: "sft" | "dpo"; epochs?: number; base?: string; place: "group" | "community" | "rented"; teamId?: string }) {
+export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataText: string; task?: "sft" | "dpo"; epochs?: number; base?: string; place: "group" | "community" | "rented"; teamId?: string; unfilter?: boolean }) {
   const list = await labModels();
   const m = list.find((x) => x.id === o.id);
   if (!m) throw new ToolError("lab_model_not_found");
   if (m.versions.some((v) => v.status === "running")) throw new ToolError("lab_busy");
   const base = o.base || m.trainBase;
   if (!base) throw new ToolError("lab_needs_base");
+  // Refusals are never removed on other people's computers.
+  if (o.unfilter && o.place !== "rented") throw new ToolError("lab_unfilter_not_there");
   const n = Math.max(...m.versions.map((v) => v.n), 0) + 1;
   const dir = join(root(), m.id, `v${n}`);
   await mkdir(dir, { recursive: true });
@@ -675,13 +715,13 @@ export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataTex
   const need = gpuFor(weights.bytes);
   let teamId = o.teamId;
   if (o.place === "group" && !teamId) {
-    teamId = (await ctx.client.teams()).teams[0]?.id;
+    teamId = (await ctx.client.teams()).teams.find((t) => !t.company)?.id;
     if (!teamId) throw new ToolError("lab_no_group");
   }
-  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: o.place, base, data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
-  await update(m.id, (x) => x.versions.push(v));
+  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: o.place, base, ...(o.unfilter ? { unfiltered: {} } : {}), data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
+  await updateModel(m.id, (x) => x.versions.push(v));
   const t = newTask(m.id, "train");
-  const { submitEncrypted, waitForJob, receiveJobFiles, sendOwnFiles } = await import("./tools.js");
+  const { submitEncrypted, sendOwnFiles } = await import("./tools.js");
   const { newJobKey } = await import("@bitpull/core");
   void (async () => {
     try {
@@ -692,6 +732,7 @@ export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataTex
         say(t, "Downloading the base model here (it needs your Hugging Face approval)…");
         const local = join(root(), "bases", `${weights.repo.replace("/", "--")}@${weights.revision.slice(0, 12)}`);
         for (const [i, f] of weights.files.entries()) {
+          if (t.stop) throw new ToolError("lab_stopped");
           const file = join(local, f.path);
           if (!existsSync(file)) await downloadAuthed(`${HF}/${weights.repo}/resolve/${weights.revision}/${f.path.split("/").map(encodeURIComponent).join("/")}`, file, f.sha256 ?? null);
           files[`weights/${f.path}`] = file;
@@ -703,45 +744,109 @@ export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataTex
       const refs = Object.keys(files).length ? await sendOwnFiles(ctx, key, files, "auto") : [];
       const cfg = soupConfig({ base: weights.gated ? "/work/weights" : "/weights", data: "/work/train.jsonl", task: v.task!, epochs: v.epochs!, output: "/work/tmp/adapter", backend: "cuda", stream: need.stream });
       const diskMb = Math.ceil(((weights.gated ? weights.bytes : 0) + weights.bytes * 1.5 + o.dataText.length * 2) / 1e6) + 4096;
+      if (t.stop) throw new ToolError("lab_stopped");
       const job = await submitEncrypted(
         ctx,
         "container",
         { cpus: 4, memoryMb: need.memoryMb, gpu: need.gpu, timeoutSec: 12 * 3600, diskMb, ...(o.place === "rented" ? { rented: true, trainer: true } : {}), ...(refs.length ? { files: refs.map((r) => r.id) } : {}) },
-        { image: TRAINER_IMAGE, command: ["sh", "/opt/bitpull/train.sh"], inputs: { "soup.yaml": Buffer.from(cfg).toString("base64"), ...(files["train.jsonl"] ? {} : { "train.jsonl": (await readFile(data.file)).toString("base64") }) }, files: refs, ...(weights.gated ? {} : { weights: { repo: weights.repo, revision: weights.revision, files: weights.files } }) },
+        { image: TRAINER_IMAGE, command: ["sh", "/opt/bitpull/train.sh"], inputs: { "soup.yaml": Buffer.from(cfg).toString("base64"), ...(o.unfilter ? { unfilter: Buffer.from("1").toString("base64"), bytes: Buffer.from(String(weights.bytes)).toString("base64") } : {}), ...(files["train.jsonl"] ? {} : { "train.jsonl": (await readFile(data.file)).toString("base64") }) }, files: refs, ...(weights.gated ? {} : { weights: { repo: weights.repo, revision: weights.revision, files: weights.files } }) },
         placement,
         key,
         o.place === "group" ? teamId : undefined,
       );
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { log: [`job ${job.id}`] }));
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { log: [`job ${job.id}`] }));
       say(t, `Sent to ${o.place === "group" ? "your group's computers" : o.place === "rented" ? "a GPU BitPull rents" : "the community"}: a ${need.gpu} card${need.stream ? " with layer streaming" : ""}.`);
-      const done = await waitForJob(ctx, job.id, 13 * 3600_000, 10_000, (j) => {
-        const last = j.status === "running" ? "Training on another computer…" : "Waiting for a computer…";
-        if (t.lines[t.lines.length - 1] !== last) say(t, last);
-        t.progress = j.status === "running" ? 40 : 15;
-      });
-      if (done.status !== "done") throw new ToolError(`lab_step_failed: ${String((done as { error?: string }).error ?? done.status)}`);
-      const saved = await receiveJobFiles(ctx, done, dir);
-      const gguf = saved.find((p) => p.endsWith("model.gguf"));
-      if (!gguf) throw new ToolError("lab_no_gguf");
-      await ollamaFromGguf(ctx.config.ollamaUrl, ollamaName(m, n), gguf);
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "ready", ollama: ollamaName(x, n) }));
-      Object.assign(t, { state: "done", progress: 100 });
-      say(t, `Done: ${ollamaName(m, n)}. Try it, then press "Finished".`);
+      await collectLab(ctx, m, n, dir, job.id, t, "Training on another computer…");
     } catch (err) {
       const msg = (err as Error).message.slice(0, 400);
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
       Object.assign(t, { state: "failed", error: msg });
     }
   })();
   return { version: v, task: t, gpu: need.gpu, stream: need.stream };
 }
 
+/** Waits for a model made on another computer and puts it into Ollama. Also after BitPull was closed (resumeLab). */
+export async function collectLab(ctx: AgentContext, m: LabModel, n: number, dir: string, jobId: string, t: LabTask, words: string) {
+  const { waitForJob, receiveJobFiles, jobTaken } = await import("./tools.js");
+  // Stop pressed while it was being sent.
+  if (t.stop) await ctx.client.cancelJob(jobId).catch(() => undefined);
+  const done = await waitForJob(ctx, jobId, 14 * 3600_000, 10_000, (j) => {
+    const last = j.status === "running" ? words : "Waiting for a computer…";
+    if (t.lines[t.lines.length - 1] !== last) say(t, last);
+    t.progress = j.status === "running" ? 45 : 10;
+  });
+  if (done.status !== "done") {
+    // Nobody waits for it any more: it must not go on being paid.
+    if (!["failed", "canceled"].includes(done.status)) await ctx.client.cancelJob(jobId).catch(() => undefined);
+    throw new ToolError(t.stop || done.status === "canceled" ? "lab_stopped" : `lab_step_failed: ${String((done as { error?: string }).error ?? done.status)}`);
+  }
+  const saved = await receiveJobFiles(ctx, done, dir, { keep: true });
+  const gguf = saved.find((p) => p.endsWith("model.gguf"));
+  if (!gguf) throw new ToolError("lab_no_gguf");
+  await ollamaAwake(ctx.config.ollamaUrl);
+  await ollamaFromGguf(ctx.config.ollamaUrl, ollamaName(m, n), gguf);
+  await rm(gguf, { force: true });
+  await jobTaken(ctx, done);
+  const v = (await labModels()).find((x) => x.id === m.id)?.versions.find((x) => x.n === n);
+  const result = saved.find((p) => p.endsWith("result.txt"));
+  const found = v?.unfiltered ? (await import("./unfilter.js")).measured(result ? await readFile(result, "utf8") : String((done.result as { stdout?: string } | null)?.stdout ?? "")) : null;
+  await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "ready", ollama: ollamaName(x, n), log: [], ...(found ? { unfiltered: found } : {}) }));
+  Object.assign(t, { state: "done", progress: 100 });
+  say(t, `Done: ${ollamaName(m, n)}. Try it, then press "Finished".`);
+}
+/** Right after the computer starts Ollama may not answer yet: waited for, up to five minutes. */
+async function ollamaAwake(url: string) {
+  for (let i = 0; i < 60; i++) {
+    if (await fetch(new URL("/api/version", url), { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false)) return;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
+}
+const jobOf = (v: LabVersion) => /^job (\S+)$/.exec(v.log?.[0] ?? "")?.[1];
+
+/** Stops the version being made, wherever it is: this computer, another one, Kaggle or a rented graphics card. */
+export async function stopLab(ctx: AgentContext, id: string): Promise<{ stopped: boolean }> {
+  const m = (await labModels()).find((x) => x.id === id);
+  const v = m?.versions.find((x) => x.status === "running");
+  if (!m || !v) return { stopped: false };
+  const task = [...tasks.values()].find((t) => t.model === id && t.state === "running");
+  if (task) task.stop = true;
+  if (v.kaggle) await (await import("./kaggle.js")).stopKaggle(v.kaggle);
+  const job = jobOf(v);
+  if (job) await ctx.client.cancelJob(job);
+  if (!task) await updateModel(id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "failed", error: "lab_stopped" }));
+  return { stopped: true };
+}
+
+/** After BitPull was closed: what is on another computer is followed again; what ran here ended with it, and is said so. */
+export async function resumeLab(ctx: AgentContext) {
+  await resumeKaggleTraining(ctx.config.ollamaUrl);
+  for (const m of await labModels())
+    for (const v of m.versions) {
+      if (v.status !== "running" || v.kaggle || [...tasks.values()].some((t) => t.model === m.id && t.state === "running")) continue;
+      const job = jobOf(v);
+      const fail = (error: string) => updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "failed", error })).catch(() => undefined);
+      if (!job) {
+        await fail("lab_interrupted");
+        continue;
+      }
+      const t = newTask(m.id, v.kind === "unfilter" ? "unfilter" : "train");
+      void collectLab(ctx, m, v.n, join(root(), m.id, `v${v.n}`), job, t, v.kind === "unfilter" ? "Removing the refusals on the other computer…" : "Training on another computer…").catch(async (err: Error) => {
+        await fail(err.message.slice(0, 400));
+        Object.assign(t, { state: "failed", error: err.message.slice(0, 400) });
+      });
+    }
+}
+
 /** A base model larger than this (about 8 billion parameters) does not fit Kaggle's disk and memory while it is merged. */
 export const KAGGLE_BASE_MAX = 17_500_000_000;
 
+/** llama.cpp of the converter and quantizer (2026-12-16: b6000 did not know Qwen 3.5 and Gemma 4). */
+export const LLAMA_CPP_TAG = "b12119";
 /** The training of Dockerfile.trainer, on Kaggle: the same Soup, llama.cpp and steps, installed at the start of the run. */
 export const KAGGLE_TRAIN = `import glob, os, shutil, subprocess, sys
 env = dict(os.environ, CUDA_VISIBLE_DEVICES="0")
+LLAMA = "${LLAMA_CPP_TAG}"
 def step(*c, **k):
     print("BITPULL", " ".join(c)[:200], flush=True)
     subprocess.run(list(c), check=True, env=env, **k)
@@ -751,8 +856,8 @@ py = venv + "/bin/python"
 step(sys.executable, "-m", "pip", "install", "-q", "uv")
 step(sys.executable, "-m", "uv", "venv", "--python", "3.12", venv)
 step(sys.executable, "-m", "uv", "pip", "install", "--python", py, "soup-cli[train]==${SOUP_VERSION}", "gguf>=0.17", "sentencepiece", "protobuf", "cmake")
-step("git", "clone", "-q", "--depth", "1", "--branch", "b6000", "https://github.com/ggml-org/llama.cpp", work + "/llama.cpp")
-step(venv + "/bin/cmake", "-S", work + "/llama.cpp", "-B", work + "/build", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF")
+step("git", "clone", "-q", "--depth", "1", "--branch", LLAMA, "https://github.com/ggml-org/llama.cpp", work + "/llama.cpp")
+step(venv + "/bin/cmake", "-S", work + "/llama.cpp", "-B", work + "/build", "-DLLAMA_CURL=OFF", "-DBUILD_SHARED_LIBS=OFF", "-DLLAMA_BUILD_UI=OFF", "-DLLAMA_BUILD_TESTS=OFF")
 step(venv + "/bin/cmake", "--build", work + "/build", "--target", "llama-quantize", "-j", "4")
 os.makedirs(work + "/data", exist_ok=True)
 shutil.copy(os.environ["BITPULL_INPUT"] + "/train.jsonl", work + "/data/train.jsonl")
@@ -760,13 +865,23 @@ soup = venv + "/bin/soup"
 step(soup, "train", "--config", os.environ["BITPULL_INPUT"] + "/soup.yaml", cwd=work)
 step(soup, "merge", "--adapter", work + "/adapter", "--output", work + "/merged", cwd=work)
 shutil.rmtree(os.path.expanduser("~/.cache/huggingface"), ignore_errors=True)
+after = os.environ["BITPULL_INPUT"] + "/unfilter.py"
+if os.path.exists(after):
+    clean = work + "/hvenv"
+    step(sys.executable, "-m", "uv", "venv", "--python", "3.12", clean)
+    step(sys.executable, "-m", "uv", "pip", "install", "-q", "--python", clean + "/bin/python", "heretic-llm==2.1.0", "sentencepiece", "protobuf")
+    env.pop("CUDA_VISIBLE_DEVICES")
+    env.update(BP_MODEL=work + "/merged", BP_OUT=work + "/clean", BP_WORK=work + "/heretic", BP_TRIALS="100")
+    step(clean + "/bin/python", after)
+    shutil.rmtree(work + "/merged", ignore_errors=True)
+    os.rename(work + "/clean", work + "/merged")
 step(py, work + "/llama.cpp/convert_hf_to_gguf.py", work + "/merged", "--outfile", work + "/f16.gguf", "--outtype", "f16")
 shutil.rmtree(work + "/merged", ignore_errors=True)
 step(glob.glob(work + "/build/bin/llama-quantize")[0], work + "/f16.gguf", os.environ["BITPULL_OUTPUT"] + "/model.gguf", "Q4_K_M")
 `;
 
 /** Trains a new version on the free graphics cards of the person's own Kaggle account. */
-export async function trainOnKaggle(o: { ollamaUrl: string; id: string; dataText: string; task?: "sft" | "dpo"; epochs?: number; base?: string }) {
+export async function trainOnKaggle(o: { ollamaUrl: string; id: string; dataText: string; task?: "sft" | "dpo"; epochs?: number; base?: string; unfilter?: boolean }) {
   const m = (await labModels()).find((x) => x.id === o.id);
   if (!m) throw new ToolError("lab_model_not_found");
   if (m.versions.some((v) => v.status === "running")) throw new ToolError("lab_busy");
@@ -781,22 +896,22 @@ export async function trainOnKaggle(o: { ollamaUrl: string; id: string; dataText
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, "data.jsonl"), o.dataText);
   const data = await prepareData(join(dir, "data.jsonl"), dir);
-  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: "kaggle", base, data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
+  const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: "kaggle", base, ...(o.unfilter ? { unfiltered: {} } : {}), data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };
   const cfg = soupConfig({ base, data: "/tmp/bitpull/data/train.jsonl", task: v.task!, epochs: v.epochs!, output: "/tmp/bitpull/adapter", backend: "cuda" });
   const { startKaggle } = await import("./kaggle.js");
-  const run = await startKaggle({ kind: "train", title: `${m.name} v${n}`, code: KAGGLE_TRAIN, inputs: [{ name: "soup.yaml", data: Buffer.from(cfg) }, { name: "train.jsonl", path: data.file }], folder: join(dir, "kaggle") });
+  const run = await startKaggle({ kind: "train", title: `${m.name} v${n}`, code: KAGGLE_TRAIN, internet: true, inputs: [{ name: "soup.yaml", data: Buffer.from(cfg) }, { name: "train.jsonl", path: data.file }, ...(o.unfilter ? [{ name: "unfilter.py", data: Buffer.from((await import("./unfilter.js")).UNFILTER_SCRIPT) }] : [])], env: o.unfilter ? { BP_BYTES: String(weights.bytes) } : undefined, folder: join(dir, "kaggle") });
   v.kaggle = run.id;
-  await update(m.id, (x) => x.versions.push(v));
+  await updateModel(m.id, (x) => x.versions.push(v));
   return { version: v, task: followTraining(o.ollamaUrl, m, v) };
 }
 
 const followed = new Set<string>();
-function followTraining(ollamaUrl: string, m: LabModel, v: LabVersion): LabTask {
-  const t = newTask(m.id, "train");
+export function followTraining(ollamaUrl: string, m: LabModel, v: LabVersion): LabTask {
+  const t = newTask(m.id, v.kind === "unfilter" ? "unfilter" : "train");
   followed.add(v.kaggle!);
   void (async () => {
     const { followKaggle, kaggleRuns } = await import("./kaggle.js");
-    const words: Record<string, string> = { preparing: "Sending the data to your Kaggle account…", queued: "Waiting for a graphics card at Kaggle…", running: "Training on Kaggle…", saving: "Bringing the model here…" };
+    const words: Record<string, string> = { preparing: "Sending the data to your Kaggle account…", queued: "Waiting for a graphics card at Kaggle…", running: v.kind === "unfilter" ? "Removing the refusals on Kaggle (one to a few hours)…" : "Training on Kaggle…", saving: "Bringing the model here…" };
     const look = setInterval(() => void kaggleRuns().then((l) => {
       const state = l.find((x) => x.id === v.kaggle)?.state ?? "";
       if (words[state] && t.lines[t.lines.length - 1] !== words[state]) say(t, words[state]!);
@@ -804,17 +919,19 @@ function followTraining(ollamaUrl: string, m: LabModel, v: LabVersion): LabTask 
     }), 2000);
     try {
       const run = await followKaggle(v.kaggle!);
-      if (run.state !== "done") throw new ToolError(run.state === "stopped" ? "kaggle_stopped" : (run.error ?? "kaggle_run_failed"));
+      if (run.state !== "done") throw new ToolError(run.state === "stopped" ? "lab_stopped" : (run.error ?? "kaggle_run_failed"));
       const gguf = run.files.includes("model.gguf") ? join(run.folder, "model.gguf") : null;
       if (!gguf) throw new ToolError("lab_no_gguf");
+      await ollamaAwake(ollamaUrl);
       await ollamaFromGguf(ollamaUrl, ollamaName(m, v.n), gguf);
       await rm(gguf, { force: true });
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "ready", ollama: ollamaName(x, v.n) }));
+      const measured = v.unfiltered ? (await import("./unfilter.js")).measured(await readFile(join(run.folder, "kaggle-log.txt"), "utf8").catch(() => "")) : null;
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "ready", ollama: ollamaName(x, v.n), ...(measured ? { unfiltered: measured } : {}) }));
       Object.assign(t, { state: "done", progress: 100 });
       say(t, `Done: ${ollamaName(m, v.n)}. Try it, then press "Finished".`);
     } catch (err) {
       const msg = (err as Error).message.slice(0, 400);
-      await update(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "failed", error: msg })).catch(() => undefined);
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === v.n)!, { status: "failed", error: msg })).catch(() => undefined);
       Object.assign(t, { state: "failed", error: msg });
     } finally {
       clearInterval(look);

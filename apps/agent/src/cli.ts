@@ -35,7 +35,7 @@ const HELP = `BitPull agent
 Account
   bitpull login --device          log in by approving a code on the website (no password typed here)
   bitpull register <email>        create an account
-  bitpull login --device --via github|google   the same, going straight to GitHub or Google
+  bitpull login --device --via github|google|apple|microsoft   the same, going straight to that login
   bitpull login <email>           log in with email and password
   bitpull logout                  log this computer out (to log in again with another account)
   bitpull balance                 credits, plan and recent movements
@@ -114,8 +114,8 @@ Made in the browser (Crea con BitPull, app.bitpull.cloud)
 Shared compute
   bitpull run <image> -- <cmd…>   run a command in a sandbox on another computer
   bitpull trust-repo <id>        accept a repo's new signing key (its author moved to another computer)
-  bitpull render <scene.blend>    render a Blender scene: on your own computers for free (Macs too), or on others' for credits [--frames 1-250] [--mine] [--gpu high] [--max-credits N] [--yes]
-  bitpull video resources|render|status|wait|stop|check|make [--shots s1,s2]   in a BitPull video folder: render the shots on your computers (free), see how it goes in a few lines, wait for it, stop it, put it together (--allow-incomplete)
+  bitpull render <scene.blend>    render a Blender scene: on your own computers for free (Macs too), or on others' for credits [--frames 1-250] [--mine] [--place mine|group|community|cloud] [--gpu high] [--max-credits N] [--yes]
+  bitpull video resources|render|status|wait|stop|check|make [--shots s1,s2] [--place mine|group|community|cloud]   in a BitPull video folder: render the shots on your computers (free) or where you say, see how it goes in a few lines, wait for it, stop it, put it together (--allow-incomplete)
   bitpull job status <id> [--save <folder>]   where a job runs, why it waits, its last output, what went wrong
   bitpull job cancel <id>…        stop jobs (waiting ones never start, running ones stop within 30 s)
                                   (--mine: only on the computers of your network)
@@ -212,6 +212,15 @@ async function appApiLong(cfg: Config, path: string, body?: unknown): Promise<an
   return data;
 }
 
+/** --place mine|group|community|cloud: where a render runs. */
+function placeFlag(rest: string[]): "mine" | "group" | "auto" | "rented" | undefined {
+  const i = rest.indexOf("--place");
+  if (i < 0) return undefined;
+  const place = ({ mine: "mine", group: "group", community: "auto", cloud: "rented" } as const)[rest[i + 1] ?? ""  as never];
+  if (!place) throw new Error("--place is one of: mine, group, community, cloud");
+  return place;
+}
+
 const flag = (args: string[], name: string) => args.includes(name);
 const print = (value: unknown, json: boolean, human: () => void) => (json ? console.log(JSON.stringify(value, null, 2)) : human());
 
@@ -274,7 +283,7 @@ async function waitTask(id: string) {
 
 /** Login without a password on this computer: the person approves a code on the website. */
 async function deviceLogin(cfg: Config, via?: string) {
-  const start = await startDeviceLogin(cfg, via === "github" || via === "google" ? via : undefined);
+  const start = await startDeviceLogin(cfg, (["github", "google", "apple", "microsoft"] as const).find((x) => x === via));
   console.log(`To log in, open this link and approve the code ${start.userCode}:\n  ${start.verificationUrl}`);
   console.log("(If an AI assistant is running this: show the link to the person; only they can approve it.)");
   if (!process.env.BITPULL_NO_BROWSER) openBrowser(start.verificationUrl);
@@ -868,12 +877,24 @@ async function main(argv: string[]): Promise<void> {
         return;
       }
       if (arg === "make") {
-        console.log(`Video ready: ${await films.makeVideo(folder, { allowIncomplete: flag(rest, "--allow-incomplete") })}`);
+        console.log(`Video ready: ${(await films.makeVideos(folder, { allowIncomplete: flag(rest, "--allow-incomplete") })).video}`);
         return;
       }
       if (arg === "render") {
         const shots = ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--shots"))?.split(",").map((x) => x.trim()).filter(Boolean);
-        const run = await films.renderFilm(ctx, folder, { shots, placement: flag(rest, "--auto") ? "auto" : "mine" });
+        const place = placeFlag(rest) ?? (flag(rest, "--auto") ? "auto" : "mine");
+        let maxCredits: number | undefined;
+        if (place === "auto" || place === "rented") {
+          const c = await films.renderCost(ctx, folder, place, shots);
+          console.error(`${c.scenes} scene(s) ${place === "rented" ? "on a graphics card BitPull rents for you" : "on other people's computers"}: at most ${c.credits} credits; you pay only the time used.`);
+          if (!flag(rest, "--yes")) {
+            const rl = createInterface({ input: process.stdin, output: process.stderr });
+            const yes = await new Promise<boolean>((resolve) => rl.question("Render it? [y/N] ", (a) => (rl.close(), resolve(/^(y|yes|s|si|sì)$/i.test(a.trim())))));
+            if (!yes) return;
+          }
+          maxCredits = c.each;
+        }
+        const run = await films.renderFilm(ctx, folder, { shots, placement: place, ...(maxCredits ? { maxCredits } : {}) });
         let last = "";
         while (run.state === "rendering" || run.state === "assembling") {
           // The same short status as video_status, with why a part waits, printed only when it changes.
@@ -885,7 +906,7 @@ async function main(argv: string[]): Promise<void> {
         process.exitCode = run.state === "done" ? 0 : 1;
         return;
       }
-      throw new Error("Usage, in a BitPull video folder: bitpull video resources · bitpull video render [--shots s1,s2] · bitpull video status · bitpull video wait [--minutes 30] · bitpull video stop · bitpull video check · bitpull video make [--allow-incomplete] · bitpull video assets search|free|mine|get|take|use|save");
+      throw new Error("Usage, in a BitPull video folder: bitpull video resources · bitpull video render [--shots s1,s2] [--place mine|group|community|cloud] · bitpull video status · bitpull video wait [--minutes 30] · bitpull video stop · bitpull video check · bitpull video make [--allow-incomplete] · bitpull video assets search|free|mine|get|take|use|save");
     }
     case "job": {
       requireLogin(cfg);
@@ -946,7 +967,7 @@ async function main(argv: string[]): Promise<void> {
       const opt = (n: string) => ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf(n));
       const { planRender, planText, startRender } = await import("./render.js");
       console.error("Reading the scene…");
-      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(flag(rest, "--mine") ? { placement: "mine" as const } : {}), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}), ...(opt("--max-credits") ? { maxCredits: positiveNumber(opt("--max-credits")!, "--max-credits") } : {}) }, { typedByPerson: true });
+      const plan = await planRender(ctx, { file: resolvePath(arg), frames: opt("--frames"), ...(flag(rest, "--mine") ? { placement: "mine" as const } : placeFlag(rest) ? { placement: placeFlag(rest) } : {}), ...(opt("--gpu") ? { gpu: opt("--gpu") as never } : {}), ...(opt("--max-credits") ? { maxCredits: positiveNumber(opt("--max-credits")!, "--max-credits") } : {}) }, { typedByPerson: true });
       console.error(planText(plan));
       if (!flag(rest, "--yes")) {
         const rl = createInterface({ input: process.stdin, output: process.stderr });

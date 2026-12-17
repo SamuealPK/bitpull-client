@@ -35,3 +35,16 @@ export async function updateLine(current: string, fetcher: typeof fetch = fetch)
 declare const __BITPULL_VERSION__: string | undefined;
 /** This program's version, written in at build time ("dev" while developing). */
 export const appVersion = () => (typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev");
+
+/**
+ * The desktop app was updated while nobody was looking (owner's request, 2026-12-16): the first start of a newer
+ * version leaves a notice, shown until the person closes it. Without a version remembered (it was not kept up to
+ * 0.1.67), a computer already logged in was using an older one; a new install has nothing to say. True: save it.
+ */
+export function noteUpdated(cfg: { seenVersion?: string; updatedTo?: string | null; token?: string }, current: string): boolean {
+  if (current === "dev" || cfg.seenVersion === current) return false;
+  const updated = cfg.seenVersion ? newerVersion(current, cfg.seenVersion) : !!cfg.token;
+  cfg.updatedTo = updated ? current : null;
+  cfg.seenVersion = current;
+  return true;
+}

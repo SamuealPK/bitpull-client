@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { addMedia, askChange, createFilm, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, missingFrames, readFilm, removeMedia, saveFilm, updateMedia, viewableFile } from "../src/films.js";
+import { addMedia, askChange, createFilm, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, missingFrames, readFilm, removeMedia, saveFilm, setReferences, updateMedia, viewableFile } from "../src/films.js";
 import { mkdir } from "node:fs/promises";
 import type { AgentContext } from "../src/tools.js";
 
@@ -84,7 +84,7 @@ describe("videos and the media library", () => {
   });
 
   it("refuses files that are not pictures or sounds, and paths outside authorised folders", async () => {
-    await expect(addMedia(ctx, { data: png, fileName: "x.exe" }, { chosenByPerson: true })).rejects.toThrow(/Only images/);
+    await expect(addMedia(ctx, { data: png, fileName: "x.exe" }, { chosenByPerson: true })).rejects.toThrow("media_type_unsupported");
     await expect(addMedia(ctx, { path: join(outside, "a.png") })).rejects.toThrow(/not inside a folder you authorised/);
   });
 
@@ -110,5 +110,69 @@ describe("videos and the media library", () => {
     expect((await viewableFile(inside))?.type).toBe("image/png");
     expect(await viewableFile(join(process.env.BITPULL_MEDIA_DIR!, "library.json"))).toBeNull();
     expect(await viewableFile("/etc/hosts")).toBeNull();
+  });
+
+  it("each video has its own references: images, videos and sounds, changed at any time and given to a correction", async () => {
+    const add = async (name: string) => (await addMedia(ctx, { data: `data:application/octet-stream;base64,${Buffer.from(name).toString("base64")}`, fileName: name })).id;
+    const [cat, walk, rain] = [await add("cat.png"), await add("walk.mov"), await add("rain.mp3")];
+    expect((await listMedia()).find((m) => m.id === walk)).toMatchObject({ kind: "video", file: "walk.mov" });
+    const { folder } = await createFilm({ title: "Refs", brief: "A cat walks.", references: [{ mediaId: cat, role: "character" }] });
+    const other = await createFilm({ title: "Other", brief: "Nothing to do with it." });
+    const film = await readFilm(folder);
+    film.shots = [{ id: "s1", title: "One", file: "shots/s1.blend", seconds: 3 }, { id: "s2", title: "Two", file: "shots/s2.blend", seconds: 4 }];
+    film.video = "output/refs.mp4";
+    await saveFilm(folder, film);
+    // The whole list, with a movement to follow in one scene only.
+    const r = await setReferences(folder, { references: [{ mediaId: walk, role: "motion", shot: "s2" }], sounds: [{ mediaId: rain, role: "sound", startSec: 1, volume: 0.5 }] });
+    expect(r.soundsChanged).toBe(true);
+    expect(r.film.references).toEqual([{ mediaId: walk, role: "motion", shot: "s2" }]);
+    expect((await readFilm(other.folder)).references).toEqual([]);
+    expect((await setReferences(folder, { references: [] })).soundsChanged).toBe(false);
+    await expect(setReferences(folder, { sounds: [{ mediaId: cat, role: "music", startSec: 0, volume: 1 }] })).rejects.toThrow("media_not_found");
+    // A correction with its own references: they join the list, for that scene, and the AI is told to look at them.
+    const c = await askChange(folder, { shot: "s2", text: "make it walk like this", references: [{ mediaId: walk, role: "motion" }], sounds: [{ mediaId: rain, role: "sound" }] });
+    expect(c.prompt).toContain("walk.mov");
+    expect(c.prompt).toContain("only for shot s2");
+    const after = await readFilm(folder);
+    expect(after.references).toEqual([{ mediaId: walk, role: "motion", shot: "s2" }]);
+    expect(after.sounds.at(-1)).toMatchObject({ mediaId: rain, startSec: 3 });
+    expect(after.changes).toHaveLength(1);
+    // Deleted from the library: it leaves the list at the next change.
+    await removeMedia(walk);
+    expect((await setReferences(folder, { references: after.references })).film.references).toEqual([]);
+  });
+
+  it("writes each file down once, and joins the double entries of earlier versions without breaking the videos", async () => {
+    const [a, b] = await Promise.all([addMedia(ctx, { data: png, fileName: "a.png", note: "the fox" }), addMedia(ctx, { data: png, fileName: "b.png" })]);
+    expect((await listMedia()).map((m) => m.file).sort()).toEqual(["a.png", "b.png"]);
+    const file = join(process.env.BITPULL_MEDIA_DIR!, "library.json");
+    await writeFile(file, JSON.stringify({ items: [{ ...a, id: "old1", note: undefined }, a, b] }));
+    const { folder } = await createFilm({ title: "Old", brief: "x", references: [{ mediaId: "old1", role: "character" }] });
+    const items = await listMedia();
+    expect(items).toHaveLength(2);
+    expect(items.find((m) => m.id === a.id)).toMatchObject({ note: "the fox", also: ["old1"] });
+    expect((await filmStatus(folder)).prompt).toContain("the fox");
+    expect((await removeMedia(a.id)).usedBy).toEqual(["Old"]);
+    expect(await listMedia()).toHaveLength(1);
+  });
+
+  it("keeps the references an AI wrote by path and in its own words, and finds the finished video it named its way", async () => {
+    const fox = await addMedia(ctx, { data: png, fileName: "fox.png" });
+    const { folder } = await createFilm({ title: "Mine", brief: "x" });
+    const file = join(process.env.BITPULL_MEDIA_DIR!, "images", "fox.png");
+    await mkdir(join(folder, "output"), { recursive: true });
+    await writeFile(join(folder, "output", "done.mp4"), "x");
+    const raw = JSON.parse(await (await import("node:fs/promises")).readFile(join(folder, "film.json"), "utf8"));
+    const refs = [{ path: "source/original.mp4", role: "plate", note: "the street" }, { path: file, role: "character", name: "Fox" }];
+    const { sounds: _s, ...rest } = raw;
+    await writeFile(join(folder, "film.json"), JSON.stringify({ ...rest, references: refs, output: "output/done.mp4" }));
+    const st = await filmStatus(folder);
+    expect(st.film.sounds).toEqual([]);
+    expect(st.video).toMatch(/done\.mp4$/);
+    expect(st.film.references).toEqual([refs[0], { ...refs[1], mediaId: fox.id }]);
+    // Saved from the page: nothing is lost, the AI's own role included.
+    const kept = (await setReferences(folder, { references: st.film.references })).film.references;
+    expect(kept).toEqual([refs[0], { mediaId: fox.id, role: "character" }]);
+    expect((await askChange(folder, { text: "warmer" })).prompt).toContain("warmer");
   });
 });

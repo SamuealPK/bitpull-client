@@ -8,7 +8,7 @@ import { markFile } from "./aimark.js";
  *    renders a part gets one self-contained file.
  * 2. The copy is uploaded once, encrypted, and shared by every part (one upload, paid once).
  * 3. The frames are split into parts that run at the same time on lending computers whose graphics card works in
- *    a container (never on rented GPUs, owner 2026-12-06: when none is online the parts wait). The job image is BitPull's own
+ *    a container (since 2026-12-16 the person may also choose a group or a rented GPU: farrender.ts). The job image is BitPull's own
  *    (ghcr.io/samuealpk/bitpull-blender), with no network.
  * 4. The frames come back into "<scene>-render/frames" next to the scene, and become a video (Blender's own FFmpeg,
  *    or ffmpeg) when this computer can make one.
@@ -69,6 +69,7 @@ export interface SceneInfo {
 }
 
 export { findBlender } from "./blenderlocal.js";
+import { hoursFor, isFar, leastRented, renderFar, RENTED_CARD, stopFar, type RenderPlace } from "./farrender.js";
 import { BLENDER_FOR_RENDERS } from "./blenderlocal.js";
 import { findBlender } from "./blenderlocal.js";
 
@@ -157,11 +158,12 @@ export interface RenderPlan {
   /** "none": processors (and the graphics card of a Mac rendering with its own Blender). */
   gpu: GpuClass | "none";
   /**
-   * Where the parts run (never on rented GPUs, owner 2026-12-06): "mine" only the person's own computers, free;
-   * "auto" their own first, then other people's computers for credits (owner, 2026-12-08: processors too).
+   * Where it runs: "mine" only the person's own computers, free; "auto" their own first, then other people's for
+   * credits (owner, 2026-12-08: processors too); "group" a shared group's, free; "rented" one machine.
    */
-  placement: "mine" | "auto";
-  where: "mine" | "mine_first" | "community" | "waiting";
+  placement: RenderPlace;
+  teamId?: string;
+  where: "mine" | "mine_first" | "community" | "waiting" | "group" | "rented";
   /** The person's own computers that can render it now, and other people's. */
   ownComputers: string[];
   computers: number;
@@ -183,21 +185,22 @@ export interface RenderPlan {
 const GPU_ORDER: GpuClass[] = ["consumer", "high", "power", "ultra", "datacenter", "a100", "h100", "h200", "b200"];
 
 /** Plans a render: reads the scene, chooses the parts and the card, and says what it may cost. Spends nothing. */
-export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: "mine" | "auto" }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
+export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: RenderPlace; teamId?: string }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
   const file = input.file;
   if (!/\.blend$/i.test(file)) throw new ToolError("Give a Blender scene (a .blend file).");
   // A file the person typed in a terminal is theirs to send; an AI may use only authorised folders.
   const real = opts.typedByPerson ? (existsSync(file) ? file : null) : await authorisedFolder(ctx.config, file);
   if (!real) throw new ToolError(`${file} is not inside a folder you authorised in BitPull.`);
   const placement = input.placement ?? "auto";
+  const paid = placement === "auto";
   // Other people's graphics cards need a plan that includes them (Base: consumer cards; Pro, Max: all). The person's
   // own computers and other people's processors need no plan (owner, 2026-12-08). Checked before anything is read.
   const [me, plans] = await Promise.all([ctx.client.me().catch(() => null), ctx.client.plans().catch(() => null)]);
   if (!me) throw new ToolError("BitPull did not answer with your account, so the render cannot be planned: nothing was sent or spent. Try again in a minute.");
-  if (!plans && placement !== "mine") throw new ToolError("BitPull did not answer with your plan and the prices, so the render cannot be priced: nothing was sent or spent. Try again in a minute, or render only on your own computers (placement mine, free).");
+  if (!plans && paid) throw new ToolError("BitPull did not answer with your plan and the prices, so the render cannot be priced: nothing was sent or spent. Try again in a minute, or render only on your own computers (placement mine, free).");
   const myPlan = (plans as { plans?: { id: string; maxGpu: string }[] } | null)?.plans?.find((p) => p.id === me?.plan);
   const maxGpu = myPlan?.maxGpu as GpuClass | "none" | undefined;
-  if (input.gpu && placement !== "mine") {
+  if (input.gpu && paid) {
     if (maxGpu === "none") throw new ToolError("Other people's graphics cards need a plan that includes them (Base: consumer cards; Pro, Max: all): https://bitpull.cloud/#prices. Without one, render on your own computers for free (placement mine), or on other people's processors for credits (leave out gpu).");
     if (maxGpu && GPU_ORDER.indexOf(input.gpu) > GPU_ORDER.indexOf(maxGpu)) throw new ToolError(`Your plan allows GPUs up to "${maxGpu}": choose that card, or Pro/Max for faster ones (https://bitpull.cloud/#prices).`);
   }
@@ -221,6 +224,27 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const frames = parseFrames(input.frames, [scene.frameStart, scene.frameEnd]);
   if (!frames) throw new ToolError(`Frames "${input.frames}" are not valid: write them like 1-250, or 1-100,200-250.`);
 
+  const outputDir = join(dirname(real), `${basename(real, extname(real))}-render`);
+  if (isFar(placement)) {
+    // One machine with a graphics card renders everything: no parts to share out.
+    const quote = placement === "rented" ? await ctx.client.rentedTrainQuote(RENTED_CARD) : null;
+    if (quote && !quote.available) throw new ToolError("No graphics card is free to rent right now: try later, or choose another place.");
+    const rate = quote?.creditsPerHour ?? 0;
+    const maxCredits = rate ? round2(input.maxCredits ?? rate * 6) : 0;
+    if (rate && maxCredits < leastRented(rate)) throw new ToolError(`A rented graphics card needs at least ${leastRented(rate)} credits for a render: its start and half an hour of work.`);
+    return { file: real, scene, frames: frames.length, parts: splitFrames(frames, 1), gpu: RENTED_CARD, placement, where: placement, ownComputers: [], computers: 1, cpus: 4, memoryMb: 16_384, price: rate ? { creditsPerGpuHour: rate } : {}, maxCredits, secondsPerFrame: OWN_SECONDS_PER_FRAME, outputDir, warnings };
+  }
+  let teamId = input.teamId;
+  let helpers: string[] = [];
+  if (placement === "group") {
+    const teams = (await ctx.client.teams()).teams.filter((t) => !t.company);
+    const team = teamId ? teams.find((t) => t.id === teamId) : (teams.find((t) => t.computers.some((c) => c.online && !c.mine)) ?? teams[0]);
+    if (!team) throw new ToolError("You are not in a shared group yet (Panel › Groups).");
+    teamId = team.id;
+    helpers = team.computers.filter((c) => c.online).map((c) => c.name ?? c.member);
+    if (!helpers.length) throw new ToolError(`No computer of the group ${team.name} is on now: ask its members to open BitPull, or choose another place.`);
+  }
+
   // Processors by default: every computer can take them. A graphics card class only when asked.
   const gpu: GpuClass | "none" = input.gpu ?? "none";
   const memoryMb = renderMemoryMb(scene.width, scene.height);
@@ -229,7 +253,7 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const canRender = (c: NonNullable<(typeof me.nodes)[number]["capacity"]>) =>
     (gpu === "none" && !!c.nativeBlender) ||
     (c.containers && (!c.platforms || c.platforms.includes("linux/amd64")) && c.memoryMb >= memoryMb && (gpu === "none" || !!c.containerGpu));
-  const own = (me.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity));
+  const own = placement === "group" ? [] : (me.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity));
   if (placement === "mine" && !own.length) {
     const mine = (me.nodes ?? []).filter((n) => n.inNetwork);
     const why = mine.length
@@ -240,19 +264,18 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const cpus = own.length ? Math.max(1, Math.min(8, ...own.map((n) => Math.floor(n.capacity!.cpus) || 1))) : 2;
   const net = placement === "auto" ? await ctx.client.network().catch(() => null) : null;
   const counts = (net as { gpus?: Record<string, number> } | null)?.gpus ?? {};
-  const community = placement === "mine" ? 0 : gpu === "none" ? Math.max(0, Number(net?.computersLending ?? 0) - own.length) : GPU_ORDER.filter((g) => GPU_ORDER.indexOf(g) >= GPU_ORDER.indexOf(gpu)).reduce((n, g) => n + Number(counts[g] ?? 0), 0);
-  const computers = own.length + community;
+  const community = !paid ? 0 : gpu === "none" ? Math.max(0, Number(net?.computersLending ?? 0) - own.length) : GPU_ORDER.filter((g) => GPU_ORDER.indexOf(g) >= GPU_ORDER.indexOf(gpu)).reduce((n, g) => n + Number(counts[g] ?? 0), 0);
+  const computers = own.length + community + helpers.length;
   const rates = (plans as { rates?: { gpuHour?: Record<string, number>; cpuCoreHour?: number; ramGbHour?: number } } | null)?.rates;
   const rate = gpu === "none" ? cpus * Number(rates?.cpuCoreHour) + (memoryMb / 1024) * Number(rates?.ramGbHour) : Number(rates?.gpuHour?.[gpu]);
   if (placement === "auto" && (!Number.isFinite(rate) || rate <= 0)) throw new ToolError(`BitPull's price list has no price for "${gpu}" ${gpu === "none" ? "processors" : "graphics cards"} now, so the render cannot be priced: nothing was sent or spent. Try again in a minute, or choose another card.`);
-  const where: RenderPlan["where"] = placement === "mine" ? "mine" : own.length ? "mine_first" : community > 0 ? "community" : "waiting";
+  const where: RenderPlan["where"] = placement === "mine" || placement === "group" ? placement : own.length ? "mine_first" : community > 0 ? "community" : "waiting";
   const price: RenderPlan["price"] = gpu === "none" ? { creditsPerPartHour: round2(rate) } : { creditsPerGpuHour: rate };
   // Small parts, a few per computer: whoever is free takes the next one.
   const parts = splitFrames(frames, Math.min(MAX_PARTS, frames.length, Math.max(Math.ceil(frames.length / FRAMES_PER_PART_TARGET), computers * 2, 2)));
   const { maxCredits, secondsPerFrame } =
-    placement === "mine" ? { maxCredits: 0, secondsPerFrame: OWN_SECONDS_PER_FRAME } : renderBudget(frames.length, parts.length, rate, input.maxCredits, gpu === "none" ? ASSUMED_CPU_SECONDS_PER_FRAME : ASSUMED_SECONDS_PER_FRAME);
-  const outputDir = join(dirname(real), `${basename(real, extname(real))}-render`);
-  return { file: real, scene, frames: frames.length, parts, gpu, placement, where, ownComputers: own.map((n) => n.name ?? "a computer"), computers, cpus, memoryMb, price, maxCredits, secondsPerFrame, outputDir, warnings };
+    !paid ? { maxCredits: 0, secondsPerFrame: OWN_SECONDS_PER_FRAME } : renderBudget(frames.length, parts.length, rate, input.maxCredits, gpu === "none" ? ASSUMED_CPU_SECONDS_PER_FRAME : ASSUMED_SECONDS_PER_FRAME);
+  return { file: real, scene, frames: frames.length, parts, gpu, placement, ...(teamId ? { teamId } : {}), where, ownComputers: placement === "group" ? helpers : own.map((n) => n.name ?? "a computer"), computers, cpus, memoryMb, price, maxCredits, secondsPerFrame, outputDir, warnings };
 }
 
 /**
@@ -297,7 +320,7 @@ export interface RenderState {
   state: "uploading" | "rendering" | "assembling" | "done" | "failed" | "stopped";
   frames: number;
   framesDone: number;
-  parts: { range: [number, number]; jobId?: string; status: string; seconds?: number; cost?: number; error?: string; computer?: string; phase?: string; waiting?: string; memoryMb?: number; tries?: number }[];
+  parts: { range: [number, number]; jobId?: string; status: string; seconds?: number; cost?: number; error?: string; computer?: string; phase?: string; waiting?: string; memoryMb?: number; tries?: number; /** On a rented GPU: what to stop. */ far?: string }[];
   where: RenderPlan["where"];
   maxCredits: number;
   spent: number;
@@ -343,6 +366,7 @@ export async function renderStates(): Promise<RenderState[]> {
 
 /** Renders running in this app, so their state can be read and stopped. */
 const running = new Map<string, { state: RenderState; stop: () => void }>();
+export const rendersRunning = () => running.size;
 /**
  * A stop asked from another process (the app stopping a render the terminal started, 2026-12-09: `render_stop`
  * answered `stopped: false`): a file the render's own loop checks every few seconds.
@@ -378,10 +402,14 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
     const key = newJobKey();
     const jobs: string[] = [];
     try {
+      if (isFar(plan.placement)) {
+        await farRender(ctx, plan, state, () => stopped || existsSync(stopFile(state.id)), save);
+        return;
+      }
       // One upload of the self-contained scene, encrypted with the render's key, read by every part.
       const scene = plan.scene.packed ?? plan.file;
       const bytes = await fileSize(scene);
-      const limits = await ctx.client.fileLimits(plan.placement);
+      const limits = await ctx.client.fileLimits(plan.placement === "mine" ? "mine" : "auto");
       if (!limits.enabled || bytes > limits.maxBytes) throw new ToolError(`The scene is ${gbText(bytes)}: more than one job can carry now (${gbText(limits.maxBytes)}).`);
       const created = await ctx.client.createFile(Math.max(1, bytes), true);
       const sha256 = await uploadFile(key, scene, created);
@@ -399,10 +427,11 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
         const job = await submitEncrypted(
           ctx,
           "container",
-          { cpus: plan.cpus, memoryMb: p.memoryMb, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" ? { native: "blender" } : {}) },
+          { cpus: plan.cpus, memoryMb: p.memoryMb, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" && plan.placement !== "group" ? { native: "blender" } : {}) },
           { image: RENDER_IMAGE, command: ["blender", "-b", "--factory-startup", "/work/scene.blend", "-P", "/opt/bitpull/render.py", "--", "--start", String(p.range[0]), "--end", String(p.range[1])], inputs: {}, files: [ref] },
-          plan.placement,
+          plan.placement === "group" ? "team" : plan.placement === "mine" ? "mine" : "auto",
           key,
+          plan.teamId,
         );
         p.jobId = job.id;
         p.status = job.status;
@@ -509,12 +538,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
         state.state = "failed";
         state.error = state.parts.find((p) => p.error)?.error ?? "Some parts did not finish.";
       } else {
-        state.state = "assembling";
-        await save();
-        state.video = (await makeVideo(join(plan.outputDir, "frames"), join(plan.outputDir, `${basename(plan.file, extname(plan.file))}.mp4`), plan.scene.fps).catch(() => null)) ?? undefined;
-        // Marked as AI-generated in its metadata (EU AI Act art. 50, 2026-12-11).
-        if (state.video) await markFile(state.video);
-        state.state = "done";
+        await finishVideo(plan, state, save);
       }
     } catch (err) {
       state.state = "failed";
@@ -532,6 +556,42 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
   })();
   void done;
   return state;
+}
+
+/** A whole render on one machine, rented for it. */
+async function farRender(ctx: AgentContext, plan: RenderPlan, state: RenderState, stopped: () => boolean, save: () => Promise<void>) {
+  const part = state.parts[0]!;
+  state.state = "rendering";
+  await save();
+  try {
+    const done = await renderFar(ctx, [{ blend: plan.scene.packed ?? plan.file, ranges: plan.parts, frames: join(plan.outputDir, "frames") }], { title: basename(plan.file), ...(plan.price.creditsPerGpuHour ? { hours: hoursFor(plan.maxCredits, plan.price.creditsPerGpuHour) } : {}) }, {
+      stopped,
+      started: async (handle) => {
+        part.far = handle;
+        await save();
+      },
+      phase: (p) => {
+        part.phase = p;
+        part.status = p === "rendering" ? "running" : "queued";
+      },
+    });
+    for (const p of state.parts) p.status = "done";
+    state.spent = round2(done.cost);
+    state.framesDone = done.frames[0]!;
+    await finishVideo(plan, state, save);
+  } catch (err) {
+    if (!stopped() && (err as Error).message !== "stopped") throw err;
+    state.state = "stopped";
+  }
+}
+
+/** The frames put together into a video, marked as AI-generated (EU AI Act art. 50, 2026-12-11). */
+async function finishVideo(plan: RenderPlan, state: RenderState, save: () => Promise<void>) {
+  state.state = "assembling";
+  await save();
+  state.video = (await makeVideo(join(plan.outputDir, "frames"), join(plan.outputDir, `${basename(plan.file, extname(plan.file))}.mp4`), plan.scene.fps).catch(() => null)) ?? undefined;
+  if (state.video) await markFile(state.video);
+  state.state = "done";
 }
 
 /** A part's time limit: its frames at the budget's pace, and the time to start. */
@@ -591,7 +651,7 @@ bpy.ops.render.render(animation=True)
 `;
 
 /** The frames as a video: with this computer's Blender (it carries FFmpeg), or ffmpeg; null when neither is here. */
-async function makeVideo(frames: string, out: string, fps: number): Promise<string | null> {
+export async function makeVideo(frames: string, out: string, fps: number): Promise<string | null> {
   const files = (await readdir(frames)).filter((f) => /^frame_\d+\.(png|jpg|jpeg|exr|tif|tiff)$/i.test(f));
   if (!files.length) return null;
   const blender = await findBlender();
@@ -644,7 +704,10 @@ export async function stopRender(id: string, ctx?: AgentContext): Promise<boolea
   if (!saved || ["done", "failed", "stopped"].includes(saved.state)) return false;
   await mkdir(dirname(stopFile(id)), { recursive: true });
   await writeFile(stopFile(id), new Date().toISOString());
-  if (ctx) for (const p of saved.parts) if (p.jobId && !["done", "failed", "canceled"].includes(p.status)) await ctx.client.cancelJob(p.jobId).catch(() => undefined);
+  if (ctx) for (const p of saved.parts) {
+    if (p.far) await stopFar(ctx, p.far);
+    if (p.jobId && !["done", "failed", "canceled"].includes(p.status)) await ctx.client.cancelJob(p.jobId).catch(() => undefined);
+  }
   return true;
 }
 
@@ -655,6 +718,10 @@ export function planText(p: RenderPlan): string {
   const where =
     p.where === "mine"
       ? `only on ${own}, free`
+      : p.where === "group"
+      ? `on your group's computers (${p.computers} on), free between members`
+      : p.where === "rented"
+      ? `on a graphics card BitPull rents for you: about ${p.price.creditsPerGpuHour} bought credits an hour, plus the minutes to start`
       : p.where === "mine_first"
         ? `on ${own} first (free), and on other people's computers with ${device} when they are free (${p.computers - p.ownComputers.length} online, ${p.gpu === "none" ? `${p.price.creditsPerPartHour} credits per hour each part` : `${p.price.creditsPerGpuHour} credits per GPU hour`})`
         : p.where === "community"
@@ -662,7 +729,9 @@ export function planText(p: RenderPlan): string {
           : `when a computer with ${device} comes online (none now: the parts wait, and you pay only when they run)`;
   return [
     `${basename(p.file)}: ${p.frames} frames${p.scene.width ? ` at ${p.scene.width}×${p.scene.height}` : ""}, ${p.parts.length} parts of ${p.memoryMb} MB, ${where}.`,
-    p.placement === "mine"
+    p.placement === "rented"
+      ? `At most ${p.maxCredits} credits: it stops there.`
+      : p.placement !== "auto"
       ? `Nothing is paid. Each part may take up to ${Math.round((p.secondsPerFrame / 60) * 10) / 10} minutes a frame; a part that runs out of memory is tried again with more.`
       : `At most ${p.maxCredits} credits: each frame may take up to ${p.secondsPerFrame} s (plus ${PART_START_SECONDS / 60} minutes per part to start); you pay only the time used on other people's computers, nothing on yours, and it stops early if the first parts show the total would pass the limit. For heavy scenes, ask with a higher limit (maxCredits, or --max-credits).`,
     `Frames and video go to ${p.outputDir}.`,

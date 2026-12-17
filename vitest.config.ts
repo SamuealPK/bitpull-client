@@ -5,6 +5,7 @@ export default defineConfig({
     // Database-backed tests (PGlite) run in parallel and can take a few seconds each.
     testTimeout: 30_000,
     hookTimeout: 60_000,
+    globalSetup: ["./vitest.global.ts"],
     setupFiles: ["./vitest.setup.ts"],
     // Other copies of the repository (assistants' worktrees) are not this checkout's tests.
     exclude: [...configDefaults.exclude, ".claude/**"],

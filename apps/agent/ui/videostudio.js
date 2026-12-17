@@ -61,22 +61,118 @@
     });
   }
 
-  /** Where the video is made, with how long it may take; skipped when the person chose it before and asked to remember. */
-  async function choosePlace(api, t, folder) {
+  /**
+   * Where the video is made: the person's computers, a group's, the community's, the cloud; each with what
+   * it costs or why it cannot now. Skipped when the person chose it before and asked to remember (`ask`: always shown).
+   */
+  async function choosePlace(api, t, folder, ask) {
     const prefs = await api("/api/video/studio/prefs").catch(() => ({}));
-    if (prefs.placement) return { placement: prefs.placement };
-    const e = await api("/api/video/studio/estimate", { folder }).catch(() => null);
-    const mine = e && e.minutes ? t("vs.place.mine.time", { lo: e.minutes.lo, hi: e.minutes.hi, n: e.computers }) : t("vs.place.mine.none");
+    const [e, r] = await Promise.all([api("/api/video/studio/estimate", { folder }).catch(() => null), api("/api/video/places", {}).catch(() => ({ places: [{ place: "mine", ok: true }, { place: "auto", ok: true }] }))]);
+    const usable = (p) => p.place === prefs.placement && p.ok && (!prefs.teamId || p.teamId === prefs.teamId);
+    if (!ask && r.places.some(usable)) return { placement: prefs.placement, teamId: prefs.teamId || undefined };
+    const name = (p) => (p.place === "group" ? t("vs.place.group", { name: p.name }) : t({ mine: "vs.place.mine", auto: "vs.place.auto", rented: "lab.uf.p.rented" }[p.place]));
+    const note = (p) => {
+      if (p.place === "mine") return p.ok && e && e.minutes ? t("vs.place.mine.time", { lo: e.minutes.lo, hi: e.minutes.hi, n: e.computers }) : t("vs.place.mine.none");
+      if (!p.ok) return t(p.place === "auto" && p.why === "none" ? "vs.place.auto.none" : p.place === "group" ? "vs.place.group.none" : `lab.uf.why.${p.why}`);
+      if (p.place === "group") return t("vs.place.group.time", { n: p.computers });
+      if (p.place === "auto") return t("vs.place.auto.time");
+      return `${t("vs.place.rented.time")} ${t("lab.uf.price", { n: p.creditsPerHour })}`;
+    };
+    const free = (p) => p.place !== "auto" && p.place !== "rented";
     return new Promise((resolve) => {
       const d = sheet(`<h3>${esc(t("vs.place.title"))}</h3>
-        <button data-p="mine" style="text-align:left;padding:12px" data-tip="vs.tip.place.mine"><strong>${esc(t("vs.place.mine"))}</strong> · ${esc(t("vs.free"))}<br><span class="hint">${esc(mine)}</span></button>
-        <button class="secondary" data-p="auto" style="text-align:left;padding:12px" data-tip="vs.tip.place.auto"><strong>${esc(t("vs.place.auto"))}</strong> · ${esc(t("vs.paid"))}<br><span class="hint">${esc(t("vs.place.auto.time"))}</span></button>
-        <label class="hint"><input type="checkbox" data-remember> ${esc(t("vs.place.remember"))}</label>
+        ${r.places.map((p, i) => `<button ${i ? 'class="secondary" ' : ""}data-p="${i}" ${p.ok ? "" : "disabled"} style="text-align:left;padding:12px" data-tip="${p.place === "mine" ? "vs.tip.place.mine" : p.place === "auto" ? "vs.tip.place.auto" : "vs.tip.place.other"}"><strong>${esc(name(p))}</strong> · ${esc(t(free(p) ? "vs.free" : "vs.paid"))}<br><span class="hint">${esc(note(p))}</span></button>`).join("")}
+        <label class="hint" style="display:flex;gap:8px;justify-content:flex-start;align-items:center"><input type="checkbox" data-remember style="width:auto;flex:none"> ${esc(t("vs.place.remember"))}</label>
         <p class="hint">${esc(t("vs.ai.note"))}</p>
         <div class="row"><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.cancel"))}</button></div>`);
       d.querySelector("[data-no]").onclick = () => { d.remove(); resolve(null); };
-      d.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => { const remember = d.querySelector("[data-remember]").checked; d.remove(); resolve({ placement: b.dataset.p, remember }); }));
+      d.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => {
+        const p = r.places[Number(b.dataset.p)];
+        const remember = d.querySelector("[data-remember]").checked;
+        d.remove();
+        resolve({ placement: p.place, teamId: p.teamId, remember });
+      }));
     });
+  }
+
+  /** A place that costs credits: the most it can cost, and a yes, before anything starts. Resolves { maxCredits } or null. */
+  async function agree(api, t, folder, place) {
+    const d = sheet(`<h3>${esc(t("vs.place.title"))}</h3><p data-text>${esc(t("lab.searching"))}</p><div class="row"><button data-yes data-tip="vs.tip.yes" disabled>${esc(t("vs.yes"))}</button><button class="secondary" data-no data-tip="vs.tip.no">${esc(t("vs.no"))}</button></div>`);
+    return new Promise((resolve, reject) => {
+      d.querySelector("[data-no]").onclick = () => { d.remove(); resolve(null); };
+      api("/api/video/cost", { folder, placement: place }).then((c) => {
+        d.querySelector("[data-text]").textContent = t("vs.ask.spend", { n: c.credits, where: t(place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") });
+        const yes = d.querySelector("[data-yes]");
+        yes.disabled = false;
+        yes.onclick = () => { d.remove(); resolve({ maxCredits: c.each }); };
+        yes.focus();
+      }, (err) => { d.remove(); reject(err); });
+    });
+  }
+
+  /**
+   * "Make it realistic", in `box`, once the Blender video is ready: one button, one choice (which AI, with its price),
+   * and the two videos side by side to switch between. host: { api, t, say(error), look(which), refresh() }.
+   */
+  function realistic(box, host) {
+    const { api, t, say } = host;
+    let key = "";
+    let look = "render";
+    const fail = (m, e) => { m.className = "msg error"; m.textContent = say(e); };
+
+    async function choose(folder) {
+      const d = sheet(`<h3>${esc(t("vs.real.title"))}</h3><p class="hint">${esc(t("vs.real.text"))}</p><div data-list><p class="hint">${esc(t("lab.searching"))}</p></div><div class="msg" data-msg></div><div class="row"><button data-go data-tip="vs.tip.real.go" disabled>${esc(t("lab.uf.go"))}</button><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.cancel"))}</button></div>`);
+      const q = (x) => d.querySelector(x);
+      q("[data-no]").onclick = () => d.remove();
+      q("[data-no]").focus();
+      let c;
+      try { c = await api("/api/video/realistic/choices", { folder }); } catch (e) { q("[data-list]").innerHTML = ""; return fail(q("[data-msg]"), e); }
+      if (!c.ready) { q("[data-list]").innerHTML = `<p>${esc(t("err.realistic_needs_render"))}</p>`; return; }
+      const open = c.open.places.map((p) => ({ model: "open", place: p.place, ok: p.ok, why: p.why, title: `${c.open.name} · ${t(`lab.uf.p.${p.place}`)}`, cost: p.place === "rented" ? null : 0, note: !p.ok ? t(p.why === "nvidia" ? "vs.real.why.nvidia" : `lab.uf.why.${p.why}`) : p.place === "rented" ? `${t("vs.real.open.large")} ${t("lab.uf.price", { n: p.creditsPerHour })} ${t("vs.real.most", { n: p.most })}` : p.place === "kaggle" ? t("lab.uf.kaggle", { n: p.hoursLeft ?? "?" }) : t("vs.real.open") }));
+      const paid = c.paid.map((m) => ({ model: m.id, ok: m.ok, title: m.name, cost: m.credits, note: !m.ok ? t("vs.real.why.length", { n: m.longest ?? "?" }) : `${t(m.follows ? "vs.real.follows" : "vs.real.loose")} ${t("vs.real.credits", { n: m.credits })}` }));
+      // The best result first (a paid model that follows every movement), then the free ones; what cannot be used now, last.
+      const all = [...paid, ...open].sort((a, b) => Number(b.ok) - Number(a.ok));
+      const item = (o) => `<label style="display:flex;gap:10px;align-items:flex-start;justify-content:flex-start;text-align:left;padding:8px 0"><input type="radio" name="vs-real" value="${all.indexOf(o)}" style="width:auto;flex:none;margin-top:4px" ${o.ok ? "" : "disabled"}><span><strong>${esc(o.title)}</strong> · ${esc(t(o.cost === 0 ? "vs.free" : "vs.paid"))}<br><span class="hint">${esc(o.note)}</span>${o.why === "connect" ? ` <button type="button" class="secondary" data-connect data-tip="tip.lab.uf.connect">${esc(t("kg.setup"))}</button>` : ""}</span></label>`;
+      const ok = all.filter((o) => o.ok), no = all.filter((o) => !o.ok);
+      q("[data-list]").innerHTML = `<p><strong>${esc(t("vs.real.which"))}</strong></p>${ok.map(item).join("") || `<p class="hint">${esc(t("vs.real.none"))}</p>`}${no.length ? `<details ${ok.length ? "" : "open"}><summary>${esc(t("vs.real.more"))}</summary>${no.map(item).join("")}</details>` : ""}<label class="field" style="display:block;text-align:left">${esc(t("vs.real.note"))}<textarea rows="2" maxlength="1500" data-note placeholder="${esc(t("vs.real.note.eg"))}"></textarea></label><p class="hint">${esc(t("vs.real.provider"))}</p>`;
+      const go = q("[data-go]");
+      const picked = () => all[Number(q("[name=vs-real]:checked")?.value ?? -1)];
+      const ready = () => { const p = picked(); const short = p && p.model !== "open" && c.usable != null && p.cost > c.usable; go.disabled = !p || !!short; q("[data-msg]").className = short ? "msg error" : "msg"; q("[data-msg]").textContent = short ? t("vs.real.short", { have: c.usable, n: p.cost }) : ""; go.textContent = !p ? t("lab.uf.go") : p.cost ? t("vs.real.go.paid", { n: p.cost }) : p.cost === 0 ? t("vs.real.go.free") : t("lab.uf.go"); };
+      // A free one is ready to start; one that costs is always the person's own click.
+      const first = ok.find((o) => o.cost === 0);
+      if (first) q(`[name=vs-real][value="${all.indexOf(first)}"]`).checked = true;
+      d.querySelectorAll("[name=vs-real]").forEach((r) => r.addEventListener("change", ready));
+      d.querySelectorAll("[data-connect]").forEach((b) => (b.onclick = () => { d.remove(); window.BitPullKaggle.open(() => choose(folder)); }));
+      ready();
+      go.onclick = async () => {
+        const p = picked();
+        go.disabled = true;
+        try { await api("/api/video/realistic", { folder, model: p.model, ...(p.place ? { place: p.place } : {}), ...(q("[data-note]").value.trim() ? { note: q("[data-note]").value.trim() } : {}) }); d.remove(); key = ""; host.refresh(); } catch (e) { fail(q("[data-msg]"), e); ready(); }
+      };
+    }
+
+    return {
+      draw(folder, s) {
+        const run = s.making;
+        const working = run && (run.state === "making" || run.state === "assembling");
+        const now = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look]);
+        if (now === key) return;
+        if (key && !JSON.parse(key)[2] && s.realistic) { look = "realistic"; host.look(look); }
+        if (!s.realistic && look === "realistic") { look = "render"; host.look(look); }
+        key = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look]);
+        box.hidden = !s.video;
+        if (box.hidden) return;
+        const done = run?.shots?.filter((x) => x.state === "done").length ?? 0;
+        box.innerHTML = `${s.realistic ? `<div class="vv-row" role="group"><button type="button" data-look="render" class="${look === "render" ? "" : "secondary"}" aria-pressed="${look === "render"}" data-tip="vs.tip.real.render">${esc(t("vs.real.render"))}</button><button type="button" data-look="realistic" class="${look === "realistic" ? "" : "secondary"}" aria-pressed="${look === "realistic"}" data-tip="vs.tip.real.real">${esc(t("vs.real.real"))}</button></div>` : ""}
+          ${working ? `<div class="vv-row"><span class="spin" aria-hidden="true"></span><span>${esc(run.state === "assembling" ? t("vs.doing.assembling") : t("vs.real.making", { name: run.name, done, n: run.shots.length }))}</span><button type="button" class="secondary" data-stop data-tip="vs.tip.real.stop">${esc(t("vs.stop"))}</button></div>` : `<div class="vv-row"><button type="button" class="${s.realistic ? "secondary" : ""}" data-real data-tip="vs.tip.real">${esc(t(s.realistic ? "vs.real.again" : "vs.real"))}</button>${s.realistic ? "" : `<span class="hint">${esc(t("vs.real.hint"))}</span>`}</div>`}
+          <div class="msg ${run?.state === "failed" ? "error" : ""}" data-msg>${run && !working && run.state !== "done" && run.error && run.error !== "stopped" ? esc(say(run.error)) : ""}</div>`;
+        box.querySelectorAll("[data-look]").forEach((b) => (b.onclick = () => { look = b.dataset.look; host.look(look); this.draw(folder, s); }));
+        const real = box.querySelector("[data-real]");
+        if (real) real.onclick = () => choose(folder);
+        const stop = box.querySelector("[data-stop]");
+        if (stop) stop.onclick = async () => { stop.disabled = true; try { await api("/api/video/realistic/stop", { folder }); } catch (e) { fail(box.querySelector("[data-msg]"), e); } };
+      },
+    };
   }
 
   /**
@@ -147,11 +243,11 @@
       const parts = [];
       if (busy) parts.push(t("vs.working.for", { time: clock(s.minutes || 0) }));
       if (r && r.state === "rendering") parts.push(t("vs.render.percent", { p: r.percent }));
-      if (busy && s.placement) parts.push(t(s.placement === "mine" ? "vs.on.mine" : "vs.on.community"));
+      if (busy && s.placement) parts.push(t({ mine: "vs.on.mine", auto: "vs.on.community", group: "vs.on.group", rented: "vs.on.rented" }[s.placement] || "vs.on.mine"));
       if (s.credits) parts.push(t("vs.credits.used", { n: s.credits }));
       $("vs-when").textContent = parts.join(" · ");
       $("vs-q").hidden = !s.question;
-      if (s.question) $("vs-q-text").textContent = t("vs.question", { what: s.question.text.slice(0, 300) });
+      if (s.question) $("vs-q-text").textContent = s.question.spend ? t("vs.ask.spend", { n: s.question.spend.credits, where: t(s.question.spend.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : t("vs.question", { what: s.question.text.slice(0, 300) });
       $("vs-done").hidden = !s.video;
       if (s.video) host.onVideo?.(s.video);
       $("vs-send").disabled = s.status === "running";
@@ -174,7 +270,7 @@
       $("vs-msg").textContent = t("vs.starting");
       $("vs-msg").className = "msg";
       try {
-        await api("/api/video/studio/start", { folder, placement: where.placement, remember: !!where.remember, lang: host.lang });
+        await api("/api/video/studio/start", { folder, placement: where.placement, teamId: where.teamId, remember: !!where.remember, lang: host.lang });
         $("vs-msg").textContent = "";
         tick();
       } catch (e) { fail(e); }
@@ -212,5 +308,5 @@
     };
   }
 
-  window.BitPullVideoStudio = { ideas, describe, afterCreate, mount };
+  window.BitPullVideoStudio = { ideas, describe, afterCreate, mount, choosePlace, agree, realistic };
 })();

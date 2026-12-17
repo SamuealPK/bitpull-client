@@ -1,4 +1,4 @@
-import { createECDH, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual, createCipheriv, createDecipheriv } from "node:crypto";
+import { createCipheriv, createDecipheriv, createECDH, createHash, createHmac, type ECDH, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { hostname } from "node:os";
 import WebSocket from "ws";
 import qrcode from "qrcode-generator";
@@ -24,6 +24,8 @@ export interface RemotePhone {
   /** The phone's P-256 public key, raw, base64. */
   pub: string;
   added: string;
+  /** It has connected with one-use keys once: from then on it is never served without them (2026-12-16). */
+  oneUse?: boolean;
 }
 
 export interface RemoteSettings {
@@ -36,6 +38,7 @@ export interface RemoteSettings {
 
 const PAIR_MINUTES = 10;
 const INFO = Buffer.from("bitpull-remote-v1");
+const INFO_ONE_USE = Buffer.from("bitpull-remote-v2");
 /** Most one response may carry in one message, before it is split. */
 const CHUNK = 512 * 1024;
 
@@ -60,6 +63,20 @@ export function sessionKeys(myPriv: string, theirPub: string, phoneNonce: Buffer
   ecdh.setPrivateKey(Buffer.from(myPriv, "base64"));
   const shared = ecdh.computeSecret(Buffer.from(theirPub, "base64"));
   const okm = Buffer.from(hkdfSync("sha256", shared, Buffer.concat([phoneNonce, computerNonce]), INFO, 64));
+  return { toComputer: okm.subarray(0, 32), toPhone: okm.subarray(32, 64) };
+}
+
+/**
+ * The same, with one more pair of keys on each side that live only as long as the connection (2026-12-16): a key
+ * stolen from a computer or a phone later does not open what they said before. The fixed keys still say who is who,
+ * and the one-use public keys are part of the salt, so nobody in between can put in their own.
+ */
+export function oneUseSessionKeys(o: { myPriv: string; theirPub: string; myEph: ECDH; theirEph: string; phoneNonce: Buffer; computerNonce: Buffer; phoneEph: string; computerEph: string }) {
+  const fixed = createECDH("prime256v1");
+  fixed.setPrivateKey(Buffer.from(o.myPriv, "base64"));
+  const secret = Buffer.concat([fixed.computeSecret(Buffer.from(o.theirPub, "base64")), o.myEph.computeSecret(Buffer.from(o.theirEph, "base64"))]);
+  const salt = Buffer.concat([o.phoneNonce, o.computerNonce, Buffer.from(o.phoneEph, "base64"), Buffer.from(o.computerEph, "base64")]);
+  const okm = Buffer.from(hkdfSync("sha256", secret, salt, INFO_ONE_USE, 64));
   return { toComputer: okm.subarray(0, 32), toPhone: okm.subarray(32, 64) };
 }
 
@@ -148,6 +165,8 @@ export interface RemoteOptions {
   port: () => number;
   /** The preview open now, for the phone's "/__pv/" requests (its proxy's port), or null. */
   previewPort?: () => number | null;
+    /** A browser of the same account asks to use this computer (its name). */
+    asked?: (device: string) => void;
   /** Where the BitPull server's relay is. */
   wsUrl?: () => string;
   /** How often a silent connection is checked (tests use less). */
@@ -238,7 +257,10 @@ export class RemoteControl {
           });
           if (!res.ok) throw new Error(String(res.status));
           const list = ((await res.json()) as { requests?: RemoteRequest[] }).requests ?? [];
+          const before = new Set(this.requests.map((r) => r.id));
           this.requests = list.filter((r) => typeof r.id === "string" && typeof r.pub === "string").slice(0, 5);
+          // The window may be closed (only the icon near the clock): the system says it, once for each request.
+          for (const r of this.requests) if (!before.has(r.id)) this.o.asked?.(r.device.slice(0, 60) || "Browser");
         } catch {
           // An older server without these routes, no network, a logout: tried again later.
           await pause(opts.retryMs ?? 30_000, ctl.signal);
@@ -337,6 +359,7 @@ export class RemoteControl {
     let send: Sealer | null = null;
     let recv: Sealer | null = null;
     let phone: RemotePhone | null = null;
+    let oneUse = false;
     const cookies = new Map<string, string>();
     const sockets = new Map<number, WebSocket>();
     const out = (m: unknown) => {
@@ -349,7 +372,7 @@ export class RemoteControl {
     ws.on("message", async (raw, isBinary) => {
       try {
         if (!isBinary) {
-          const m = JSON.parse(String(raw)) as { t: string; pub?: string; mac?: string; nonce?: string; name?: string };
+          const m = JSON.parse(String(raw)) as { t: string; pub?: string; mac?: string; nonce?: string; name?: string; eph?: string };
           // Pairing: the phone proves it read the code shown on this computer.
           if (m.t === "pair" && typeof m.pub === "string" && typeof m.mac === "string" && this.pairing && Date.now() < this.pairing.until) {
             const want = createHmac("sha256", this.pairing.secret).update(m.pub).digest();
@@ -368,13 +391,25 @@ export class RemoteControl {
             const known = this.settings.phones.find((p) => p.pub === m.pub);
             if (!known) return ws.send(JSON.stringify({ t: "unknown-phone" }));
             const mine = randomBytes(16);
-            const keys = sessionKeys(this.settings.priv!, known.pub, Buffer.from(m.nonce, "base64"), mine);
+            const phoneNonce = Buffer.from(m.nonce, "base64");
+            // Someone in between took the one-use key out of the greeting: better no connection than a weaker one.
+            if (!m.eph && known.oneUse) return ws.send(JSON.stringify({ t: "one-use-keys" }));
+            let eph: ECDH | null = null;
+            if (m.eph) {
+              eph = createECDH("prime256v1");
+              eph.generateKeys();
+            }
+            const myEph = eph?.getPublicKey().toString("base64");
+            const keys = eph
+              ? oneUseSessionKeys({ myPriv: this.settings.priv!, theirPub: known.pub, myEph: eph, theirEph: m.eph!, phoneNonce, computerNonce: mine, phoneEph: m.eph!, computerEph: myEph! })
+              : sessionKeys(this.settings.priv!, known.pub, phoneNonce, mine);
             send = new Sealer(keys.toPhone, 2);
             recv = new Sealer(keys.toComputer, 1);
             phone = known;
+            oneUse = !!eph;
             for (const s of sockets.values()) s.close();
             sockets.clear();
-            ws.send(JSON.stringify({ t: "hello", nonce: mine.toString("base64") }));
+            ws.send(JSON.stringify({ t: "hello", nonce: mine.toString("base64"), ...(myEph ? { eph: myEph } : {}) }));
           }
           return;
         }
@@ -385,6 +420,15 @@ export class RemoteControl {
           m = JSON.parse(recv.open(raw as Buffer).toString("utf8")) as FromPhone;
         } catch {
           return ws.close(4002, "bad message");
+        }
+        // The first message that opens with one-use keys proves that this phone has them.
+        if (oneUse && !phone.oneUse) {
+          const p = this.settings.phones.find((x) => x.id === phone!.id);
+          if (p) {
+            p.oneUse = true;
+            void this.o.save().catch(() => undefined);
+          }
+          phone.oneUse = true;
         }
         // A phone removed meanwhile has nothing more to say.
         if (!this.settings.enabled || !this.settings.phones.some((p) => p.id === phone!.id)) return ws.close(4003, "removed");

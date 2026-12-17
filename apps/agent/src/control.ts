@@ -1,6 +1,6 @@
 import { kaggleRun } from "./kagglerun.js";
 import { fingerprint } from "./knownkeys.js";
-import { newerVersion, UPDATE_MANIFEST } from "./updatenote.js";
+import { newerVersion, noteUpdated, UPDATE_MANIFEST } from "./updatenote.js";
 import { findEditors, importPreview, vscodeImport, type EditorId } from "./importide.js";
 import { LSP_SERVERS, lspSocket } from "./lsp.js";
 import { installVscodium, vscodiumInstalled, VscodiumServer, vscodiumTarget } from "./vscodium.js";
@@ -34,7 +34,7 @@ import { localAddresses } from "./tunnel.js";
 import { timingSafeEqual } from "node:crypto";
 import { openPorts } from "./ports.js";
 import { previewHub } from "./preview.js";
-import { backendLanguage, hasBackend, machineQuote, setStats, statsReport } from "./deploy.js";
+import { backendLanguage, chooseMachine, hasBackend, machineKind, machineQuote, setStats, statsReport } from "./deploy.js";
 import { connectorCards, disconnectCard } from "./accountconnectors.js";
 import { accounts, addDomain, checkDomain, connect, deployJob, disconnect, forgetPublished, removeDomain, isProvider, neonClaimLink, PROVIDERS, publishedSites, setHostingClient, siteInfo, siteRollback, siteVersions, unpublishBitpull, startPublish, startService, useConnector } from "./deploy.js";
 import { createSite, figmaUrl } from "./sitekit.js";
@@ -45,7 +45,7 @@ import { Drops, MAX_DROP_FILE_BYTES } from "./drops.js";
 import { TerminalFiles } from "./termfiles.js";
 import { expandSkill, listSkills, skillLabel, SkillTrustError, trustSkill } from "./quick.js";
 import { installNaturalVoices, naturalVoices, speakNatural, transcribe, voiceRoute, voiceSetup } from "./voice.js";
-import { By, deleteTask, markSeen, saveTask, scheduleOverview, Scheduler, type SchedulerOptions } from "./schedule.js";
+import { By, deleteTask, markSeen, saveTask, scheduleOverview, Scheduler, type SchedulerOptions, systemNotify, uiText } from "./schedule.js";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as netServer } from "node:net";
 import { createRequire } from "node:module";
@@ -89,16 +89,19 @@ import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
-import { addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, MEDIA_DIR, removeMedia, renderFilm, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
+import { RENDER_PLACES, renderPlaces } from "./farrender.js";
+import { addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideos, MEDIA_DIR, removeMedia, renderCost, renderFilm, setReferences, SOUND_ROLES, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
 import { ASSETS_DIR, getAsset, listAssets, makeAssetPreviews, publishAsset, removeAsset, saveAssetFromVideo, searchLibraries, searchShared, takeFromLibrary, useAssetInVideo } from "./assets.js";
 import { makeMusic, makeVoice, searchSounds, takeSound } from "./videoaudio.js";
 import { readStudio, studioEstimate, studioSend, studioStart, studioState } from "./videostudio.js";
+const VideoReference = z.object({ mediaId: z.string().max(40).optional(), path: z.string().max(1000).optional(), name: z.string().max(200).optional(), role: z.string().min(1).max(40), note: z.string().max(2000).optional(), shot: z.string().max(40).optional() });
+const VideoSound = z.object({ mediaId: z.string().max(40), role: z.enum(SOUND_ROLES), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() });
 const VideoNew = z.object({
   title: z.string().min(1).max(80),
   brief: z.string().min(1).max(8000),
-  references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "logo", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
-  sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() })).max(20).optional(),
+  references: z.array(VideoReference).max(20).optional(),
+  sounds: z.array(VideoSound).max(20).optional(),
   seconds: z.number().min(1).max(3600).optional(),
   quality: z.enum(["draft", "hd", "full-hd", "4k"]).optional(),
   fps: z.union([z.literal(24), z.literal(30), z.literal(60)]).optional(),
@@ -110,9 +113,9 @@ const AssetSearch = z.object({ q: z.string().max(120).optional(), category: z.st
 const AssetPublish = z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/), price: z.number().int().min(0).max(100_000_000).optional(), author: z.string().trim().min(1).max(40).optional() });
 const VideoVoice = z.object({ text: z.string().min(1).max(20_000), voice: z.string().max(40).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoMusic = z.object({ prompt: z.string().min(1).max(2000), seconds: z.number().min(5).max(600).optional(), lyrics: z.string().max(4000).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
-const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional() });
-const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(["mine", "auto"]).optional(), maxCredits: z.number().positive().max(100_000).optional() });
-const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(["mine", "auto"]).optional() }).strict();
+const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional(), references: z.array(VideoReference).max(20).optional(), sounds: z.array(VideoSound.extend({ startSec: z.number().min(0).max(3600).optional() })).max(20).optional() });
+const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(RENDER_PLACES).optional(), teamId: z.string().max(60).optional(), maxCredits: z.number().positive().max(100_000).optional() });
+const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(RENDER_PLACES).optional() }).strict();
 import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
@@ -236,8 +239,22 @@ function failure(err: unknown): [number, Record<string, unknown>] {
 /** How long BitPull must go unused before a downloaded update installs itself (and the app restarts). */
 export const UPDATE_IDLE_MS = 30 * 60_000;
 
+/** This computer for the Models tab: an NVIDIA card and its memory. */
+/** Work of this process that takes long: renders, videos being made realistic, models being made, runs on Kaggle. */
+async function longWork(): Promise<number> {
+  const [{ filmsRunning }, { realisticRunning }, { labTasks }, { kaggleRuns }, { rendersRunning }] = await Promise.all([import("./films.js"), import("./realistic.js"), import("./modellab.js"), import("./kaggle.js"), import("./render.js")]);
+  const kaggle = (await kaggleRuns().catch(() => [])).filter((r) => r.state === "preparing").length;
+  return filmsRunning() + realisticRunning() + rendersRunning() + labTasks().filter((t) => t.state === "running").length + kaggle;
+}
+async function labMachine() {
+  const { gpus, freeDiskBytes } = await machineInfo();
+  const nvidia = gpus.filter((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name));
+  return { hasNvidia: nvidia.length > 0, freeDiskBytes, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined };
+}
 export function startControlServer(ctx: AgentContext, node: RunningNode, port = ctx.config.controlPort, hooks: { onLogout?: () => void; projects?: ProjectOptions; assistant?: AssistantOptions; scheduler?: SchedulerOptions } = {}): Promise<Server> {
   let boundPort = port;
+  // Only the desktop app updates itself while nobody is looking: its first start on a new version leaves a notice.
+  if (inDesktopApp() && noteUpdated(ctx.config, APP_VERSION)) void ctx.save().catch(() => undefined);
   const workspace = new Workspace(ctx);
   const pcFiles = new PcFiles(ctx);
   const preview = previewHub();
@@ -620,7 +637,19 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       // While a release is being published, a cached manifest may still name the previous version:
       // never show a "latest" older than the version already installed.
       const shown = latest && APP_VERSION !== "dev" && newerVersion(APP_VERSION, latest) ? APP_VERSION : latest;
-      return { current: APP_VERSION, latest: shown, available: !!latest && APP_VERSION !== "dev" && newerVersion(latest, APP_VERSION), inApp: inDesktopApp(), status, later: ctx.config.updateLater ?? null };
+      return { current: APP_VERSION, latest: shown, available: !!latest && APP_VERSION !== "dev" && newerVersion(latest, APP_VERSION), inApp: inDesktopApp(), status, later: ctx.config.updateLater ?? null, auto: ctx.config.autoUpdate !== false, updatedTo: ctx.config.updatedTo ?? null };
+    },
+    /** Installing new versions by itself when BitPull is not in use: on or off. Off, the person is only told. */
+    "POST /api/update/auto": async (b) => {
+      ctx.config.autoUpdate = z.object({ on: z.boolean() }).strict().parse(b).on;
+      await ctx.save();
+      return { auto: ctx.config.autoUpdate };
+    },
+    /** The notice "BitPull was updated" was read. */
+    "POST /api/update/seen": async () => {
+      ctx.config.updatedTo = null;
+      await ctx.save();
+      return { updatedTo: null };
     },
     /** "Remind me later": the reminder of this version waits for the next new chat, opening or session. */
     "POST /api/update/later": async (b) => {
@@ -647,8 +676,10 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         agents: projects.working(),
         chats: answering.size,
         jobs: node.status?.worker?.currentJob ? 1 : 0,
+        // Videos, models and renders of hours: a restart would cut them (2026-12-16).
+        work: await longWork(),
       };
-      const safe = away >= UPDATE_IDLE_MS && Object.values(busy).every((n) => !n);
+      const safe = ctx.config.autoUpdate !== false && away >= UPDATE_IDLE_MS && Object.values(busy).every((n) => !n);
       return { safe, awayMinutes: Math.floor(away / 60_000), ...busy };
     },
     /** Asks the desktop app to check for an update and install it now. */
@@ -679,7 +710,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { language: ctx.config.language };
     },
     // "Set up this computer": what lending needs, detected, with one-click installs.
-    "GET /api/setup": async () => ({ ...(await setupStatus(ctx.config.ollamaUrl)), aiUsage: await aiUsageTotals(), aiLimits: ctx.config.lending.aiLimits }),
+    "GET /api/setup": async () => ({ ...(await setupStatus(ctx.config.ollamaUrl)), kaggle: await (await import("./kaggle.js")).kaggleSummary(), aiUsage: await aiUsageTotals(), aiLimits: ctx.config.lending.aiLimits }),
     "GET /api/doctor": async () => doctor(ctx.config),
     "POST /api/setup/download": async (b) => {
       if (b.id === "lemonade") return installLemonadeTask();
@@ -948,15 +979,18 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const o = z.object({
         folder: z.string().max(4000), prompt: z.string().trim().min(1).max(40_000), from: z.enum(["github", "copy"]), title: z.string().max(120).optional(),
         model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(),
-        createPr: z.boolean().optional(), autopilot: z.boolean().optional(), snapshotId: z.string().uuid().optional(), saveSnapshot: z.string().trim().max(80).optional(), setup: z.string().max(4000).optional(),
+        createPr: z.boolean().optional(), autopilot: z.boolean().optional(), snapshotId: z.string().uuid().optional(), saveSnapshot: z.string().trim().max(80).optional(), setup: z.string().max(4000).optional(), env: z.string().max(60_000).optional(),
         /** Handoff: this agent of Projects moves to the cloud with its conversation. */
         session: z.string().uuid().optional(),
       }).parse(b);
       const folder = await authorisedFolder(ctx.config, o.folder);
       if (!folder) throw new ToolError("project_folder_not_authorised");
       const context = o.session ? ((await projects.exportMarkdown({ id: o.session })) as { markdown: string }).markdown : undefined;
-      const { startCloudAgent } = await import("./cloud.js");
-      return startCloudAgent(ctx.client, { ...o, folder, saveSnapshot: o.saveSnapshot || undefined, context });
+      const { parseEnv, startCloudAgent } = await import("./cloud.js");
+      // The models the person picked for the parts on this computer, without those that only work here.
+      const sub = ctx.config.subagents;
+      const models = Object.fromEntries(Object.entries(sub?.models ?? {}).filter(([, k]) => k.startsWith("paid:")));
+      return startCloudAgent(ctx.client, { ...o, folder, saveSnapshot: o.saveSnapshot || undefined, context, env: o.env ? parseEnv(o.env) : undefined, subagents: { choice: (sub?.choice ?? "auto") === "auto" ? "auto" : "same", ...(Object.keys(models).length ? { models } : {}) } });
     },
     "POST /api/cloud/bring-back": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
@@ -966,13 +1000,20 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "GET /api/hooks": async () => ({ hooks: ctx.config.hooks ?? [] }),
     "POST /api/hooks/new": async (b) => {
-      const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), name: z.string().trim().min(1).max(80), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine") }).parse(b);
+      const o = z.object({ folder: z.string().max(4000), agent: z.string().max(60), name: z.string().trim().min(1).max(80), model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine"), cloud: z.boolean().optional() }).parse(b);
       const folder = await authorisedFolder(ctx.config, o.folder);
       if (!folder) throw new ToolError("project_folder_not_authorised");
       const file = await readAgentFile(folder, o.agent);
       if (!ctx.config.nodeId) throw new ToolError("not_logged_in");
-      const h = await ctx.client.createHook(ctx.config.nodeId, o.name);
-      ctx.config.hooks = [...(ctx.config.hooks ?? []), { id: h.id, name: o.name, folder, agent: o.agent, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement, agentHash: file.hash }];
+      let cloud: Record<string, unknown> | undefined;
+      if (o.cloud) {
+        const { githubRepo, pushedState } = await import("./cloud.js");
+        const repo = await githubRepo(folder);
+        if (!repo) throw new ToolError("cloud_not_github");
+        cloud = { instructions: file.instructions, repo, branch: (await pushedState(folder)).branch, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, createPr: true };
+      }
+      const h = await ctx.client.createHook(ctx.config.nodeId, o.name, cloud);
+      ctx.config.hooks = [...(ctx.config.hooks ?? []), { id: h.id, name: o.name, folder, agent: o.agent, model: o.model, modelName: o.modelName, paid: o.paid, rented: o.rented, placement: o.placement, agentHash: file.hash, ...(o.cloud ? { cloud: true } : {}) }];
       await ctx.save();
       return { id: h.id, url: h.url, signingSecret: h.signingSecret };
     },
@@ -987,6 +1028,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const h = (ctx.config.hooks ?? []).find((x) => x.id === String(b.id ?? ""));
       if (!h) throw new ToolError("hook_not_found");
       const file = await readAgentFile(h.folder, h.agent);
+      if (h.cloud) await ctx.client.setHookInstructions(h.id, file.instructions);
       h.agentHash = file.hash;
       h.stale = false;
       await ctx.save();
@@ -1195,16 +1237,16 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // The account's connectors (one list with the website's, 2026-12-05): the cards, keys typed by the person (sent
     // once to the account, encrypted there, never shown again), disconnecting, and using one in a project's folder
     // (its keys go to .env.local, which no AI reads; only names come back).
-    "GET /api/connectors/account": async () => connectorCards(ctx.client),
+    "GET /api/connectors/account": async () => connectorCards(ctx.client, ctx.config.language),
     "POST /api/connectors/account/save": async (b) => {
       if (!ctx.client.loggedIn) throw new ToolError("not_logged_in");
       const secrets = Object.fromEntries(Object.entries((b.secrets ?? {}) as Record<string, unknown>).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => [k, String(v).trim()]));
       if (!Object.keys(secrets).length) throw new ToolError("connector_no_secrets");
       if (b.custom === true) await ctx.client.connectorCustom(String(b.name ?? ""), secrets);
       else await ctx.client.connectorSave(String(b.connectorId ?? ""), secrets);
-      return connectorCards(ctx.client);
+      return connectorCards(ctx.client, ctx.config.language);
     },
-    "POST /api/connectors/account/remove": async (b) => disconnectCard(ctx.client, String(b.id ?? "")),
+    "POST /api/connectors/account/remove": async (b) => disconnectCard(ctx.client, String(b.id ?? ""), ctx.config.language),
     "POST /api/connectors/use": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
@@ -1262,6 +1304,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/ws/problems": async (b) => workspace.problems(b),
     "POST /api/ws/history": async (b) => workspace.history(b),
     "POST /api/ws/replace-text": async (b) => workspace.replaceText(b),
+    "POST /api/ws/image-place": async (b) => workspace.imagePlace(b),
+    "POST /api/ws/replace-image": async (b) => workspace.replaceImage(b),
     "POST /api/ws/version": async (b) => workspace.version(b),
     "POST /api/ws/preview": async (b) => workspace.preview(b),
     "GET /api/ws/ports": async () => ({ ports: await openPorts() }),
@@ -1403,19 +1447,28 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const c = VideoChange.parse(b);
       return askChange(await filmFolder(ctx, c.folder), c);
     },
+    /** The references and sounds of one video, changed at any time (2026-12-16). */
+    "POST /api/video/references": async (b) => {
+      const o = z.object({ folder: z.string().min(1).max(1000), references: z.array(VideoReference).max(60).optional(), sounds: z.array(VideoSound).max(40).optional() }).parse(b);
+      return setReferences(await filmFolder(ctx, o.folder), o);
+    },
+    /** The finished video with its sounds put in again: nothing is rendered. Both versions, when there are two. */
+    "POST /api/video/sounds/apply": async (b) => {
+      return makeVideos(await filmFolder(ctx, String(b.folder ?? "")));
+    },
     "POST /api/video/render": async (b) => {
       const r = VideoRender.parse(b);
       return renderFilm(ctx, await filmFolder(ctx, r.folder), r);
     },
-    "POST /api/video/make": async (b) => ({ video: await makeVideo(await filmFolder(ctx, String(b.folder ?? "")), { allowIncomplete: b.allowIncomplete === true }) }),
+    "POST /api/video/make": async (b) => makeVideos(await filmFolder(ctx, String(b.folder ?? "")), { allowIncomplete: b.allowIncomplete === true }),
     "POST /api/video/status": async (b) => ({ status: await filmStatusText(await filmFolder(ctx, String(b.folder ?? ""))) }),
     "POST /api/video/wait": async (b) => ({ status: await waitFilm(await filmFolder(ctx, String(b.folder ?? "")), Number(b.minutes) || 30) }),
     "POST /api/video/resources": async (b) => ({ resources: await videoResources(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
     // ---- videos for everyone (2026-12-10): the Video page's own chat, the same agent as Projects underneath ----
     "POST /api/video/studio/estimate": async (b) => studioEstimate(ctx, await filmFolder(ctx, String(b.folder ?? ""))),
-    "GET /api/video/studio/prefs": async () => ({ placement: ctx.config.videoPlacement ?? null }),
+    "GET /api/video/studio/prefs": async () => ({ placement: ctx.config.videoPlacement ?? null, teamId: ctx.config.videoTeamId ?? null }),
     "POST /api/video/studio/start": async (b) => {
-      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(["mine", "auto"]), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(RENDER_PLACES), teamId: z.string().max(60).optional(), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
       return studioStart(ctx, projects, await filmFolder(ctx, o.folder), o);
     },
     "POST /api/video/studio/state": async (b) => studioState(projects, await filmFolder(ctx, String(b.folder ?? "")), Number(b.after) || 0, Math.min(15_000, Number(b.wait) || 0)),
@@ -1473,16 +1526,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return r;
     },
     "POST /api/video/check": async (b) => ({ check: await checkVideo(await filmFolder(ctx, String(b.folder ?? ""))) }),
-    // "Make it realistic" (2026-12-11): a shot redone by a paid video model; price first, then the clip.
+    // "Make it realistic" (2026-12-16): the whole video made again by the AI the person chose, following the render.
     "POST /api/video/realistic": async (b) => {
-      const { makeRealistic, videoModels } = await import("./realistic.js");
-      const folder = await filmFolder(ctx, String(b.folder ?? ""));
-      if (b.quote === true) {
-        const film = await (await import("./films.js")).readFilm(folder);
-        return { models: (await videoModels(ctx)).map((m) => ({ id: m.id, name: m.name, creditsPerSecond: m.creditsPerSecond })), shots: film.shots.map((s) => ({ id: s.id, title: s.title, seconds: s.seconds ?? null })) };
-      }
-      return makeRealistic(ctx, folder, { shot: String(b.shot ?? ""), model: typeof b.model === "string" ? b.model : undefined, prompt: typeof b.prompt === "string" ? b.prompt.slice(0, 1500) : undefined });
+      const { startRealistic } = await import("./realistic.js");
+      const o = z.object({ folder: z.string().min(1).max(4000), model: z.string().min(1).max(120), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional() }).parse(b);
+      return startRealistic(ctx, await filmFolder(ctx, o.folder), o, await labMachine());
     },
+    "POST /api/video/realistic/choices": async (b) => (await import("./realistic.js")).realisticChoices(ctx, await filmFolder(ctx, String(b.folder ?? "")), await labMachine()),
+    "POST /api/video/realistic/stop": async (b) => ({ stopped: await (await import("./realistic.js")).stopRealistic(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
+    // Where a video can be rendered now (2026-12-16): own computers, a group, the community, Kaggle, a rented GPU.
+    "POST /api/video/cost": async (b) => renderCost(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.enum(["auto", "rented"]).parse(b.placement)),
+    "POST /api/video/places": async () => ({ places: await renderPlaces(ctx) }),
     // A finished video on TikTok, Instagram or YouTube (2026-12-11): uploaded from this computer with the person's account.
     "POST /api/video/publish": async (b) => {
       const folder = await filmFolder(ctx, String(b.folder ?? ""));
@@ -1537,7 +1591,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await (await import("./kaggle.js")).disconnectKaggle();
       return { ok: true };
     },
-    "POST /api/kaggle/run": async (b) => kaggleRun(ctx.config, b),
+    "POST /api/kaggle/run": async (b) => kaggleRun(ctx, b),
     "POST /api/kaggle/stop": async (b) => (await import("./kaggle.js")).stopKaggle(String(b.id ?? "")),
     "POST /api/kaggle/forget": async (b) => {
       await (await import("./kaggle.js")).forgetKaggle(String(b.id ?? ""));
@@ -1546,7 +1600,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // Models tab (2026-12-12): any open-weight model from Hugging Face, trained with Soup, in versions, lent if wanted.
     "GET /api/lab": async () => {
       const lab = await import("./modellab.js");
-      return { models: (await lab.labModels()).map((m) => ({ ...m, lendable: lab.lendable(m.license) })), tasks: lab.labTasks(), soup: lab.SOUP_VERSION, hfToken: !!(await lab.hfToken()) };
+      const { installedWithWeights, weightsOf } = await import("./unfilter.js");
+      return { models: (await lab.labModels()).map((m) => ({ ...m, lendable: lab.lendable(m.license), canUnfilter: !!weightsOf(m) && !m.versions.find((v) => v.n === m.current)?.unfiltered })), unfilterAccepted: !!ctx.config.unfilterAccepted, tasks: lab.labTasks(), installed: await installedWithWeights(ctx.config.ollamaUrl).catch(() => []), soup: lab.SOUP_VERSION, hfToken: !!(await lab.hfToken()) };
     },
     "POST /api/lab/search": async (b) => ({ models: await (await import("./modellab.js")).searchModels(String(b.q ?? "").slice(0, 100)) }),
     "POST /api/lab/files": async (b) => (await import("./modellab.js")).modelFiles(String(b.repo ?? "")),
@@ -1562,20 +1617,32 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         await writeFile(data, b.dataText.slice(0, 140_000_000));
       } else if (!isAbsolute(data) || !existsSync(data)) throw new ToolError("lab_data_not_found");
       const place = String(b.place ?? "mine");
+      // "Without refusals" at the end of the training: only after the person said yes to its notice.
+      const unfilter = b.unfilter === true;
+      if (unfilter && b.accept === true) { ctx.config.unfilterAccepted = new Date().toISOString(); await ctx.save(); }
+      if (unfilter && !ctx.config.unfilterAccepted) throw new ToolError("lab_unfilter_accept");
       if (place === "group" || place === "community" || place === "rented") {
         const text = typeof b.dataText === "string" ? b.dataText : await readFile(data, "utf8");
-        return lab.trainElsewhere(ctx, { id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, place, teamId: typeof b.teamId === "string" ? b.teamId : undefined });
+        return lab.trainElsewhere(ctx, { id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, unfilter, place, teamId: typeof b.teamId === "string" ? b.teamId : undefined });
       }
       if (place === "kaggle") {
+        await (await import("./kaggle.js")).kaggleAllowed(ctx);
         const text = typeof b.dataText === "string" ? b.dataText : await readFile(data, "utf8");
-        return lab.trainOnKaggle({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined });
+        return lab.trainOnKaggle({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), dataText: text, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, unfilter });
       }
       if (place !== "mine") throw new ToolError("lab_place_not_here");
       const gpus = (await machineInfo()).gpus;
       const nvidia = gpus.filter((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name));
-      return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined });
+      return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, unfilter, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined });
     },
     "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: String(b.id ?? ""), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented", "kaggle"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
+    // "Without refusals" (unfilter.ts): where it can run, then one press.
+    "POST /api/lab/unfilter/places": async (b) => (await import("./unfilter.js")).unfilterPlaces(ctx, String(b.id ?? ""), await labMachine()),
+    "POST /api/lab/unfilter": async (b) => {
+      const place = z.enum(["mine", "network", "kaggle", "rented"]).parse(b.place);
+      return (await import("./unfilter.js")).startUnfilter(ctx, { id: String(b.id ?? ""), place, accept: b.accept === true }, await labMachine());
+    },
+    "POST /api/lab/stop": async (b) => (await import("./modellab.js")).stopLab(ctx, String(b.id ?? "")),
     "POST /api/lab/finish": async (b) => (await import("./modellab.js")).finishVersion({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), n: Number(b.n) }),
     "POST /api/lab/lend": async (b) => (await import("./modellab.js")).setLend(String(b.id ?? ""), b.on === true, b.accept === true),
     "POST /api/lab/token": async (b) => {
@@ -1634,7 +1701,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/sites/info": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
-      return { folder, site: await siteInfo(folder), accounts: await accounts(), server: (await hasBackend(folder)) ? await backendLanguage(folder) : null };
+      return { folder, site: await siteInfo(folder), accounts: await accounts(), server: (await hasBackend(folder)) ? await backendLanguage(folder) : null, machine: await machineKind(folder) };
     },
     "POST /api/sites/publish": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
@@ -1741,6 +1808,11 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return publishTemplate(ctx.client, folder, { title: String(b.title ?? "").trim(), description: String(b.description ?? "").trim(), liveUrl });
     },
     "POST /api/sites/machine-quote": async () => machineQuote(),
+    "POST /api/sites/machine-use": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      if (!folder) throw new ToolError("folder_not_authorised");
+      return { machine: await chooseMachine(folder) };
+    },
     "POST /api/sites/stats": async (b) => {
       const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
       if (!folder) throw new ToolError("folder_not_authorised");
@@ -1780,7 +1852,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // Shared groups: joining people, offering computers and lending are always the person's own clicks.
     "GET /api/teams": async () => {
       const r = await ctx.client.teams();
-      return { teams: r.teams, ssoJoinable: r.ssoJoinable ?? [], seatsAvailable: !!r.seatsAvailable, thisComputer: ctx.config.nodeId };
+      return { teams: r.teams.filter((t) => !t.company), ssoJoinable: r.ssoJoinable ?? [], seatsAvailable: !!r.seatsAvailable, thisComputer: ctx.config.nodeId };
     },
     "POST /api/teams/sso/required": async (b) => ctx.client.setTeamSsoRequired(String(b.team ?? ""), b.required === true),
     "POST /api/teams/sso/scim-token": async (b) => ctx.client.newScimToken(String(b.team ?? "")),
@@ -1943,7 +2015,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   const browser = new BrowserBridge({ config: () => ctx.config, save: () => ctx.save() });
   // The Projects agent may use the person's browser too, with the same rules as the chat.
   projects.useBrowser(browser as never);
-  const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort() });
+  const remote = new RemoteControl({ config: () => ctx.config, save: ctx.save, port: () => boundPort, previewPort: () => preview.currentPort(), asked: (device) => void uiText(ctx, "remote.asked", { device }).then((title) => systemNotify(title, "BitPull")) });
   // Projects opened from the browser stay in step with it while this runs (websync.ts): every 30 s and after a change.
   const webSync = new WebSyncManager({ folders: () => ctx.config.folders, client: () => (ctx.client.loggedIn ? ctx.client : null) });
   if (!process.env.VITEST) webSync.start();
@@ -2139,6 +2211,28 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         res.writeHead(200, { "content-type": f.type, "x-content-type-options": "nosniff", "cache-control": "no-store" });
         return void createReadStream(f.path).on("error", () => res.destroy()).pipe(res);
       }
+      // A picture, sound or video picked in the page goes into the library as it is, whatever its size (2026-12-16:
+      // as text in a request, only small ones passed).
+      if (req.method === "POST" && url.pathname === "/api/video/media/file") {
+        const { pipeline } = await import("node:stream/promises");
+        const { createWriteStream } = await import("node:fs");
+        const { mkdtemp, rm } = await import("node:fs/promises");
+        const { tmpdir } = await import("node:os");
+        const { basename } = await import("node:path");
+        const dir = await mkdtemp(join(tmpdir(), "bitpull-media-"));
+        try {
+          const name = basename(String(url.searchParams.get("name") ?? "")).replace(/[\0/\\]/g, "") || "file";
+          if (Number(req.headers["content-length"] ?? 0) > 500 * 1024 * 1024) return send(res, 413, { error: "media_too_large" });
+          await pipeline(req, createWriteStream(join(dir, name)));
+          const item = await addMedia(ctx, { path: join(dir, name) }, { chosenByPerson: true });
+          await ensureVideoFolders();
+          return send(res, 200, item);
+        } catch (err) {
+          return send(res, 400, { error: (err as Error).message });
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
       if (req.method === "GET" && url.pathname === "/api/drop/file") {
         const item = drops.get(url.searchParams.get("id") ?? "", Number(url.searchParams.get("i") ?? -1));
         if (!item || item.kind !== "file") return send(res, 404, { error: "drop_not_found" });
@@ -2228,7 +2322,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   void (async () => {
     const { resumeKaggle } = await import("./kaggle.js");
     await resumeKaggle();
-    await (await import("./modellab.js")).resumeKaggleTraining(ctx.config.ollamaUrl);
+    await (await import("./modellab.js")).resumeLab(ctx);
+    await (await import("./films.js")).resumeFilms(ctx);
+    await (await import("./realistic.js")).resumeRealistic(ctx, await labMachine());
   })().catch(() => undefined);
   server.on("close", () => {
     stopUsage();

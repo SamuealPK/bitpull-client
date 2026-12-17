@@ -175,6 +175,7 @@ const CHAT_COMMANDS: TuiCommand[] = [
   { name: "export", args: "[file]", desc: "save the conversation as a Markdown file", immediate: true },
   { name: "system", args: "[text]", desc: "instructions for the model (empty: none)", immediate: true },
   { name: "mine", desc: "only your own computers, on or off", immediate: true },
+  { name: "leave", desc: "leave the rented GPU: its minutes stop costing credits", immediate: true },
   { name: "status", desc: "model, account and credits", immediate: true },
   { name: "login", args: "[github|google]", desc: "log in, also with another account (approve a code on the website)", immediate: true },
   { name: "logout", desc: "log this computer out of its account", immediate: true },
@@ -375,6 +376,11 @@ export async function runChat(ctx: AgentContext, o: ChatOptions): Promise<void> 
           return termLogin(ctx, (s) => tui.print(c.gray(s)), arg || undefined).catch((err: Error) => tui.print(c.red(`  ${err.message}`)));
         case "logout":
           return termLogout(ctx, (s) => tui.print(c.gray(s))).then(() => void (me = null));
+        case "leave":
+          if (!model!.rented) return tui.print(c.gray("  This model is not on a rented GPU: there is nothing to leave."));
+          return (o.app ? o.app("/api/rented/leave", { model: model!.model }) : ctx.client.rentedLeave(model!.model))
+            .then(() => tui.print(c.gray("  You left the rented GPU: its minutes stop costing credits. The next question pays the entry again.")))
+            .catch((err: Error) => tui.print(c.red(`  ${err.message}`)));
         case "clear":
         case "new":
           messages = [];

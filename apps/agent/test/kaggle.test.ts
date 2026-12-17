@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { actionByName, NOT_FOR_AI } from "../src/actions.js";
 import { bitpullHome } from "../src/config.js";
 import { startControlServer } from "../src/control.js";
-import { kaggleForAgents, kaggleState, useKaggle, askSetup, kaggleHelp, takeSetup, tokenOnComputer, connectKaggle, disconnectKaggle, followKaggle, forgetKaggle, kaggleForTests, kaggleRuns, kaggleStatus, logText, resumeKaggle, startKaggle, startReadyMade, stopKaggle, wrapper } from "../src/kaggle.js";
+import { kaggleForAgents, kaggleState, useKaggle, askSetup, kaggleHelp, takeSetup, tokenOnComputer, connectKaggle, disconnectKaggle, followKaggle, forgetKaggle, kaggleForTests, kaggleRuns, kaggleStatus, logText, resumeKaggle, startKaggle, startReadyMade, stopKaggle, wrapper, ownLines, testKaggle, kaggleSummary } from "../src/kaggle.js";
 import { kaggleRun } from "../src/kagglerun.js";
 import { finishVersion, setLend } from "../src/modellab.js";
 
@@ -18,7 +18,8 @@ const OTHER = "KGAT_fedcba9876543210fedcba9876543210";
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 
-function fakeKaggle(o: { states?: string[]; files?: Record<string, Buffer>; log?: string; saveError?: string; owner?: string; other?: string } = {}) {
+function fakeKaggle(o: { states?: string[]; files?: Record<string, Buffer>; log?: string; saveError?: string; owner?: string; other?: string; used?: string; busyOnce?: number } = {}) {
+  let busy = o.busyOnce;
   const seen: { method: string; body: any; auth: string | null }[] = [];
   const kernels = new Set<string>();
   const datasets = new Set<string>();
@@ -42,10 +43,15 @@ function fakeKaggle(o: { states?: string[]; files?: Record<string, Buffer>; log?
     if (method === "IntrospectToken" && o.other && body.token === OTHER) return json({ active: true, username: o.other });
     if (method === "IntrospectToken") return json(body.token === TOKEN ? { active: true, username: o.owner ?? "ann" } : { error: { code: 404, message: "Not found", status: "NOT_FOUND" } }, body.token === TOKEN ? 200 : 404);
     if (seen.at(-1)!.auth !== `Bearer ${TOKEN}` && !(o.other && seen.at(-1)!.auth === `Bearer ${OTHER}`)) return json({ error: { code: 401, message: "Unauthenticated", status: "UNAUTHENTICATED" } }, 401);
-    if (method === "GetAcceleratorQuotaStatistics") return json({ quotaRefreshTime: "2026-12-20T00:00:00Z", gpuQuota: { timeUsed: "9000s", totalTimeAllowed: "108000s" }, tpuQuota: { timeUsed: "0s", totalTimeAllowed: "72000s" } });
+    if (method === "GetAcceleratorQuotaStatistics") return json({ quotaRefreshTime: "2026-12-20T00:00:00Z", gpuQuota: { timeUsed: o.used ?? "9000s", totalTimeAllowed: "108000s" }, tpuQuota: { timeUsed: "0s", totalTimeAllowed: "72000s" } });
     if (method === "StartBlobUpload") return json({ token: `tok-${body.name}`, createUrl: `https://storage.test/up/${body.name}` });
     if (method === "CreateDataset") return datasets.add(body.slug), json({ status: "ok" });
     if (method === "GetDatasetStatus") return datasets.has(body.datasetSlug) ? json({ status: "READY" }) : json({ message: "no" }, 404);
+    if (method === "SaveKernel" && busy) {
+      const status = busy;
+      busy = undefined;
+      return json({}, status);
+    }
     if (method === "SaveKernel") return o.saveError ? json({ error: o.saveError }) : (kernels.add(body.newTitle), json({ url: `https://www.kaggle.com/code/ann/${body.newTitle}`, versionNumber: 1 }));
     if (method === "GetKernelSessionStatus") return kernels.has(body.kernelSlug) ? json({ status: states.length > 1 ? states.shift() : states[0] }) : json({ message: "no" }, 404);
     if (method === "ListKernelSessionOutput") return json({ files: Object.keys(o.files ?? {}).map((fileName) => ({ fileName, url: `https://storage.test/out/${encodeURIComponent(fileName)}` })), log: o.log ?? "" });
@@ -161,6 +167,47 @@ describe("the person's Kaggle account", () => {
     expect((await kaggleRuns()).find((x) => x.id === "zz")).toMatchObject({ state: "failed", error: "kaggle_interrupted" });
   });
 
+  // The log of the owner's own tests (2026-12-16): the real error, then pages of Kaggle's own machinery.
+  const NOISE = "/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\\|'\n  cells[i][c] = re.sub('|', '|', cell)\n[NbConvertApp] Converting notebook __script__.ipynb to html\n[NbConvertApp] Writing 281366 bytes to __results__.html";
+  it("says the phone is not verified when there is no internet, without technical text", async () => {
+    fakeKaggle({ states: ["ERROR"], log: `BITPULL running\nsocket.gaierror: [Errno -3] Temporary failure in name resolution\n${NOISE}` });
+    await connectKaggle(TOKEN, true);
+    expect(await followKaggle((await testKaggle()).id)).toMatchObject({ state: "failed", error: "kaggle_no_internet" });
+    for (let i = 0; i < 100 && (await kaggleState(0)).state !== "blocked"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await kaggleForAgents()).toMatch(/verifies their phone on Kaggle/);
+  });
+  it("tells the setup list which accounts there are and what is missing, without asking Kaggle", async () => {
+    expect(await kaggleSummary()).toEqual({ users: [], problem: null });
+    const k = fakeKaggle({ states: ["ERROR"], log: "socket.gaierror: [Errno -3] Temporary failure in name resolution" });
+    await connectKaggle(TOKEN, true);
+    expect(await kaggleSummary()).toEqual({ users: ["ann"], problem: null });
+    await followKaggle((await testKaggle()).id);
+    const asked = k.seen.length;
+    expect(await kaggleSummary()).toEqual({ users: ["ann"], problem: "kaggle_no_internet" });
+    expect(k.seen.length).toBe(asked);
+  });
+  it("shows the work's own last lines, not what Kaggle writes after it", async () => {
+    fakeKaggle({ states: ["ERROR"], log: `BITPULL running\nValueError: my mistake\n${NOISE}` });
+    await connectKaggle(TOKEN, true);
+    const run = await followKaggle((await startKaggle({ kind: "script", title: "x", code: "x" })).id);
+    expect(run.error).toContain("ValueError: my mistake");
+    expect(run.error).not.toMatch(/NbConvertApp|mistune/);
+    // A package that does not exist is the person's own mistake, not a missing internet.
+    expect(ownLines("ERROR: No matching distribution found for abcxyz")).toHaveLength(1);
+  });
+  it("keeps one test per account, also of those made before, and never two at once", async () => {
+    fakeKaggle({ states: ["COMPLETE"] });
+    await connectKaggle(TOKEN, true);
+    for (let i = 0; i < 2; i++) await followKaggle((await startKaggle({ kind: "script", title: "BitPull test", code: "x" })).id);
+    const mine = await followKaggle((await startKaggle({ kind: "script", title: "my work", code: "x" })).id);
+    const [one, two] = [await testKaggle(), await testKaggle()];
+    expect(two.id).toBe(one.id);
+    await followKaggle(one.id);
+    const last = await testKaggle();
+    await followKaggle(last.id);
+    expect((await kaggleRuns()).map((r) => r.id)).toEqual([mine.id, last.id]);
+  });
+
   it("keeps several accounts, uses only the one the person picked, and follows each run with its own", async () => {
     const k = fakeKaggle({ states: ["RUNNING", "RUNNING", "COMPLETE"], owner: "ann", other: "bob" });
     await connectKaggle(TOKEN, true);
@@ -204,7 +251,7 @@ describe("the person's Kaggle account", () => {
     fakeKaggle({ saveError: "Your account is too new to run notebooks. Please try again later." });
     await followKaggle((await startKaggle({ kind: "script", title: "x", code: "x" })).id);
     expect(await settled("blocked")).toBe("blocked");
-    expect(await kaggleForAgents()).toMatch(/does NOT work.*recently/);
+    expect(await kaggleForAgents()).toMatch(/does NOT work.*too new/);
     // The token was deleted on Kaggle, then Kaggle does not answer.
     kaggleForTests((async () => json({ error: { code: 401, message: "Unauthenticated" } }, 401)) as never);
     expect((await kaggleState(0)).state).toBe("blocked");
@@ -295,8 +342,8 @@ describe("the person's Kaggle account", () => {
     // Only files of authorised folders, never keys.
     const cfg = { folders: [out] } as never;
     writeFileSync(join(out, ".env"), "K=1");
-    await expect(kaggleRun(cfg, { kind: "script", code: "x", files: [join(out, ".env")] })).rejects.toThrow("kaggle_secret_file");
-    await expect(kaggleRun({ folders: [] } as never, { kind: "script", code: "x", files: [join(out, ".env")] })).rejects.toThrow("kaggle_folder");
+    await expect(kaggleRun({ config: cfg, client: {} } as never, { kind: "script", code: "x", files: [join(out, ".env")] })).rejects.toThrow("kaggle_secret_file");
+    await expect(kaggleRun({ config: { folders: [] } as never, client: {} } as never, { kind: "script", code: "x", files: [join(out, ".env")] })).rejects.toThrow("kaggle_folder");
   });
 
   it("an assistant needs the person's yes each time, and never connects the account", () => {
@@ -319,7 +366,7 @@ describe("the person's Kaggle account", () => {
     const codes = new Set([...src.matchAll(/["`](kaggle_[a-z_]+)[":`]/g)].map((m) => m[1]!));
     expect(codes.size).toBeGreaterThan(20);
     for (const c of codes) expect(en[`lab.err.${c}`], c).toBeTruthy();
-    expect(await kaggleHelp("kaggle_phone: verify")).toContain("Phone verification");
+    expect(await kaggleHelp("kaggle_phone: verify")).toContain("Phone verify");
     const failing = async () => { throw new Error("kaggle_not_connected"); };
     await expect(actionByName("kaggle_run")!.run({}, failing as never)).rejects.toThrow(/kaggle_not_connected — No Kaggle account is connected yet/);
   });
@@ -386,5 +433,45 @@ describe.skipIf(!python)("what runs on Kaggle", () => {
       const r = spawnSync(python!, ["-c", "import ast,sys; ast.parse(sys.stdin.read())"], { input: m[2]!.replaceAll("\\\\", "\\") });
       expect(r.stderr.toString(), m[1]).toBe("");
     }
+  });
+
+  it("says the hours are over before sending anything", async () => {
+    const k = fakeKaggle({ used: "108000s" });
+    await connectKaggle(TOKEN, true);
+    await expect(startKaggle({ kind: "script", title: "x", code: "print(1)" })).rejects.toThrow("kaggle_quota");
+    expect(k.of("SaveKernel")).toHaveLength(0);
+    // The processor uses no hours.
+    await expect(startKaggle({ kind: "script", title: "x", code: "print(1)", accelerator: "cpu" })).resolves.toBeTruthy();
+  });
+
+  it("internet only when the work needs it; nothing sent with no hours left or a group in privacy mode", async () => {
+    const { kaggleAllowed, needsInternet } = await import("../src/kaggle.js");
+    expect(needsInternet("import pandas as pd\nprint(pd.read_csv('x.csv').mean())")).toBe(false);
+    expect(needsInternet("print(1)", ["polars"])).toBe(true);
+    for (const code of ['AutoModel.from_pretrained("a/b")', "import requests", "torchvision.datasets.MNIST('.', download=True)", "subprocess.run(['wget','x'])"]) expect(needsInternet(code), code).toBe(true);
+    const ctx = (privacy: boolean) => ({ config: { token: "t" }, client: { teams: async () => ({ teams: [{ name: "Lab", rules: { privacy } }] }) } }) as never;
+    await expect(kaggleAllowed(ctx(true))).rejects.toThrow("kaggle_group_privacy: Lab");
+    await expect(kaggleAllowed(ctx(false))).resolves.toBeUndefined();
+  });
+
+  it("sends the work once more when Kaggle gives up for a moment", async () => {
+    const k = fakeKaggle({ busyOnce: 499 });
+    await connectKaggle(TOKEN, true);
+    await startKaggle({ kind: "script", title: "x", code: "print(1)" });
+    for (let i = 0; i < 200 && (await last()).state !== "done"; i++) await new Promise((r) => setTimeout(r, 20));
+    expect((await last()).state).toBe("done");
+    expect(k.of("SaveKernel").filter((b) => b.newTitle === (k.of("SaveKernel").at(-1) as { newTitle: string }).newTitle)).toHaveLength(2);
+  });
+
+  it("never puts much in the script itself: Kaggle refuses large ones", async () => {
+    const k = fakeKaggle();
+    await connectKaggle(TOKEN, true);
+    const run = await startKaggle({ kind: "script", title: "big", code: `print(1)\n#${"x".repeat(80_000)}`, inputs: [{ name: "a.txt", data: Buffer.alloc(50_000, "a") }] });
+    for (let i = 0; i < 300 && !["done", "failed"].includes((await kaggleRuns()).find((x) => x.id === run.id)!.state); i++) await new Promise((r) => setTimeout(r, 20));
+    const sent = k.of("SaveKernel").find((b) => b.newTitle.endsWith(run.id));
+    expect(sent.text.length).toBeLessThan(20_000);
+    expect(sent.datasetDataSources).toHaveLength(1);
+    expect(k.of("StartBlobUpload").map((b) => b.contentLength)).toEqual(expect.arrayContaining([50_000, expect.any(Number)]));
+    expect(k.of("StartBlobUpload")).toHaveLength(3);
   });
 });

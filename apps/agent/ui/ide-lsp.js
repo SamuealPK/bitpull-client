@@ -13,12 +13,16 @@ const CAPS = {
     definition: { linkSupport: true },
     references: {},
     rename: { prepareSupport: false },
+    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ["quickfix", "refactor", "source.organizeImports"] } }, resolveSupport: { properties: ["edit"] }, dataSupport: true },
     signatureHelp: { signatureInformation: { documentationFormat: ["markdown", "plaintext"], parameterInformation: { labelOffsetSupport: true } } },
     publishDiagnostics: { relatedInformation: false },
   },
-  workspace: { configuration: true, workspaceFolders: true, applyEdit: false },
+  workspace: { configuration: true, workspaceFolders: true, applyEdit: true },
   window: { workDoneProgress: false },
 };
+
+/** rust-analyzer gives a file's errors only to who asks for them, and says when to ask again. */
+const PULL_CAPS = { ...CAPS, textDocument: { ...CAPS.textDocument, diagnostic: {} }, workspace: { ...CAPS.workspace, diagnostics: { refreshSupport: true } } };
 
 export function startLsp(env) {
   const { monaco } = env;
@@ -62,7 +66,7 @@ export function startLsp(env) {
     const handle = (msg) => {
       if (msg.id !== undefined && !msg.method) {
         const p = c.pending.get(msg.id);
-        if (p) { c.pending.delete(msg.id); if (msg.error) p.reject(new Error(msg.error.message)); else p.resolve(msg.result); }
+        if (p) { c.pending.delete(msg.id); if (msg.error) p.reject(Object.assign(new Error(msg.error.message), { again: !!(msg.error.data && msg.error.data.retriggerRequest) })); else p.resolve(msg.result); }
         return;
       }
       if (msg.method && msg.id !== undefined) {
@@ -70,6 +74,15 @@ export function startLsp(env) {
         let result = null;
         if (msg.method === "workspace/configuration") result = ((msg.params && msg.params.items) || []).map(() => null);
         else if (msg.method === "workspace/workspaceFolders") result = [{ uri: rootUri(folder), name: folder.split(/[\\/]/).pop() }];
+        else if (msg.method === "workspace/diagnostic/refresh") for (const rel of c.docs.keys()) pull(c, rel);
+        else if (msg.method === "workspace/applyEdit") {
+          // Only as the answer to a fix the person has just chosen: a server never changes files by itself.
+          const asked = Date.now() < (c.mayEdit || 0);
+          c.mayEdit = 0;
+          (asked ? applyEdits(folder, msg.params && msg.params.edit) : Promise.resolve(false)).catch(() => false)
+            .then((applied) => sendRaw({ jsonrpc: "2.0", id: msg.id, result: { applied } }));
+          return;
+        }
         sendRaw({ jsonrpc: "2.0", id: msg.id, result });
         return;
       }
@@ -99,7 +112,7 @@ export function startLsp(env) {
     c.ready.catch(() => {});
     async function initialize(initializationOptions) {
       const root = rootUri(folder);
-      const r = await c.request("initialize", { processId: null, clientInfo: { name: "BitPull" }, rootUri: root, rootPath: folder, workspaceFolders: [{ uri: root, name: folder.split(/[\\/]/).pop() }], initializationOptions: initializationOptions || undefined, capabilities: CAPS });
+      const r = await c.request("initialize", { processId: null, clientInfo: { name: "BitPull" }, rootUri: root, rootPath: folder, workspaceFolders: [{ uri: root, name: folder.split(/[\\/]/).pop() }], initializationOptions: initializationOptions || undefined, capabilities: server === "rust" ? PULL_CAPS : CAPS });
       c.caps = (r && r.capabilities) || {};
       c.notify("initialized", {});
       c.worked = true;
@@ -132,9 +145,14 @@ export function startLsp(env) {
       if (model.isDisposed() || c.dead) return;
       const uri = fileUri(folder, rel);
       c.notify("textDocument/didOpen", { textDocument: { uri, languageId: model.getLanguageId(), version: doc.version, text: model.getValue() } });
+      pull(c, rel);
       const sub = model.onDidChangeContent(() => {
         clearTimeout(doc.timer);
-        doc.timer = setTimeout(() => { if (!c.dead && !model.isDisposed()) c.notify("textDocument/didChange", { textDocument: { uri, version: ++doc.version }, contentChanges: [{ text: model.getValue() }] }); }, 150);
+        doc.timer = setTimeout(() => {
+          if (c.dead || model.isDisposed()) return;
+          c.notify("textDocument/didChange", { textDocument: { uri, version: ++doc.version }, contentChanges: [{ text: model.getValue() }] });
+          pull(c, rel);
+        }, 150);
       });
       model.onWillDispose(() => { sub.dispose(); clearTimeout(doc.timer); c.docs.delete(rel); if (!c.dead) c.notify("textDocument/didClose", { textDocument: { uri } }); });
     }).catch(() => c.docs.delete(rel));
@@ -154,6 +172,18 @@ export function startLsp(env) {
     return { c, uri: fileUri(folder, rel), folder };
   }
 
+  /** Asks for a file's errors, where the server waits to be asked; an answer about an older text is dropped. */
+  function pull(c, rel, tries = 60) {
+    if (c.server !== "rust" || !c.caps.diagnosticProvider) return;
+    const doc = c.docs.get(rel), uri = fileUri(c.folder, rel), version = doc && doc.version;
+    c.request("textDocument/diagnostic", { textDocument: { uri } }).then((r) => {
+      if (r && r.kind === "full" && c.docs.get(rel) === doc && doc.version === version) diagnostics(c, { uri, diagnostics: r.items });
+    }).catch((err) => {
+      // Still reading the project: it says to ask again. Changed meanwhile: the change asks by itself.
+      if (err && err.again && tries > 0 && !c.dead && c.docs.get(rel) === doc && doc.version === version) setTimeout(() => pull(c, rel, tries - 1), 700);
+    });
+  }
+
   function diagnostics(c, params) {
     const rel = relOf(c.folder, params.uri);
     if (!rel) return;
@@ -161,6 +191,8 @@ export function startLsp(env) {
     if (!model) return;
     // The project's server speaks for this file now: the one-file checker's late words go away.
     if (c.server === "typescript") for (const owner of ["typescript", "javascript"]) monaco.editor.setModelMarkers(model, owner, []);
+    // As the server wrote them: it wants them back when it is asked for a fix.
+    (c.problems = c.problems || new Map()).set(rel, (params.diagnostics || []).slice(0, 500));
     const sev = { 1: monaco.MarkerSeverity.Error, 2: monaco.MarkerSeverity.Warning, 3: monaco.MarkerSeverity.Info, 4: monaco.MarkerSeverity.Hint };
     monaco.editor.setModelMarkers(model, `lsp-${c.server}`, (params.diagnostics || []).slice(0, 500).map((d) => ({
       ...rangeFields(d.range), severity: sev[d.severity] || monaco.MarkerSeverity.Error, message: String(d.message || ""), source: d.source, code: d.code === undefined ? undefined : String(typeof d.code === "object" ? d.code.value : d.code),
@@ -188,7 +220,35 @@ export function startLsp(env) {
     return out;
   }
 
-  const disposables = [];
+  /** A server's change to the project's files, for the editor: every file it touches opens as a tab. */
+  async function editsOf(folder, change) {
+    const byUri = new Map();
+    const add = (u, e) => byUri.set(u, [...(byUri.get(u) || []), ...e]);
+    if (change && change.changes) for (const [u, e] of Object.entries(change.changes)) add(u, e);
+    if (change && change.documentChanges) for (const d of change.documentChanges) if (d.textDocument && d.edits) add(d.textDocument.uri, d.edits);
+    const edits = [];
+    for (const [u, list] of byUri) {
+      const rel = relOf(folder, u);
+      if (!rel || env.isSecret(rel)) continue;
+      // So the change can be seen, saved or undone.
+      const model = await env.loadTab(rel).catch(() => null);
+      if (model) for (const e of list) edits.push({ resource: model.uri, versionId: undefined, textEdit: { range: range(e.range), text: e.newText } });
+    }
+    return edits;
+  }
+  async function applyEdits(folder, change) {
+    const edits = await editsOf(folder, change);
+    const byModel = new Map();
+    for (const e of edits) byModel.set(String(e.resource), [...(byModel.get(String(e.resource)) || []), { range: e.textEdit.range, text: e.textEdit.text }]);
+    for (const m of monaco.editor.getModels()) { const list = byModel.get(String(m.uri)); if (list) { m.pushStackElement(); m.pushEditOperations([], list, () => null); m.pushStackElement(); } }
+    return edits.length > 0;
+  }
+  // A fix that the server itself carries out (a "command"): it asks for the change back, see workspace/applyEdit.
+  const RUN = "bitpull.lsp.run";
+  const disposables = [monaco.editor.registerCommand(RUN, (_accessor, c, command) => {
+    c.mayEdit = Date.now() + 15000;
+    c.request("workspace/executeCommand", { command: command.command, arguments: command.arguments || [] }).catch(() => { c.mayEdit = 0; });
+  })];
   for (const lang of Object.keys(LANG_SERVER)) {
     disposables.push(monaco.languages.registerCompletionItemProvider(lang, {
       triggerCharacters: [".", ":", "<", "\"", "'", "/", "@", "#", "("],
@@ -243,19 +303,41 @@ export function startLsp(env) {
         const x = await clientFor(model);
         if (!x) return null;
         const r = await x.c.request("textDocument/rename", { textDocument: { uri: x.uri }, position: pos(p), newName });
-        const byUri = new Map();
-        if (r && r.changes) for (const [u, e] of Object.entries(r.changes)) byUri.set(u, e);
-        if (r && r.documentChanges) for (const d of r.documentChanges) if (d.textDocument && d.edits) byUri.set(d.textDocument.uri, d.edits);
-        const edits = [];
-        for (const [u, list] of byUri) {
-          const rel = relOf(x.folder, u);
-          if (!rel || env.isSecret(rel)) continue;
-          // Every changed file opens as a tab, so the change can be seen, saved or undone.
-          const model2 = await env.loadTab(rel).catch(() => null);
-          if (!model2) continue;
-          for (const e of list) edits.push({ resource: model2.uri, versionId: undefined, textEdit: { range: range(e.range), text: e.newText } });
-        }
-        return { edits };
+        return { edits: await editsOf(x.folder, r) };
+      },
+    }));
+    // The light bulb: the fixes the language's server proposes for what is under the cursor.
+    disposables.push(monaco.languages.registerCodeActionProvider(lang, {
+      async provideCodeActions(model, where, context) {
+        const none = { actions: [], dispose() {} };
+        const x = await clientFor(model);
+        if (!x || !x.c.caps.codeActionProvider) return none;
+        const hit = (d) => d.range.start.line + 1 <= where.endLineNumber && d.range.end.line + 1 >= where.startLineNumber;
+        const diagnostics = ((x.c.problems && x.c.problems.get(relOfModel(model))) || []).filter(hit).slice(0, 20);
+        const r = await x.c.request("textDocument/codeAction", {
+          textDocument: { uri: x.uri },
+          range: { start: { line: where.startLineNumber - 1, character: where.startColumn - 1 }, end: { line: where.endLineNumber - 1, character: where.endColumn - 1 } },
+          context: { diagnostics, ...(context.only ? { only: [context.only] } : {}) },
+        }).catch(() => null);
+        const actions = (Array.isArray(r) ? r : []).filter((a) => a && a.title && !a.disabled).slice(0, 30).map((a) => {
+          // An old-style answer is the command itself.
+          const command = typeof a.command === "string" ? a : a.command;
+          return {
+            title: a.title, kind: a.kind || "quickfix", isPreferred: !!a.isPreferred,
+            ...(command ? { command: { id: RUN, title: a.title, arguments: [x.c, command] } } : {}),
+            bitpull: { x, raw: typeof a.command === "string" ? null : a },
+          };
+        });
+        return { actions, dispose() {} };
+      },
+      async resolveCodeAction(action) {
+        const { x, raw } = action.bitpull || {};
+        if (!raw) return action;
+        let full = raw;
+        const p = x.c.caps.codeActionProvider;
+        if (!raw.edit && p && p.resolveProvider) full = (await x.c.request("codeAction/resolve", raw).catch(() => null)) || raw;
+        if (full.edit) action.edit = { edits: await editsOf(x.folder, full.edit) };
+        return action;
       },
     }));
     disposables.push(monaco.languages.registerSignatureHelpProvider(lang, {

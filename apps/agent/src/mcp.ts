@@ -7,10 +7,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ApiError, CoordinatorClient, isGitHubRepo } from "./client.js";
 import { logoutComputer, restartRunningAgent, startDeviceLogin, waitDeviceLogin } from "./devicelogin.js";
-import { bitpullHome, refreshConfig } from "./config.js";
+import { authorisedFolder, bitpullHome, refreshConfig } from "./config.js";
+import { codeIndex } from "./codeindex.js";
+import { ACTION_LINES, GROUP_INSTEAD, GROUP_RETURNS, PARAM_WORDS } from "./mcpdocs.js";
 import { APP_ACTIONS, mcpNeedsApproval, type AppAction } from "./actions.js";
 import { doctor } from "./doctor.js";
-import { GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
+import { readTextFile, GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
 
 declare const __BITPULL_VERSION__: string | undefined;
 import {
@@ -165,7 +167,7 @@ export const MCP_GROUPS: McpGroup[] = [
       "bitpull_my_sites", "bitpull_hosted_sites", "bitpull_site_info", "bitpull_site_accounts", "bitpull_publish_site", "bitpull_site_job", "bitpull_unpublish_site",
       "bitpull_site_versions", "bitpull_site_rollback", "bitpull_site_domain_add", "bitpull_site_domain_check", "bitpull_site_domain_remove",
       "bitpull_site_stats", "bitpull_site_stats_switch", "bitpull_site_security_check", "bitpull_create_site_service", "bitpull_claim_database",
-      "bitpull_php_machine_quote", "bitpull_connect_account_page", "bitpull_disconnect_account",
+      "bitpull_php_machine_quote", "bitpull_use_machine", "bitpull_connect_account_page", "bitpull_disconnect_account",
     ],
   },
   {
@@ -175,7 +177,7 @@ export const MCP_GROUPS: McpGroup[] = [
     old: [
       "bitpull_new_project", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_start_preview", "bitpull_preview_job",
       "bitpull_web_projects", "bitpull_web_project_open", "bitpull_web_project_sync",
-      "bitpull_community_templates", "bitpull_template_copy", "bitpull_template_publish",
+      "bitpull_community_templates", "bitpull_template_copy", "bitpull_template_publish", "bitpull_find_code",
     ],
   },
   {
@@ -229,7 +231,7 @@ export const MCP_GROUPS: McpGroup[] = [
     notes:
       "use_open_model files must be in a folder authorised in BitPull; images and audio are saved as files and their paths returned; the computer that runs it can read the request (placement mine for private data). " +
       "Proprietary models pass through the BitPull server to the provider: NOT end-to-end encrypted; never send secrets or personal data the person has not agreed to share. Paid work costs credits: say so first.",
-    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove"],
+    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote", "rented_gpu_leave", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_unfilter_places", "bitpull_lab_unfilter", "bitpull_lab_stop", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove"],
   },
   {
     tool: "bitpull_jobs",
@@ -241,7 +243,7 @@ export const MCP_GROUPS: McpGroup[] = [
     tool: "bitpull_video",
     about: "Videos like the short \"Keep Warm\" (everything built in Blender by code you write) from the person's description and their own images and sounds, kept in a media library that every video can use; rendered free on their computers and put together into one MP4.",
     notes: "Start with video_new (or videos to see the library), then open the folder and follow the make-film skill: plan the shots in film.json, build them, show one preview still per shot, render with video_render when the person agrees. A change on one shot: video_change, then change and render only that shot.",
-    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_render", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_check_ai_mark", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
+    old: ["bitpull_videos", "bitpull_video_new", "bitpull_video_info", "bitpull_video_change", "bitpull_video_references", "bitpull_video_render", "bitpull_video_places", "bitpull_video_status", "bitpull_video_wait", "bitpull_video_stop", "bitpull_video_check", "bitpull_video_resources", "bitpull_video_assets_search", "bitpull_video_asset_info", "bitpull_video_asset_get", "bitpull_video_assets_mine", "bitpull_video_asset_use", "bitpull_video_asset_save", "bitpull_video_asset_publish", "bitpull_video_asset_rate", "bitpull_video_library_search", "bitpull_video_library_take", "bitpull_video_sounds_search", "bitpull_video_sound_take", "bitpull_video_voice", "bitpull_video_subtitles", "bitpull_video_web_export", "bitpull_video_brand", "bitpull_video_timeline", "bitpull_video_realistic", "bitpull_video_dub", "bitpull_video_check_ai_mark", "bitpull_video_model_from_pictures", "bitpull_video_publish_social", "bitpull_video_music", "bitpull_make_video", "bitpull_media_add", "bitpull_media_update", "bitpull_media_remove"],
   },
   {
     tool: "bitpull_repos",
@@ -254,7 +256,7 @@ export const MCP_GROUPS: McpGroup[] = [
     about: "Setting up BitPull on this computer: full check, installs, Docker/Ollama, models to lend, updates, language, AI tools connected, folders BitPull may read, the person's computers in their network.",
     old: [
       "bitpull_setup_status", "bitpull_install", "bitpull_start_app", "bitpull_recheck_setup", "bitpull_download_model",
-      "bitpull_updates", "bitpull_check_updates", "bitpull_language", "bitpull_set_language", "bitpull_integrations", "bitpull_connect_tool",
+      "bitpull_updates", "bitpull_check_updates", "bitpull_auto_update", "bitpull_language", "bitpull_set_language", "bitpull_integrations", "bitpull_connect_tool",
       "bitpull_authorize_folder", "bitpull_remove_folder", "bitpull_network", "bitpull_set_network",
     ],
   },
@@ -288,6 +290,12 @@ export function mcpToolNeedsApproval(tool: string, action: string | undefined, a
   return app ? mcpNeedsApproval(app, args) : false;
 }
 
+/** What an action takes, for its line in the tool's description: "(folder, title?)", where ? marks what may be left out. */
+const signature = (shape: z.ZodRawShape): string => {
+  const names = Object.entries(shape).map(([k, v]) => ((v as z.ZodType).safeParse(undefined).success ? `${k}?` : k));
+  return names.length ? `(${names.sort((a, b) => Number(a.endsWith("?")) - Number(b.endsWith("?"))).join(", ")})` : "";
+};
+
 /** The first sentence of a description, for the one-line list of a grouped tool's actions. */
 function firstSentence(s: string): string {
   const m = /^(.+?(?<!\be\.g|\bi\.e|\betc)[.!?])(?=\s|$)/s.exec(s);
@@ -310,7 +318,7 @@ const typeOf = (s: z.ZodType) => {
  * types is joined loosely; each action then checks its own parameters exactly, as its own tool did.
  * When actions describe a parameter differently, each description is kept with its actions' names.
  */
-function mergedShape(parts: { action: string; shape: z.ZodRawShape }[]): z.ZodRawShape {
+function mergedShape(parts: { action: string; shape: z.ZodRawShape }[], said: Record<string, string> = {}): z.ZodRawShape {
   const byKey = new Map<string, { types: z.ZodType[]; words: Map<string, string[]> }>();
   for (const { action, shape } of parts)
     for (const [k, v] of Object.entries(shape)) {
@@ -333,7 +341,7 @@ function mergedShape(parts: { action: string; shape: z.ZodRawShape }[]): z.ZodRa
     [...byKey].map(([k, { types, words }]) => {
       const all = [...words];
       // One description for every action that takes it: as it was. Otherwise each with the actions it is for.
-      const text = all.length === 1 && all[0]![1].length === users(k) ? all[0]![0] : all.map(([w, acts]) => `${acts.join(", ")}: ${w}`).join(" | ");
+      const text = said[k] ?? (all.length === 1 && all[0]![1].length === users(k) ? all[0]![0] : all.map(([w, acts]) => `${acts.join(", ")}: ${w}`).join(" | "));
       const joined = join(types);
       return [k, (text ? joined.describe(text) : joined).optional()];
     }),
@@ -354,7 +362,7 @@ function inputError(tool: string, action: string, error: z.ZodError, given: Reco
 interface ToolDef {
   description: string;
   inputSchema: z.ZodRawShape;
-  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
 }
 type ToolHandler = (args: any, extra: any) => Promise<any>;
 
@@ -407,7 +415,10 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "bitpull_status",
     {
-      description: "State of BitPull on this computer: account, credits, lending on/off and why, lending rules, what this computer offers, each of the person's computers (online, in the network, cores, memory, Blender), authorised folders, whether their own Kaggle account (free graphics cards) is connected and really works. `assistantLogin` says whether the login THIS assistant's tools use works now (checked with BitPull); when it is false, use bitpull_login.",
+      description:
+        "State of BitPull on this computer. Call it first, before a tool that needs an account or another computer. Read only and free.\n" +
+        "Returns:\n- assistantLogin: whether this assistant's login works now, checked with BitPull; when false, use bitpull_login\n- account: email, plan and credits\n- lending: whether it is on and why, its rules, what this computer offers\n- computers: each of the person's computers, with cores, memory, Blender, and whether it is online\n- folders BitPull may read, published repos, and whether the person's Kaggle account works\n" +
+        "If the BitPull app is closed it returns only assistantLogin and says so. For the credits alone use my_balance; to check what is installed, bitpull_setup action setup_status.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
@@ -455,8 +466,10 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     "search_repos",
     {
       description:
-        "Search code shared by other BitPull users, and public GitHub repositories BitPull offers (source: github), before writing it from scratch. Returns repo ids, summaries and whether a host is online.",
-      inputSchema: { query: z.string().min(2).describe("Keywords, e.g. 'jwt refresh express'"), limit: z.number().int().min(1).max(50).optional() },
+        "Search working code to reuse before writing it from scratch: repos shared by BitPull users and public GitHub repositories. Read only and free. " +
+        "Returns a list: id, name, summary, licence, languages, and whether a computer that has it is online (source github = read straight from GitHub, always available); an empty list means nothing matches: try fewer or more general words. " +
+        "Then read a repo with bitpull_repos action read_manifest and download files with fetch_files. It does not search the person's own files or the web.",
+      inputSchema: { query: z.string().min(2).describe("Keywords, e.g. 'jwt refresh express'"), limit: z.number().int().min(1).max(50).optional().describe("How many results at most (default 10)") },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     ({ query, limit }) => run(() => searchRepos(ctx, query, limit)),
@@ -573,6 +586,16 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   );
 
   def(
+    "rented_gpu_leave",
+    {
+      description: "End the person's stay on a GPU BitPull rents, so its minutes stop costing credits (it ends by itself after 10 minutes without questions). The next question there pays the entry again: ask the person first.",
+      inputSchema: { model: z.string().min(1).max(100).describe("The model being used there, with the same name") },
+      annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    },
+    ({ model }) => run(() => ctx.client.rentedLeave(model)),
+  );
+
+  def(
     "list_group_models",
     {
       description: "The AI the person can reach through groups of computers: the group running on their own computers, if any, and models other people's groups offer now.",
@@ -590,7 +613,10 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     "ask_group_model",
     {
       description:
-        "Ask the model run by the person's own group of computers (only their own computers: free, and nothing reaches other people). With `model` it can instead use a shared group the person belongs to, or a group someone else offers (bitpull_groups action list_group_models): those run on other people's computers, which read the question and write the answer, and may cost credits.",
+        "Ask the model that the person's own group of computers runs together: free, and nothing reaches other people. " +
+        "With `model` it asks a shared group the person belongs to, or a group someone else offers (bitpull_groups action list_group_models): those computers read the question, and it may cost credits. " +
+        "Returns the answer, the model that gave it and the credits charged. With no group running, or no answer within waitMinutes, it returns an error that says what to do. It sees only what you write here: no files, no earlier questions. " +
+        "For a model on a single computer use ask_open_model; for Claude, GPT or Gemini ask_ai_model.",
       inputSchema: {
         prompt: z.string().min(1).describe("The whole request, with everything the model needs to know"),
         system: z.string().optional().describe("Instructions on how to answer (role, format, language)"),
@@ -682,9 +708,11 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     "job_status",
     {
       description:
-        "Status and result of a job started with run_job: outcome (waiting, running, succeeded, failed) and the problem in plain words; while it waits, why (what each of your computers lacks); while it runs, on which computer, its phase (pulling_image, running, sending_results), when it last reported and its last output lines. With outputFolder, a finished job's result files are saved there (made if missing, inside an authorised folder).",
-      inputSchema: { jobId: z.string().uuid().describe("The id run_job returned"), outputFolder: z.string().optional().describe("Save the finished job's result files here") },
-      annotations: { readOnlyHint: true },
+        "Status and result of a job started with run_job. Returns its outcome (waiting, running, succeeded, failed) and any problem in plain words; while it waits, why; while it runs, the computer, the phase (pulling_image, running, sending_results) and the last output lines; when it ends, the output and the list of result files. " +
+        "Free. While the job is not finished call it again after some seconds, less often for long jobs. It changes nothing unless outputFolder is given: then a finished job's files are saved there. To stop a job use bitpull_jobs action cancel_job.",
+      inputSchema: { jobId: z.string().uuid().describe("The id run_job returned"), outputFolder: z.string().optional().describe("Save the finished job's result files in this folder (absolute path inside an authorised folder; made if missing)") },
+      // Not read-only: with outputFolder it writes files.
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
     ({ jobId, outputFolder }) => run(() => jobStatus(ctx, jobId, outputFolder)),
   );
@@ -775,6 +803,14 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
     "account",
     { title: "BitPull: account and credits", description: "Which BitPull account this computer uses, its plan and its credits." },
     () => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text: "Which BitPull account is this computer using? Use bitpull_status and my_balance and tell me the account, the plan and the credits in a few words." } }] }),
+  );
+
+  // Short documents a person or an AI can attach to a conversation (MCP resources): no account, no network, no personal data.
+  const doc = (name: string, uri: string, title: string, description: string, body: () => string) =>
+    server.registerResource(name, uri, { title, description, mimeType: "text/markdown" }, async () => ({ contents: [{ uri, mimeType: "text/markdown", text: body() }] }));
+  doc("guide", "bitpull://guide", "BitPull: quick guide", "What BitPull does, how its tools are organised and where the full guide is.", () => `# BitPull: quick guide\n\n${MCP_INSTRUCTIONS}\n`);
+  doc("actions", "bitpull://actions", "BitPull: every tool and action", "The tools that stand alone, and the actions of each grouped tool.", () =>
+    ["# BitPull: every tool and action", "", `Tools that stand alone: ${MCP_STANDALONE.map((t) => `\`${t}\``).join(", ")}.`, ...MCP_GROUPS.flatMap((g) => ["", `## ${g.tool}`, "", g.about, "", ...g.old.map((o) => `- ${actionOf(o)}`)]), ""].join("\n"),
   );
 
   def(
@@ -980,6 +1016,25 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
       }),
   );
 
+  def(
+    "bitpull_find_code",
+    {
+      description: "Find where a project does something, by meaning and not by words (\"where the login form is checked\"): the files and lines, with the first lines of each piece. Free: the index is made and kept on this computer. The first time on a large project it can take some minutes.",
+      inputSchema: {
+        folder: z.string().min(1).max(1000).describe("Absolute path of a project's folder authorised in BitPull"),
+        query: z.string().min(2).max(500).describe("What the code does, in plain words"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ folder, query }) =>
+      run(async () => {
+        const root = await authorisedFolder(ctx.config, folder);
+        if (!root) throw new ToolError("This folder is not authorised in BitPull: the person adds it in the app, or asks for it with bitpull_setup action authorize_folder.");
+        const hits = await codeIndex(root, ctx.config.ollamaUrl).search(query, 10);
+        return { results: await Promise.all(hits.map(async (h) => ({ file: h.path, lines: `${h.start}-${h.end}`, starts: ((await readTextFile(join(root, h.path), 2_000_000).catch(() => null)) ?? "").split("\n").slice(h.start - 1, h.start + 2).map((l) => l.slice(0, 160)).join("\n") }))), ...(hits.length ? {} : { note: "Nothing found: the project has no code files the index reads." }) };
+      }),
+  );
+
   // ---- place every tool: the common ones alone, the rest grouped by domain with an `action` ----------
   const placed = new Set<string>();
   const take = (name: string) => {
@@ -1017,12 +1072,14 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
       {
         description: [
           group.about,
-          "Actions:",
-          ...entries.map((e) => `- ${e.action}: ${e.def.description.length <= 200 ? e.def.description : firstSentence(e.def.description)}${approvalNote(e.gated)}`),
+          "Actions, with the parameters each takes (? = optional; leave out the others):",
+          ...entries.map((e) => `- ${e.action}${signature(e.def.inputSchema)}: ${ACTION_LINES[e.old] ?? (e.def.description.length <= 200 ? e.def.description : firstSentence(e.def.description))}${approvalNote(e.gated)}`),
+          ...(GROUP_RETURNS[group.tool] ? [`Returns ${GROUP_RETURNS[group.tool]}`] : []),
+          ...(GROUP_INSTEAD[group.tool] ? [GROUP_INSTEAD[group.tool]!] : []),
           ...(group.notes ? [group.notes] : []),
           ...(gated ? [`A step marked for approval waits up to ${minutes} min for the person's click in the BitPull app: tell them first.`] : []),
         ].join("\n"),
-        inputSchema: { action: group.defaultAction ? actionParam.default(group.defaultAction) : actionParam, ...mergedShape(entries.map((e) => ({ action: e.action, shape: e.def.inputSchema }))) },
+        inputSchema: { action: group.defaultAction ? actionParam.default(group.defaultAction) : actionParam, ...mergedShape(entries.map((e) => ({ action: e.action, shape: e.def.inputSchema })), PARAM_WORDS[group.tool]) },
         annotations: hints.every((h) => h.readOnlyHint)
           ? { readOnlyHint: true, ...(hints.some((h) => h.openWorldHint) ? { openWorldHint: true } : {}) }
           : { destructiveHint: hints.some((h) => h.destructiveHint), ...(hints.some((h) => h.openWorldHint) ? { openWorldHint: true } : {}) },

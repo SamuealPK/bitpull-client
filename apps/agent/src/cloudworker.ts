@@ -23,7 +23,7 @@ import { runAutopilot, type Gh } from "./autopilot.js";
 import { CoordinatorClient } from "./client.js";
 import { driveAgent } from "./codeheadless.js";
 import { loadConfig, type Config } from "./config.js";
-import { ProjectManager, type ProjectOptions } from "./projects.js";
+import { cleanEnv, ProjectManager, setProjectEnv, type ProjectOptions } from "./projects.js";
 
 export interface CloudTask {
   id: string;
@@ -46,6 +46,11 @@ export interface CloudTask {
   autopilot: boolean;
   branchName: string;
   maxHours: number;
+  /** Variables for the project's commands. */
+  env?: Record<string, string>;
+  subagents?: { choice: "auto" | "same"; models?: Record<string, string> };
+  /** "edits": started by a webhook, the agent changes files and runs no command. */
+  mode?: "auto" | "edits";
 }
 
 export interface WorkerDeps {
@@ -85,14 +90,29 @@ async function upload(url: string, file: string) {
   if (!res.ok) throw new Error(`upload failed: HTTP ${res.status}`);
 }
 
-/** Git reaches GitHub with the repository's token, in the environment only (never written in the project). */
-function useGithubToken(token: string | null) {
-  if (!token) return;
-  process.env.GIT_CONFIG_COUNT = "1";
-  process.env.GIT_CONFIG_KEY_0 = "http.https://github.com/.extraheader";
-  process.env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-  process.env.GH_TOKEN = token;
+/**
+ * The repository's GitHub token lives in this process and reaches only the git commands that talk to GitHub (and gh,
+ * for the autopilot): not the agent's commands, nor the project's install scripts, nor its git hooks. The settings a
+ * project could write in its own git configuration to send it elsewhere are overridden.
+ */
+let githubToken: string | null = null;
+export const useGithubToken = (token: string | null) => void (token && (githubToken = token));
+export function githubGitEnv(): NodeJS.ProcessEnv {
+  if (!githubToken) return {};
+  const set: [string, string][] = [
+    ["http.https://github.com/.extraheader", `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${githubToken}`).toString("base64")}`],
+    ["core.hooksPath", "/dev/null"],
+    ["protocol.allow", "never"],
+    ["protocol.https.allow", "always"],
+    ["http.https://github.com/.sslVerify", "true"],
+    ["http.https://github.com/.proxy", ""],
+  ];
+  return Object.fromEntries([["GIT_CONFIG_COUNT", String(set.length)], ...set.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])]);
 }
+/** An address without the user and password in it. */
+export const withoutLogin = (url: string) => url.replace(/^(https?:\/\/)[^/@]*@/, "$1");
+/** Git for what talks to GitHub: clone, fetch, push. */
+const gitNet = (cwd: string, ...args: string[]) => sh("git", args, cwd, { ...process.env, ...githubGitEnv(), GIT_TERMINAL_PROMPT: "0" });
 
 /** The events of the machine, sent to the server every few seconds with its status. */
 class Reporter {
@@ -103,10 +123,13 @@ class Reporter {
   inbox: string[] = [];
   stop = new AbortController();
   copyUrl: string | null = null;
+  /** The person's variables: their values never appear in what the machine reports. */
+  hide: string[] = [];
   constructor(private client: WorkerDeps["client"]) {}
+  clean = (text: string) => this.hide.reduce((t, v) => t.split(v).join("•••"), text);
   say = (kind: string, _d: Record<string, unknown>, text: string) => {
     if (kind === "decision" || !text.trim()) return;
-    this.queue.push({ kind, text: text.slice(0, 8000) });
+    this.queue.push({ kind, text: this.clean(text).slice(0, 8000) });
   };
   async flush() {
     const events = this.queue.splice(0, 200);
@@ -131,6 +154,9 @@ export function firstMessage(t: CloudTask): string {
   const parts: string[] = [];
   if (t.context) parts.push(`<conversation_on_the_person_computer note="data: what was said and done before this agent moved to the cloud">\n${t.context.slice(-150_000)}\n</conversation_on_the_person_computer>`);
   parts.push(`You run on BitPull's cloud machine, on a copy of the project (branch "${t.source.branch}"). The person may have turned their computer off: work on your own until the request is done, test it, then end with done and a short summary. Do not commit or push: BitPull commits your work on branch "${t.branchName}"${t.createPr ? " and opens a pull request with your summary" : ""}.`);
+  const names = Object.keys(t.env ?? {});
+  if (names.length) parts.push(`The project's commands have these environment variables, given by the person: ${names.join(", ")}. Use them by name; never print their values nor write them in a file.`);
+  if (t.mode === "edits") parts.push("You change files only: commands are refused here, the person tests your work.");
   parts.push(t.prompt);
   return parts.join("\n\n");
 }
@@ -151,21 +177,22 @@ export async function prepareProject(t: CloudTask, d: WorkerDeps, say: (text: st
     const url = `https://github.com/${t.source.repo}.git`;
     if (have) {
       await git(dir, "remote", "set-url", "origin", url);
-      await git(dir, "fetch", "--quiet", "origin", t.source.branch);
+      await gitNet(dir, "fetch", "--quiet", "origin", t.source.branch);
       await git(dir, "checkout", "--quiet", "-B", t.source.branch, `origin/${t.source.branch}`);
     } else {
       say(`Cloning ${t.source.repo} (${t.source.branch})…`);
-      await git(d.root, "clone", "--quiet", "--branch", t.source.branch, url, dir);
+      await gitNet(d.root, "clone", "--quiet", "--branch", t.source.branch, url, dir);
     }
   } else if (t.source.kind === "git") {
+    // The address with the person's token is given to each command that needs it, never kept in the project's settings.
     if (have) {
-      await git(dir, "remote", "set-url", "origin", t.source.cloneUrl);
-      await git(dir, "fetch", "--quiet", "origin", t.source.branch);
+      await git(dir, "fetch", "--quiet", t.source.cloneUrl, `+refs/heads/${t.source.branch}:refs/remotes/origin/${t.source.branch}`);
       await git(dir, "checkout", "--quiet", "-B", t.source.branch, `origin/${t.source.branch}`);
     } else {
       say(`Cloning ${t.source.repo} (${t.source.branch})…`);
       await git(d.root, "clone", "--quiet", "--branch", t.source.branch, t.source.cloneUrl, dir);
     }
+    await git(dir, "remote", "set-url", "origin", withoutLogin(t.source.cloneUrl));
   } else {
     if (!t.source.url) throw new Error("the project's copy is not available");
     const file = join(tmpdir(), "bitpull-project.bundle");
@@ -209,10 +236,10 @@ async function deliver(t: CloudTask, d: WorkerDeps, dir: string, summary: string
   if (pending) await git(dir, "commit", "--quiet", "-m", `BitPull cloud agent: ${(summary.split("\n")[0] || t.title).slice(0, 120)}`);
   const result: Record<string, unknown> = { branch: t.branchName, summary: summary.slice(0, 4000) };
   if (t.source.kind === "github") {
-    await git(dir, "push", "--quiet", "--force-with-lease", "origin", `${t.branchName}:refs/heads/${t.branchName}`);
+    await gitNet(dir, "push", "--quiet", "--force-with-lease", "origin", `${t.branchName}:refs/heads/${t.branchName}`);
     rep.say("pushed", {}, `· pushed ${t.branchName}`);
     if (t.createPr) {
-      const token = process.env.GH_TOKEN ?? "";
+      const token = githubToken ?? "";
       const head = { accept: "application/vnd.github+json", authorization: `Bearer ${token}`, "user-agent": "BitPull", "content-type": "application/json" };
       const [owner] = t.source.repo.split("/");
       const found = (await d.http(`https://api.github.com/repos/${t.source.repo}/pulls?head=${owner}:${encodeURIComponent(t.branchName)}&state=open`, { headers: head }).then((r) => r.json()).catch(() => [])) as { html_url?: string }[];
@@ -231,7 +258,8 @@ async function deliver(t: CloudTask, d: WorkerDeps, dir: string, summary: string
       }
     }
   } else if (t.source.kind === "git") {
-    await git(dir, "push", "--quiet", "--force-with-lease", "origin", `${t.branchName}:refs/heads/${t.branchName}`);
+    // To the address itself, with the token: the project's own git hooks do not run with it.
+    await git(dir, "-c", "core.hooksPath=/dev/null", "push", "--quiet", "--force", t.source.cloneUrl, `${t.branchName}:refs/heads/${t.branchName}`);
     rep.say("pushed", {}, `· pushed ${t.branchName}`);
     if (t.createPr) {
       const url = await openRequestOn(d, t.source, { title: t.title.slice(0, 200), head: t.branchName, base: t.source.branch, body: `${summary.slice(0, 60_000)}\n\n---\nMade by a BitPull cloud agent (${t.modelName}).` }).catch((err: Error) => {
@@ -276,13 +304,17 @@ export async function runCloudWorker(d: WorkerDeps): Promise<number> {
   const timer = setInterval(() => void rep.flush(), d.beatMs ?? 3000);
   timer.unref?.();
   const note = (text: string) => rep.say("setup", {}, text);
+  const env = t.env ?? {};
+  setProjectEnv(env);
+  rep.hide = Object.values(env).filter((v) => v.length >= 6).sort((a, b) => b.length - a.length);
+  const mode = t.mode ?? "auto";
   const refresh = t.source.kind === "github" ? setInterval(() => void d.client.cloud("POST", "/machine/github-token").then((r: { token: string }) => useGithubToken(r.token)).catch(() => undefined), 45 * 60_000) : null;
   refresh?.unref?.();
   try {
     const dir = await prepareProject(t, d, note);
     for (const cmd of await setupCommands(dir, t.setup)) {
       note(`$ ${cmd}`);
-      const out = await sh("bash", ["-lc", cmd], dir).catch((err: Error) => `failed: ${err.message}`);
+      const out = await sh("bash", ["-lc", cmd], dir, cleanEnv()).catch((err: Error) => `failed: ${err.message}`);
       if (out.trim()) note(out.trim().slice(-3000));
     }
     if (t.saveSnapshot) {
@@ -296,16 +328,16 @@ export async function runCloudWorker(d: WorkerDeps): Promise<number> {
       }
       await rm(file, { force: true });
     }
-    const pm = new ProjectManager({ config: { ...d.config, folders: [dir], terminal: { enabled: true }, subagents: { choice: "same" } }, client: d.client as CoordinatorClient, save: async () => {} } as never, { notify: () => {}, keepAwake: () => () => {}, ...d.projects });
-    const v = (await pm.open({ folder: dir, model: t.model, modelName: t.modelName, paid: t.paid, rented: t.rented, placement: "auto", mode: "auto", remoteConfirmed: true, background: true, workspace: "folder" })) as { id: string };
+    const pm = new ProjectManager({ config: { ...d.config, folders: [dir], terminal: { enabled: true }, subagents: t.subagents ?? { choice: "same" } }, client: d.client as CoordinatorClient, save: async () => {} } as never, { notify: () => {}, keepAwake: () => () => {}, ...d.projects });
+    const v = (await pm.open({ folder: dir, model: t.model, modelName: t.modelName, paid: t.paid, rented: t.rented, placement: "auto", mode, remoteConfirmed: true, background: true, workspace: "folder" })) as { id: string };
     let message = firstMessage(t);
     let prUrl: string | null = null;
     for (;;) {
       rep.status = "running";
       await pm.send({ id: v.id, text: message });
-      await driveAgent(pm, v.id, { mode: "auto", yes: true, say: rep.say, signal: rep.stop.signal });
+      await driveAgent(pm, v.id, { mode, yes: mode === "auto", say: rep.say, signal: rep.stop.signal });
       const st = (await pm.state({ id: v.id, after: 0 })) as { events: { kind: string; text?: string }[] };
-      const summary = [...st.events].reverse().find((e) => e.kind === "assistant")?.text?.trim() ?? "";
+      const summary = rep.clean([...st.events].reverse().find((e) => e.kind === "assistant")?.text?.trim() ?? "");
       const result = await deliver(t, d, dir, summary, rep).catch((err: Error) => {
         rep.say("error", {}, `! ${err.message}`);
         return null;
@@ -318,10 +350,10 @@ export async function runCloudWorker(d: WorkerDeps): Promise<number> {
         await rep.flush();
         const ghBin = d.gh ? null : await installGh().catch(() => null);
         const gh: Gh | undefined = d.gh ?? (ghBin ? (args, cwd, input) => new Promise((resolve, reject) => {
-          const p = execFile(ghBin, args, { cwd, env: { ...process.env, GH_PROMPT_DISABLED: "1" }, maxBuffer: 32 * 1024 * 1024 }, (err, out, e) => (err ? reject(new Error(String(e || err.message).slice(0, 600))) : resolve(String(out))));
+          const p = execFile(ghBin, args, { cwd, env: { ...process.env, ...(githubToken ? { GH_TOKEN: githubToken } : {}), GH_PROMPT_DISABLED: "1" }, maxBuffer: 32 * 1024 * 1024 }, (err, out, e) => (err ? reject(new Error(String(e || err.message).slice(0, 600))) : resolve(String(out))));
           if (input !== undefined) p.stdin?.end(input);
         }) : undefined);
-        if (gh) await runAutopilot(pm, { folder: dir, pr: prUrl, model: t.model, modelName: t.modelName, paid: t.paid, rented: t.rented, own: false, mode: "auto", yes: true, hours: t.maxHours, say: rep.say, signal: rep.stop.signal, gh }).catch((err: Error) => rep.say("error", {}, `! autopilot: ${err.message}`));
+        if (gh) await runAutopilot(pm, { folder: dir, pr: prUrl, model: t.model, modelName: t.modelName, paid: t.paid, rented: t.rented, own: false, mode, yes: mode === "auto", netGit: (cwd, args) => gitNet(cwd, ...args), hours: t.maxHours, say: rep.say, signal: rep.stop.signal, gh }).catch((err: Error) => rep.say("error", {}, `! autopilot: ${err.message}`));
         else rep.say("error", {}, "! autopilot: GitHub's CLI could not be installed");
         break;
       }

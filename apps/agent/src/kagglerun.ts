@@ -2,8 +2,8 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute } from "node:path";
 import { z } from "zod";
 import { authorisedFolder, type Config } from "./config.js";
-import { startKaggle, startReadyMade, type KaggleInput } from "./kaggle.js";
-import { ToolError } from "./tools.js";
+import { kaggleAllowed, startKaggle, startReadyMade, type KaggleInput } from "./kaggle.js";
+import { ToolError, type AgentContext } from "./tools.js";
 
 /** What the page, the assistants and "bitpull kaggle" may ask to run on the person's Kaggle account. */
 export const KaggleAsk = z
@@ -18,13 +18,16 @@ export const KaggleAsk = z
     files: z.array(z.string().max(4000)).max(200).optional().describe("Input files of this computer, in authorised folders (absolute paths)"),
     packages: z.array(z.string().max(120)).max(30).optional().describe("script: pip packages to install first (PyTorch, transformers, pandas and others are already there)"),
     accelerator: z.enum(["gpu", "tpu", "cpu"]).optional().describe("script: gpu (2 NVIDIA T4, default), tpu, or cpu, which uses no free GPU hours"),
+    internet: z.boolean().optional().describe("script: internet inside the run. By default only when the code or its packages need it; say false to be sure nothing leaves Kaggle, true if the script downloads something BitPull did not notice"),
     maxHours: z.number().min(0.1).max(12).optional().describe("Stop it after this many hours (12 at most)"),
   })
   .strict();
 
 const Uploads = z.array(z.object({ name: z.string().min(1).max(300), data: z.string() })).max(200).optional();
 
-export async function kaggleRun(cfg: Config, body: Record<string, unknown>) {
+export async function kaggleRun(ctx: Pick<AgentContext, "config" | "client">, body: Record<string, unknown>) {
+  await kaggleAllowed(ctx);
+  const cfg = ctx.config;
   // `uploads`: files the person picked in the page, with their content.
   const { uploads, ...rest } = body;
   const o = KaggleAsk.parse(rest);
@@ -32,7 +35,7 @@ export async function kaggleRun(cfg: Config, body: Record<string, unknown>) {
   for (const p of o.files ?? []) inputs.push({ name: basename(p), path: await ownFile(cfg, p) });
   if (o.kind !== "script") return startReadyMade({ kind: o.kind, text: o.text, system: o.system, model: o.model, inputs, title: o.title });
   const code = o.code ?? (o.script ? await readFile(await ownFile(cfg, o.script), "utf8") : "");
-  return startKaggle({ kind: "script", title: o.title ?? (o.script ? basename(o.script) : "script"), code, inputs, packages: o.packages, accelerator: o.accelerator, maxHours: o.maxHours });
+  return startKaggle({ kind: "script", title: o.title ?? (o.script ? basename(o.script) : "script"), code, inputs, packages: o.packages, internet: o.internet, accelerator: o.accelerator, maxHours: o.maxHours });
 }
 
 /** A file in a folder the person authorised, like for every file BitPull sends anywhere; links are followed first. */

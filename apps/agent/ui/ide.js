@@ -135,6 +135,7 @@
   function explain(err) {
     const m = String((err && err.message) || err).replace(/^Error:\s*/, "");
     for (const p of ["ide.err.", "pj.err.", "ver.err."]) if (dict[p + m] !== undefined || fallback[p + m] !== undefined) return t(p + m);
+    { const bz = /\b(business_[a-z_]+|project_company_asks)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); }
     // "code: details": the code in words, then the details as they came.
     const code = m.split(":")[0];
     if (code !== m && (dict[`ide.err.${code}`] !== undefined || fallback[`ide.err.${code}`] !== undefined)) return `${t(`ide.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;
@@ -772,6 +773,7 @@
     setupCompletion();
     setupNextEdit();
     applyKeybindings();
+    applyUserSnippets();
     setupLsp();
     // The system's change counts only when "as the system" is chosen (handled with the icons, below).
     // The editors follow their boxes: one observer, not a timer per editor.
@@ -1338,12 +1340,13 @@
       clear(body).append(el("p", { class: "muted small", text: t("ide.import.reading") }));
       try { pv = await api("/api/ide/import/preview", { editor: chosen }); } catch (err) { clear(body).append(el("p", { text: explain(err) })); return; }
       const nOpts = Object.keys(pv.options).length;
-      something = nOpts > 0 || !!pv.colorTheme || !!pv.iconTheme || pv.keybindings.length > 0 || pv.extensions.length > 0;
+      something = nOpts > 0 || !!pv.colorTheme || !!pv.iconTheme || pv.keybindings.length > 0 || pv.snippets.length > 0 || pv.extensions.length > 0;
       clear(body).append(
         line("options", t("ide.import.options", { n: nOpts }), nOpts > 0),
         line("theme", t("ide.import.theme", { name: pv.colorTheme }), !!pv.colorTheme),
         line("icons", t("ide.import.icons", { name: pv.iconTheme }), !!pv.iconTheme),
         line("keys", t("ide.import.keys", { n: pv.keybindings.length }), pv.keybindings.length > 0),
+        line("snippets", t("ide.import.snippets", { n: pv.snippets.length }), pv.snippets.length > 0),
         line("ext", t("ide.import.ext", { n: pv.extensions.length }), pv.extensions.length > 0),
         pv.extensions.length ? el("p", { class: "muted small", text: pv.extensions.map((x) => x.name).join(", ") }) : "",
         el("p", { class: "muted small", text: t("ide.import.notes", { n: pv.skipped }) }),
@@ -1364,6 +1367,7 @@
       done.push(t("ide.import.done.options"));
     }
     if (boxes.keys?.checked && pv.keybindings.length) { store.set("keybindings", pv.keybindings); applyKeybindings(); done.push(t("ide.import.done.keys")); }
+    if (boxes.snippets?.checked && pv.snippets.length) { store.set("snippets", pv.snippets); applyUserSnippets(); done.push(t("ide.import.done.snippets", { n: pv.snippets.length })); }
     if (boxes.ext?.checked && pv.extensions.length) {
       let ok = 0;
       for (const [i, x] of pv.extensions.entries()) {
@@ -2330,7 +2334,7 @@
   // The page itself (preview-inject.js) draws the marks; the list lives here and goes to the agent in one go.
   const PG_KEYS = ["kind.image", "kind.button", "kind.link", "kind.title", "kind.field", "kind.form", "kind.menu", "kind.text", "kind.section", "kind.area",
     "k.change", "k.remove", "k.add", "k.move", "ph.change", "ph.remove", "ph.add", "ok", "cancel", "edittext", "parent", "texthint", "done", "movehint", "sendnow",
-    "tb.drag", "tb.text", "tb.remove", "tb.parent", "tb.child", "tb.ask", "tb.close", "resize", "draghint", "help", "helpclose",
+    "tb.drag", "tb.text", "tb.image", "tb.remove", "tb.parent", "tb.child", "tb.ask", "tb.close", "resize", "draghint", "help", "helpclose",
     "draw.pen", "draw.arrow", "draw.box", "draw.color", "draw.undo", "draw.hint", "draw.note", "draw.next", "draw.move"];
   const marks = [];
   let marksCount = 0;
@@ -2357,6 +2361,7 @@
       return t(m.where === "before" ? "ide.pv.mk.moveabove" : "ide.pv.mk.movebelow", { what, dest });
     }
     if (m.kind === "resize" && m.size) return t("ide.pv.mk.resizeline", { what, w: m.size.w, h: m.size.h });
+    if (m.kind === "image") return t("ide.pv.mk.imageline", { what, file: m.file });
     return m.kind === "text" ? t("ide.pv.mk.textline", { old: m.old.slice(0, 80), new: m.new.slice(0, 80) }) : `${what}${m.note ? ` — ${m.note}` : ""}`;
   }
   function drawMarks(msg) {
@@ -2392,6 +2397,7 @@
       const where = g.kind === "area"
         ? [`   area: ${g.area}`, g.heading ? `   near the heading: "${g.heading}"` : "", ...(g.inside || []).map((x) => `   contains: ${x}`)]
         : [`   element: ${g.html}`, `   where: ${g.path}${g.heading ? `, near the heading "${g.heading}"` : ""}`, g.src ? `   image file: ${g.src}` : "",
+            ...(m.kind === "image" ? [`   show this picture instead, already in the project: ${m.file}`] : []),
             ...(m.kind === "resize" && m.size ? [`   new size on the screen: about ${m.size.w} × ${m.size.h} px (it was ${m.size.w0} × ${m.size.h0}); keep it working on phones too`] : []),
             ...(m.kind === "move" && m.dest ? [`   move it ${m.where === "before" ? "just above" : "just below"} this element: ${m.dest.html}`, `   that element is at: ${m.dest.path}${m.dest.heading ? `, near the heading "${m.dest.heading}"` : ""}`] : [])];
       return [head, `   page: ${m.url}`, ...where].filter(Boolean).join("\n");
@@ -2412,6 +2418,28 @@
       drawMarks("");
       // "Send to the AI now": this one (with the others in the list) goes to the agent at once.
       if (d.now) sendMarks();
+      return;
+    }
+    if (d.type === "image" && d.file instanceof File) {
+      // Another picture: it goes into the project, and its name into the code when the old one is used once.
+      if (!folder) return;
+      if (!/\.(png|jpe?g|gif|webp|avif|svg)$/i.test(d.file.name)) return drawMarks(t("ide.pv.mk.imagebad"));
+      drawMarks(t("ide.pv.mk.imageup"));
+      const src = String(d.src || "");
+      let file;
+      try {
+        file = await uploadFile(d.file, (await api("/api/ws/image-place", { folder, src })).dir);
+        refreshTree();
+        const r = d.many ? { applied: false } : await api("/api/ws/replace-image", { folder, src, path: file });
+        if (r.applied) {
+          drawMarks(t("ide.pv.mk.imagedone", { file: r.file }));
+          for (const tab of tabs) if (tab.path === r.file && !isDirty(tab)) reloadTab(tab).catch(() => {});
+          return;
+        }
+      } catch (err) { if (!file) return drawMarks(explain(err)); }
+      marksCount += 1;
+      marks.push({ id: `i${Date.now()}`, n: marks.length + 1, kind: "image", file, url: d.url, target: d.target });
+      drawMarks(t("ide.pv.mk.imageai"));
       return;
     }
     if (d.type === "text") {
@@ -2908,6 +2936,7 @@
       el("span", { class: "muted small", text: `${acc[site.hosting.provider].name} · ${new Date(site.hosting.at).toLocaleString()}` }),
       el("button", { class: "ghost", text: t("ver.open"), "data-tip": "tip.ver.open", onclick: () => closeThen(() => openVersions(site.hosting)) }),
       el("button", { class: "ghost", text: t("stats.open"), "data-tip": "tip.stats.open", onclick: () => closeThen(() => openStats()) }),
+      site.hosting.provider === "bitpull" && info.server && !info.machine ? el("button", { class: "ghost", text: t("ide.pub.backend"), "data-tip": "tip.ide.pub.backend", onclick: () => api("/api/open", { url: `https://bitpull.cloud/app?site=${encodeURIComponent(site.hosting.name)}` }).catch((err) => output(explain(err))) }) : null,
       site.hosting.provider === "bitpull" ? el("button", { class: "ghost", text: t("ide.pub.unpublish"), "data-tip": "tip.ide.pub.unpublish", onclick: () => closeThen(async () => {
         if (!(await confirmBox(t("ide.pub.unpublish"), t("ide.pub.unpublish.ask", { url: site.hosting.url }), t("ide.pub.unpublish"), true))) return;
         try { await api("/api/hosting/remove", { folder }); output(t("ide.pub.unpublished")); } catch (err) { output(explain(err)); }
@@ -2978,13 +3007,10 @@
     if (after) { await after(); return openPublish(); }
     if (!go) return;
     if (go === "bitpull" && !acc.bitpull.connected) return output(t("ide.pub.bitpull.login"));
-    // A PHP site runs on a machine BitPull rents: the person sees the price and says yes first.
-    if (info.server === "php") {
+    // An app with its own server runs on a machine BitPull rents: the person sees the price and says yes first.
+    if (info.machine) {
       if (go !== "bitpull") return output(t("ide.err.backend_needs_bitpull_hosting"));
-      try {
-        const q = await api("/api/sites/machine-quote", {});
-        if (!(await confirmBox(t("php.title"), t("php.price", { hour: q.creditsPerHour, month: q.creditsPerMonth, have: Math.floor(q.paidCredits) }), t("ide.pub.go")))) return;
-      } catch (err) { return output(explain(err)); }
+      try { if (!(await machineYes())) return; } catch (err) { return output(explain(err)); }
     }
     // Vercel's free Hobby plan is for personal, non-commercial use only: asked once per site, before the first publish there.
     if (go === "vercel" && !(site.hosting && site.hosting.provider === "vercel") && localStorage.getItem(`bp.vercel.ok.${folder}`) !== "1") {
@@ -3003,6 +3029,10 @@
     return el("ul", { class: "sec-list" }, ...findings.map((f) => el("li", { class: f.level === "block" ? "warn" : "muted" },
       el("strong", { text: `${f.level === "block" ? "✗" : "!"} ${t(`sec.${f.code}`) !== `sec.${f.code}` ? t(`sec.${f.code}`) : f.code}` }),
       el("span", { class: "muted small", text: `${f.file ? ` ${f.file}${f.line ? `:${f.line}` : ""}` : ""}${f.detail ? ` (${f.detail})` : ""}` }))));
+  }
+  async function machineYes() {
+    const q = await api("/api/sites/machine-quote", {});
+    return confirmBox(t("php.title"), t("php.price", { hour: q.creditsPerHour, month: q.creditsPerMonth, have: Math.floor(q.paidCredits) }), t("ide.pub.go"));
   }
   async function runPublish(folder, go, plog, result, force) {
     clear(result);
@@ -3037,7 +3067,17 @@
             el("button", { text: t("ide.pub.plans"), "data-tip": "tip.ide.pub.plans", onclick: () => api("/api/open", { url: "https://bitpull.cloud/pricing" }).catch(() => {}) }));
           output(t("ide.pub.expires", { date: when }));
         }
-      } else result.append(el("p", { class: "small warn", text: explain(job.error || "") }));
+      } else {
+        result.append(el("p", { class: "small warn", text: explain(job.error || "") }));
+        // A server, not a set of pages: on BitPull it can have a machine of its own.
+        if (go === "bitpull" && /^(needs_server_hosting|no_index_html)/.test(job.error || "")) result.append(el("button", { text: t("ide.pub.machine"), "data-tip": "tip.ide.pub.machine", onclick: async () => {
+          try {
+            await api("/api/sites/machine-use", { folder });
+            $("modal-buttons").lastChild.click();
+            openPublish();
+          } catch (err) { result.append(el("p", { class: "small warn", text: explain(err) })); }
+        } }));
+      }
     } catch (err) { result.append(el("p", { class: "small warn", text: explain(err) })); }
   }
   $("publish-btn").addEventListener("click", openPublish);
@@ -3523,8 +3563,16 @@
       if (!m) return;
       const name = await askText(t("ide.hook.name"), t("ide.hook.name.ph"), `${a.name}`);
       if (!name) return;
+      // On BitPull's cloud it also starts with this computer off: asked only where cloud agents exist and the model can go there.
+      let onCloud = false;
+      const quote = m.placement === "mine" ? null : await api("/api/cloud/quote", {}).catch(() => null);
+      if (quote?.available && quote.github.installations.length) {
+        const where = await modal(t("ide.hook.where"), [el("p", { text: t("ide.hook.where.text", { n: quote.creditsPerHour }) })], [{ label: t("ide.hook.where.here"), ghost: true, value: "here" }, { label: t("ide.hook.where.cloud"), value: "cloud" }]);
+        if (!where) return;
+        onCloud = where === "cloud";
+      }
       try {
-        const r = await api("/api/hooks/new", { folder, agent: a.name, name, ...m });
+        const r = await api("/api/hooks/new", { folder, agent: a.name, name, ...m, ...(onCloud ? { cloud: true } : {}) });
         // Each call must be signed (2026-12-07): GitHub and Jira with this secret, Slack and Linear with their own.
         const service = el("input", { type: "text", class: "grow", placeholder: t("ide.hook.service.ph"), autocomplete: "off" });
         await modal(t("ide.hook.ready"), [el("p", { text: t("ide.hook.ready.text") }), el("pre", { class: "qc-pre small", text: r.url }),
@@ -3533,7 +3581,7 @@
             el("button", { type: "button", class: "ghost small", text: t("ide.hook.signing.copy"), "data-tip": "tip.ide.hook.signing.copy", onclick: () => navigator.clipboard.writeText(r.signingSecret).then(() => output(t("ide.hook.copied")), () => {}) }),
             el("p", { class: "muted small", text: t("ide.hook.service") }),
             el("div", { class: "row" }, service, el("button", { type: "button", class: "ghost small", text: t("ide.hook.service.save"), "data-tip": "tip.ide.hook.service.save", onclick: async () => {
-              try { await api("/api/hooks/service-secret", { id: r.id, secret: service.value }); output(t("ide.hook.service.saved")); } catch (err) { output(explain(err)); }
+              try { await api("/api/hooks/service-secret", { id: r.id, secret: service.value }); output(t("ide.hook.service.saved")); } catch (err) { output(cloudErr(err)); }
             } }))] : []),
           el("p", { class: "muted small", text: t("ide.hook.github") }), el("p", { class: "muted small", text: t("ide.hook.slack") }), el("p", { class: "muted small", text: t("ide.hook.tickets") }), el("p", { class: "muted small", text: t("ide.hook.reply") }), el("p", { class: "muted small", text: t("ide.hook.safety") })],
           [{ label: t("ide.ok"), value: null }]);
@@ -3600,13 +3648,14 @@
     const snap = el("select", { "aria-label": t("cloud.snapshot") }, el("option", { value: "", text: t("cloud.snapshot.none") }), ...quote.snapshots.filter((s) => s.ready).map((s) => el("option", { value: s.id, text: `${s.name} (${s.repo})` })));
     const saveSnap = el("input", { type: "text", placeholder: t("cloud.snapshot.save"), "aria-label": t("cloud.snapshot.save") });
     const setup = el("input", { type: "text", placeholder: t("cloud.setup"), "aria-label": t("cloud.setup") });
+    const env = el("textarea", { rows: 2, placeholder: t("cloud.env"), "aria-label": t("cloud.env"), "data-tip": "tip.cloud.env", autocomplete: "off", spellcheck: "false" });
     const gh = quote.github.configured && !quote.github.installations.length ? el("p", { class: "small" }, t("cloud.github.connect"), " ", el("button", { class: "ghost", "data-tip": "tip.cloud.github", text: t("cloud.github.button"), onclick: async () => { const g = await api("/api/cloud/github", {}).catch(() => null); if (g?.installUrl) window.open(g.installUrl, "_blank"); } })) : null;
     const choice = await modal(from ? t("cloud.handoff") : t("cloud.new"), [
       el("p", { class: "muted small", text: t("cloud.new.hint", { n: quote.creditsPerHour }) }), prompt,
       el("label", { class: "small" }, `${t("cloud.from")} `, src), gh,
       el("label", { class: "small", "data-tip": "tip.cloud.pr" }, pr, ` ${t("cloud.pr")}`),
       el("label", { class: "small", "data-tip": "tip.cloud.autopilot" }, auto, ` ${t("cloud.autopilot")}`),
-      el("label", { class: "small" }, `${t("cloud.snapshot")} `, snap), saveSnap, setup,
+      el("label", { class: "small" }, `${t("cloud.snapshot")} `, snap), saveSnap, setup, env,
     ], [{ label: t("pj.no"), ghost: true, value: null }, { label: t("cloud.start"), value: "go" }]);
     if (choice !== "go" || !prompt.value.trim()) return;
     const m = await modelForOneAnswer();
@@ -3616,7 +3665,7 @@
       const r = await api("/api/cloud/start", {
         folder, prompt: prompt.value.trim(), from: src.value, model: m.model, paid: m.paid, rented: m.rented,
         createPr: src.value === "github" && pr.checked, autopilot: src.value === "github" && pr.checked && auto.checked,
-        ...(snap.value ? { snapshotId: snap.value } : {}), ...(saveSnap.value.trim() ? { saveSnapshot: saveSnap.value.trim() } : {}), ...(setup.value.trim() ? { setup: setup.value.trim() } : {}),
+        ...(snap.value ? { snapshotId: snap.value } : {}), ...(saveSnap.value.trim() ? { saveSnapshot: saveSnap.value.trim() } : {}), ...(setup.value.trim() ? { setup: setup.value.trim() } : {}), ...(env.value.trim() ? { env: env.value } : {}),
         ...(from ? { session: from.id } : {}),
       });
       cloudView(r.id);
@@ -4017,12 +4066,12 @@
   let docsKnown = null;
   async function specialMentions(q) {
     if (docsKnown === null) { try { docsKnown = (await api("/api/projects/docs")).docs || []; } catch { docsKnown = []; } }
-    const all = ["git", "web", ...docsKnown.map((d) => `docs:${d.name}`)];
+    const all = ["git", "pr", "web", ...docsKnown.map((d) => `docs:${d.name}`)];
     const ql = q.toLowerCase();
     return all.filter((x) => !ql || x.startsWith(ql) || (ql.startsWith("doc") && x.startsWith("docs:")));
   }
-  const SPECIAL_ICON = { git: "git", web: "browser", docs: "book" };
-  const mentionHint = (p) => (p === "git" ? t("ide.ctx.git") : p === "web" ? t("ide.ctx.web") : p.startsWith("docs:") ? t("ide.ctx.docs") : "");
+  const SPECIAL_ICON = { git: "git", pr: "git", web: "browser", docs: "book" };
+  const mentionHint = (p) => (p === "git" ? t("ide.ctx.git") : p === "pr" ? t("ide.ctx.pr") : p === "web" ? t("ide.ctx.web") : p.startsWith("docs:") ? t("ide.ctx.docs") : "");
   function drawMentions() {
     const box = clear($("mention"));
     box.hidden = !mentionItems.length;
@@ -4446,6 +4495,21 @@
   // ---- what the installed extensions declare, applied to the editor ---------------------------------------
   const appliedLangs = new Set();
   const snippetProviders = [];
+  const userSnippetProviders = [];
+  const offerSnippets = (lang, list) => monaco.languages.registerCompletionItemProvider(lang, {
+    provideCompletionItems: (model, pos) => {
+      const word = model.getWordUntilPosition(pos);
+      const range = new monaco.Range(pos.lineNumber, word.startColumn, pos.lineNumber, word.endColumn);
+      return { suggestions: list.map((x) => ({ label: x.prefix, kind: monaco.languages.CompletionItemKind.Snippet, detail: x.name, documentation: x.description, insertText: x.body, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, range })) };
+    },
+  });
+  /** The person's own snippets, brought from Cursor or VS Code and kept in this editor's settings. */
+  function applyUserSnippets() {
+    for (const d of userSnippetProviders.splice(0)) d.dispose();
+    const byLang = new Map();
+    for (const x of store.get("snippets", [])) for (const lang of x.languages.length ? x.languages : ["*"]) byLang.set(lang, [...(byLang.get(lang) || []), x]);
+    for (const [lang, list] of byLang) userSnippetProviders.push(offerSnippets(lang, list));
+  }
   let textmate = null;
   /** A UMD script while Monaco's AMD loader is on the page: loaded as a plain global. */
   const plainScript = (src) => new Promise((resolve, reject) => {
@@ -4514,13 +4578,7 @@
         }
       } catch { /* a broken snippets file: the others still work */ }
     }
-    for (const [lang, list] of byLang) snippetProviders.push(monaco.languages.registerCompletionItemProvider(lang, {
-      provideCompletionItems: (model, pos) => {
-        const word = model.getWordUntilPosition(pos);
-        const range = new monaco.Range(pos.lineNumber, word.startColumn, pos.lineNumber, word.endColumn);
-        return { suggestions: list.map((x) => ({ label: x.prefix, kind: monaco.languages.CompletionItemKind.Snippet, detail: x.name, documentation: x.description, insertText: x.body, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, range })) };
-      },
-    }));
+    for (const [lang, list] of byLang) snippetProviders.push(offerSnippets(lang, list));
     extThemes = c.themes;
     const chosen = store.get("colorTheme", null);
     if (chosen && extThemes.some((x) => x.id === chosen)) await useColorTheme(chosen);

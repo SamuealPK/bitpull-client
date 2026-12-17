@@ -5,11 +5,12 @@
  *   - an MCP server the building AI reads (builderconnectors.ts): its login stays in the person's browser.
  * Stripe, Notion, GitHub, Supabase… have both, so they are one card with one "Connect".
  *
- * The page gets this list at /public/connectors. Names are brand names (never translated); descriptions are in
- * English, and the page adds a translated line for the category; search also uses each category's translated
+ * The page gets this list at /public/connectors?lang=it. Names are brand names (never translated); descriptions are
+ * in the page's language (connectorwords.ts), with a translated line for the category; search also uses each category's translated
  * synonyms (the page's i18n) and the English words below.
  */
 import { APP_CONNECTORS, APP_CONNECTOR_CATEGORIES, APP_CONNECTOR_LIMITS, type AppConnector, type AppConnectorCategory } from "./appconnectors.js";
+import { CONNECTOR_WORDS } from "./connectorwords.js";
 import { BUILDER_CONNECTORS, BUILDER_CONNECTOR_LIMITS, BUILDER_CONNECTORS_CHECKED, type BuilderConnector } from "./builderconnectors.js";
 
 /** The "Popular" order (owner's list, 2026-12-05): these come first, in this order; the rest follow by name. */
@@ -112,11 +113,30 @@ export function connectorEntries(): ConnectorEntry[] {
   return out;
 }
 
+/** The descriptions of a language by service ("id", and "id+" for what the AI reads), or null for English. */
+const parsed = new Map<string, Map<string, string>>();
+export function connectorWords(lang?: string | null): Map<string, string> | null {
+  const text = lang && Object.hasOwn(CONNECTOR_WORDS, lang) ? CONNECTOR_WORDS[lang] : undefined;
+  if (!text) return null;
+  let m = parsed.get(lang!);
+  if (!m) parsed.set(lang!, (m = new Map(text.split("\n").map((l) => [l.slice(0, l.indexOf("|")), l.slice(l.indexOf("|") + 1)]))));
+  return m;
+}
+/** The same list in a language; the English line stays among the search words. */
+function entriesIn(lang?: string | null): ConnectorEntry[] {
+  const words = connectorWords(lang);
+  if (!words) return connectorEntries();
+  return connectorEntries().map((c) => {
+    const reads = words.get(`${c.id}+`) ?? (c.secrets.length ? undefined : words.get(c.id));
+    return { ...c, description: words.get(c.id) ?? c.description, aliases: [...c.aliases, c.description], ...(c.mcp && reads ? { mcp: { ...c.mcp, reads } } : {}) };
+  });
+}
+
 /** The whole list as the page needs it (/public/connectors). */
-export const connectorsPublic = () => ({
+export const connectorsPublic = (lang?: string | null) => ({
   checked: BUILDER_CONNECTORS_CHECKED,
   categories: APP_CONNECTOR_CATEGORIES,
   popular: POPULAR_CONNECTORS,
-  connectors: connectorEntries(),
+  connectors: entriesIn(lang),
   limits: { ...APP_CONNECTOR_LIMITS, builder: BUILDER_CONNECTOR_LIMITS },
 });

@@ -3,8 +3,9 @@ import { copyFileSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { bringBack, githubRepo, makeBundle, startCloudAgent } from "../src/cloud.js";
-import { firstMessage, runCloudWorker, setupCommands, type CloudTask } from "../src/cloudworker.js";
+import { bringBack, githubRepo, makeBundle, parseEnv, startCloudAgent } from "../src/cloud.js";
+import { setProjectEnv } from "../src/projects.js";
+import { firstMessage, githubGitEnv, prepareProject, runCloudWorker, setupCommands, useGithubToken, withoutLogin, type CloudTask } from "../src/cloudworker.js";
 
 const g = (cwd: string, ...a: string[]) => execFileSync("git", a, { cwd, stdio: "pipe" }).toString();
 
@@ -123,6 +124,64 @@ describe("cloud agents on the person's computer and on the machine", () => {
     srv.control.stop = true;
     expect(await done).toBe(0);
   }, 30_000);
+
+  it("the person's variables reach the project's commands and no report; GitHub's token reaches only git towards GitHub", async () => {
+    const root = project();
+    const srv = fakeServer({ setup: "echo VAR=$TEST_KEY; env", env: { TEST_KEY: "s3cret-value" }, mode: "edits" });
+    await startCloudAgent(srv.client, { folder: root, prompt: "add", model: "m", from: "copy" }, srv.put);
+    useGithubToken("ghs_private");
+    const turns: string[] = [];
+    srv.control.stop = false;
+    const done = runCloudWorker({
+      client: srv.client, root: realpathSync(mkdtempSync(join(tmpdir(), "bp-cloud-env-"))), download: srv.get, upload: srv.put, http: fetch, beatMs: 20, config: { folders: [], lending: { sandbox: "auto" } } as never,
+      projects: {
+        model: async (r) => {
+          turns.push(r.messages.at(-1)!.content);
+          return { content: JSON.stringify(turns.length === 1 ? { action: "run", command: "echo hi > ran.txt" } : { action: "done", message: "the key is s3cret-value" }) };
+        },
+        modelInfo: async () => ({ size: "small", creditsPerMillion: 1 }),
+      },
+    });
+    for (let i = 0; i < 400 && !srv.beats.some((b) => b.status === "waiting"); i++) await new Promise((r) => setTimeout(r, 20));
+    srv.control.stop = true;
+    expect(await done).toBe(0);
+    const said = JSON.stringify(srv.beats);
+    expect(said).toContain("VAR=•••");
+    expect(said).not.toContain("s3cret-value");
+    expect(said).not.toContain("ghs_private");
+    expect(Buffer.from(said).toString()).not.toContain(Buffer.from("x-access-token:ghs_private").toString("base64"));
+    // Started by a webhook: its commands are refused.
+    expect(turns[0]).toContain("TEST_KEY");
+    expect(turns[0]).not.toContain("s3cret-value");
+    expect(turns[1]).not.toContain("exit code 0");
+    expect(process.env.GH_TOKEN).not.toBe("ghs_private");
+    const env = githubGitEnv();
+    const seen = execFileSync("git", ["config", "--get-urlmatch", "http.extraheader", "https://github.com/ann/shop.git"], { cwd: root, env: { ...process.env, ...env } }).toString();
+    expect(seen).toContain("basic");
+    expect(() => execFileSync("git", ["ls-remote", "ext::sh -c 'echo no'"], { cwd: root, env: { ...process.env, ...env }, stdio: "pipe" })).toThrow(/not allowed/);
+    setProjectEnv({});
+  }, 30_000);
+
+  it("a token in a repository's address does not stay in the project's settings", async () => {
+    expect(withoutLogin("https://oauth2:tok@gitlab.com/a/b.git")).toBe("https://gitlab.com/a/b.git");
+    expect(withoutLogin("https://gitlab.com/a/b.git")).toBe("https://gitlab.com/a/b.git");
+    const root = project();
+    g(root, "checkout", "-q", "main");
+    const at = realpathSync(mkdtempSync(join(tmpdir(), "bp-cloud-gl-")));
+    const t = { source: { kind: "git", host: "gitlab", repo: "a/b", branch: "main", cloneUrl: root, token: "t" } } as CloudTask;
+    const d = { root: at, download: async () => undefined } as never;
+    const dir = await prepareProject(t, d, () => undefined);
+    writeFileSync(join(root, "app.txt"), "v9\n");
+    g(root, "commit", "-qam", "later");
+    await prepareProject(t, d, () => undefined);
+    expect(readFileSync(join(dir, "app.txt"), "utf8")).toBe("v9\n");
+  });
+
+  it("reads variables written as in a .env file", () => {
+    expect(parseEnv('# note\nA=1\nexport B="two words"\nC=x=y\n')).toEqual({ A: "1", B: "two words", C: "x=y" });
+    expect(() => parseEnv("not a line")).toThrow("not a line");
+    expect(() => parseEnv("my-key=topsecret")).toThrow(/^(?!.*topsecret)/);
+  });
 
   it("prepares the environment by the files it finds, and puts the conversation before the request", async () => {
     const root = project();

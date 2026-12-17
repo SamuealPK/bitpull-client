@@ -568,6 +568,31 @@
     newMark("move", el, info, { dest: dest, where: t.where }, function () { try { parent.insertBefore(el, next); } catch (e) {} });
   }
 
+  // ---- another picture in place of one: the person picks the file, the page shows it, the app puts it in the project
+  function pictureOf(el) {
+    if (!el) return null;
+    if (el.tagName === "IMG") return el;
+    var all = el.querySelectorAll ? el.querySelectorAll("img") : [];
+    return all.length === 1 ? all[0] : null;
+  }
+  function pickPicture(sel) {
+    var img = pictureOf(sel);
+    if (!img) return;
+    var input = document.createElement("input");
+    input.type = "file"; input.accept = ".png,.jpg,.jpeg,.gif,.webp,.avif,.svg"; input.style.display = "none";
+    input.onchange = function () {
+      var f = input.files && input.files[0];
+      input.remove();
+      if (!f || !ed) return;
+      // Several sizes of the same picture (srcset, picture): the code has more than one name to change.
+      var many = !!(img.getAttribute("srcset") || (img.parentElement && img.parentElement.tagName === "PICTURE"));
+      toApp({ type: "image", file: f, src: img.getAttribute("src") || "", many: many, target: describe(img), url: location.pathname + location.search + location.hash });
+      img.removeAttribute("srcset");
+      try { img.src = URL.createObjectURL(f); } catch (e) {}
+    };
+    ed.root.appendChild(input);
+    input.click();
+  }
   function editText(el) {
     var before = text(el), html = el.innerHTML;
     var info = describe(el);
@@ -873,6 +898,7 @@
     if (!show) return;
     place(ed.selBox, r);
     ed.textBtn.style.display = leafText(el) ? "" : "none";
+    ed.imgBtn.style.display = ed.t["tb.image"] && pictureOf(el) ? "" : "none";
     ed.parentBtn.style.display = outer(el) ? "" : "none";
     ed.childBtn.style.display = inner(el) ? "" : "none";
     ed.tools.style.display = "flex";
@@ -1064,13 +1090,14 @@
     dragBtn.title = tr("tb.drag", "Drag to move it");
     grab(dragBtn, function (e) { startDrag(e.clientX, e.clientY); });
     ed.textBtn = button("✏️ " + tr("tb.text", "Text"), "", function () { var s = ed.sel; select(null); editText(s); });
+    ed.imgBtn = button("🖼 " + tr("tb.image", "Change the picture"), "", function () { pickPicture(ed.sel); });
     var delBtn = button("🗑", "", removeSel); delBtn.title = tr("tb.remove", "Remove");
     ed.parentBtn = button("⬆", "", function () { var p = outer(ed.sel); if (p) select(p); }); ed.parentBtn.title = tr("tb.parent", "Whole section");
     ed.childBtn = button("⬇", "", function () { var c = inner(ed.sel); if (c) select(c); }); ed.childBtn.title = tr("tb.child", "Part inside");
     var askBtn = button("💬 " + tr("tb.ask", "Ask the AI"), "", function () { var s = ed.sel; openPop(s); });
     var offBtn = button("✕", "", function () { select(null); }); offBtn.title = tr("tb.close", "Deselect");
     var btns = document.createElement("div"); btns.className = "btns";
-    [dragBtn, ed.textBtn, delBtn, ed.parentBtn, ed.childBtn, askBtn, offBtn].forEach(function (b) { btns.appendChild(b); });
+    [dragBtn, ed.textBtn, ed.imgBtn, delBtn, ed.parentBtn, ed.childBtn, askBtn, offBtn].forEach(function (b) { btns.appendChild(b); });
     ed.crumbs = document.createElement("div"); ed.crumbs.className = "crumbs";
     ed.tools.appendChild(btns); ed.tools.appendChild(ed.crumbs);
     // How it works, in one line, until the first part is chosen.

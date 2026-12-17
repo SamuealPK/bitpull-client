@@ -26,6 +26,8 @@
   "tip.lang": "应用语言。",
   "github": "使用 GitHub 继续",
   "google": "使用 Google 继续",
+  "apple": "使用 Apple 继续",
+  "microsoft": "使用 Microsoft 继续",
   "or": "或使用邮箱",
   "social.note": "浏览器将打开 bitpull.cloud：登录（或创建账户）并批准这台电脑。",
   "browser_wait": "请在刚打开的浏览器中完成：登录并批准这台电脑…",
@@ -35,5 +37,7 @@
   "err.expired": "登录耗时过长。请重试。",
   "tip.github": "在浏览器中打开 bitpull.cloud，用你的 GitHub 账户登录。不会在应用中输入密码。",
   "tip.google": "在浏览器中打开 bitpull.cloud，用你的 Google 账户登录。不会在应用中输入密码。",
+  "tip.apple": "在浏览器中打开 bitpull.cloud，用你的 Apple 账户登录。不会在应用中输入密码。",
+  "tip.microsoft": "在浏览器中打开 bitpull.cloud，用你的 Microsoft 账户登录。不会在应用中输入密码。",
   "err.two_step": "此帐户已开启两步验证：请在刚打开的浏览器中完成操作，在那里输入验证码，并批准这台电脑…"
 }

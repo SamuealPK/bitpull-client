@@ -60,6 +60,13 @@ export async function baseBranch(cwd: string, wanted?: string): Promise<string> 
   return "HEAD";
 }
 
+/** The number of this branch's pull request on GitHub, when the GitHub CLI knows one. */
+export async function branchRequest(cwd: string): Promise<string | null> {
+  const r = await run("gh", ["pr", "view", "--json", "number", "--jq", ".number"], cwd).catch(() => null);
+  const n = r?.code === 0 ? r.out.trim() : "";
+  return /^\d{1,7}$/.test(n) ? n : null;
+}
+
 /** What to review: the diff (keys masked, lock and key files left out) and a title. */
 export async function reviewDiff(o: ReviewOptions): Promise<{ title: string; diff: string; cut: boolean }> {
   const cwd = o.cwd ?? process.cwd();

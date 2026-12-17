@@ -118,6 +118,48 @@ export function editorKeybindings(list: unknown): Keybinding[] {
   return out;
 }
 
+export interface UserSnippet {
+  /** The languages it is offered in; empty: every one. */
+  languages: string[];
+  name: string;
+  prefix: string;
+  body: string;
+  description?: string;
+}
+
+/**
+ * The person's own snippets (User/snippets): one file per language ("python.json") and the ones for several languages
+ * (".code-snippets", each with its "scope"). A broken file is left out, the others still come.
+ */
+export async function userSnippets(dir: string): Promise<UserSnippet[]> {
+  const out: UserSnippet[] = [];
+  const files = (await readdir(dir).catch(() => [] as string[])).filter((f) => /\.(json|code-snippets)$/.test(f)).sort();
+  for (const f of files.slice(0, 100)) {
+    const text = await readFile(join(dir, f), "utf8").catch(() => "");
+    if (!text || text.length > 1_000_000) continue;
+    let data: unknown;
+    try {
+      data = parseJsonc(text);
+    } catch {
+      continue;
+    }
+    if (!data || typeof data !== "object") continue;
+    const file = f.endsWith(".json") ? [f.slice(0, -5).toLowerCase()] : null;
+    for (const [name, v] of Object.entries(data as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const { prefix, body, description, scope } = v as Record<string, unknown>;
+      const lines = (x: unknown) => [x].flat().filter((y): y is string => typeof y === "string").join("\n");
+      const languages = file ?? (typeof scope === "string" ? scope.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean) : []);
+      for (const p of [prefix].flat()) {
+        if (typeof p !== "string" || !p.trim() || p.length > 100 || !lines(body) || lines(body).length > 20_000) continue;
+        out.push({ languages, name: name.slice(0, 120), prefix: p, body: lines(body), ...(lines(description) ? { description: lines(description).slice(0, 500) } : {}) });
+        if (out.length >= 500) return out;
+      }
+    }
+  }
+  return out;
+}
+
 export interface ImportPreview {
   editor: EditorId;
   name: string;
@@ -125,6 +167,7 @@ export interface ImportPreview {
   colorTheme: string | null;
   iconTheme: string | null;
   keybindings: Keybinding[];
+  snippets: UserSnippet[];
   /** Extensions that bring themes, icons, snippets or languages (code is never installed). */
   extensions: { id: string; name: string; what: string[] }[];
   /** Extensions that are only code: listed, not installed. */
@@ -184,6 +227,7 @@ export async function importPreview(id: EditorId, home = homedir()): Promise<Imp
     colorTheme: str(settings["workbench.colorTheme"]),
     iconTheme: str(settings["workbench.iconTheme"]),
     keybindings: editorKeybindings(keys),
+    snippets: await userSnippets(join(p.user, "snippets")),
     extensions: ext.extensions,
     skipped: ext.skipped,
   };

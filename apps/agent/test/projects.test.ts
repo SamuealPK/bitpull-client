@@ -478,6 +478,9 @@ describe("limits and stopping", () => {
     const p = await start([], { pageTimeoutMs: 80, model });
     const id = await p.open("auto");
     await p.say(id);
+    // On a busy computer the first call can take longer than half a second: wait for it (without asking for
+    // the state, which counts as an open page), then see that no other comes.
+    for (let i = 0; i < 200 && !calls; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 500));
     expect(calls).toBe(1);
     expect((await p.stateOf(id)).status).toBe("paused");

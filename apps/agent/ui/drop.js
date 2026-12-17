@@ -171,7 +171,9 @@
     const m = String((err && err.message) || err || "");
     const code = /^((?:lab_)?kaggle_[a-z_]+)/.exec(m)?.[1];
     const words = code ? t(`lab.err.${code}`) : "";
-    if (!code || words === `lab.err.${code}`) return /Failed to fetch|Load failed|NetworkError/.test(m) ? t("err.agent_down") : m;
+    if (!code || words === `lab.err.${code}`) return /Failed to fetch|Load failed|NetworkError/.test(m) ? t("err.agent_down") : t("kg.unknown");
+    // Where our words say it all, Kaggle's own (in English, often technical) would only confuse (owner's request, 2026-12-16).
+    if (/^kaggle_(account_new|phone|no_internet|sessions|quota|offline|unreachable|token_[a-z]+)$/.test(code)) return words;
     // Kaggle's own words, or the last lines of the work, after ours.
     const why = m.slice(code.length).replace(/^[:\s]+/, "").slice(0, 500);
     return why && !/^\d+$/.test(why) ? `${words}\n${t("kg.original")} ${why}` : words;
@@ -197,9 +199,13 @@
     const fix = el("div", "", "bp-drop-row bp-kaggle-fix");
     const tell = (text, good) => { msg.textContent = text; msg.classList.toggle("bp-good", !!good); fix.textContent = ""; };
     const fail = (err) => {
-      tell(kaggleSay(err));
+      // What happened, in bold; under it, what to do.
+      const [what, ...rest] = kaggleSay(err).split("\n");
+      tell("");
+      msg.append(el("strong", what), ...(rest.length ? [el("span", `\n${rest.join("\n")}`)] : []));
       const page = KAGGLE_PAGE[/^(kaggle_[a-z_]+)/.exec(String(err.message || err))?.[1]];
-      if (page) fix.append(button("kg.open", "tip.kg.open", "", () => openPage(`https://www.kaggle.com/${page}`)));
+      const verify = /^kaggle_(phone|no_internet)/.test(String(err.message || err));
+      if (page) fix.append(button(verify ? "kg.verify" : "kg.open", verify ? "tip.kg.verify" : "tip.kg.open", "", () => openPage(`https://www.kaggle.com/${page}`)));
     };
 
     async function finished(user) {
@@ -236,6 +242,7 @@
     const one = el("li", t("kg.step1"));
     one.append(el("br"), button("kg.open", "tip.kg.open", "", () => openPage("https://www.kaggle.com/settings")));
     const two = el("li", t("kg.step2"));
+    two.append(el("br"), button("kg.token", "tip.kg.token", "", () => openPage("https://www.kaggle.com/settings/api")));
     const field = document.createElement("input");
     Object.assign(field, { type: "password", autocomplete: "off", maxLength: 1000, placeholder: "KGAT_…" });
     field.setAttribute("aria-label", t("tip.lab.kaggle.token"));

@@ -30,6 +30,8 @@ struct AgentConfig {
     token: Option<String>,
     control_port: u16,
     control_token: String,
+    /// Install new versions when BitPull is not in use; false only when the person turned it off in the panel.
+    auto_update: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -395,10 +397,10 @@ fn login(email: String, password: String, register: bool) -> Result<(), String> 
 }
 
 /// Logs in through the website: the browser opens on bitpull.cloud, where the person signs in with
-/// GitHub, Google or email and approves this computer. No password is typed in the app.
+/// GitHub, Google, Apple, Microsoft or email and approves this computer. No password is typed in the app.
 #[tauri::command]
 async fn login_browser(via: String) -> Result<(), String> {
-    if !["github", "google", "email"].contains(&via.as_str()) {
+    if !["github", "google", "apple", "microsoft", "email"].contains(&via.as_str()) {
         return Err("Unknown login method".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -598,9 +600,14 @@ async fn update_if_available(app: &AppHandle, now: bool) {
     *PENDING_UPDATE.lock().unwrap() = Some((update, bytes));
 }
 
+/// Whether new versions install by themselves (the panel's switch, on until the person turns it off).
+fn auto_update_on() -> bool {
+    read_config().and_then(|c| c.auto_update).unwrap_or(true)
+}
+
 /// A downloaded update, installed when BitPull is not in use (checked every minute).
 fn install_pending_if_idle(app: &AppHandle) {
-    if PENDING_UPDATE.lock().unwrap().is_none() || !safe_to_restart(app) {
+    if PENDING_UPDATE.lock().unwrap().is_none() || !auto_update_on() || !safe_to_restart(app) {
         return;
     }
     let pending = PENDING_UPDATE.lock().unwrap().take();
@@ -611,6 +618,9 @@ fn install_pending_if_idle(app: &AppHandle) {
 
 /// "Quit": a downloaded update is installed on the way out, so the next start is the new version.
 fn install_pending_on_quit() {
+    if !auto_update_on() {
+        return;
+    }
     let pending = PENDING_UPDATE.lock().unwrap().take();
     if let Some((update, bytes)) = pending {
         update_status("installing", Some(&update.version), None);
@@ -785,7 +795,10 @@ fn main() {
             let idle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    update_if_available(&handle, false).await;
+                    // Off: nothing is downloaded; the panel and the notice still say that a new version is out.
+                    if auto_update_on() {
+                        update_if_available(&handle, false).await;
+                    }
                     tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
                 }
             });

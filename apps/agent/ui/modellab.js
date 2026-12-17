@@ -40,12 +40,14 @@
     const $ = (id) => box.querySelector(`#${id}`);
     const msg = (text, bad) => { $("lab-msg").className = bad ? "msg error" : "msg"; $("lab-msg").textContent = text || ""; };
     let timer = null;
+    let accepted = false;
 
     async function draw() {
       let r;
       try { r = await api("/api/lab"); } catch (err) { return msg(say(err), true); }
       $("lab-token-state").textContent = t(r.hfToken ? "lab.token.set" : "lab.token.none");
       const running = r.tasks.filter((x) => x.state === "running");
+      accepted = !!r.unfilterAccepted;
       const lastFailed = r.tasks.filter((x) => x.state === "failed").slice(-1)[0];
       $("lab-models").innerHTML = r.models.length ? r.models.map((m) => {
         const task = running.find((x) => x.model === m.id);
@@ -57,17 +59,26 @@
           ${!lendOk ? `<p class="hint">${esc(t("lab.lend.license"))}</p>` : ""}
           <table class="lab-versions"><tbody>${m.versions.map((v) => `<tr>
             <td>v${v.n}</td>
-            <td>${esc(t(v.kind === "train" ? "lab.v.trained" : "lab.v.downloaded"))}${v.data ? ` · ${esc(t("lab.v.rows", { n: v.data.rows }))}` : ""}</td>
-            <td>${esc(v.status === "running" ? t("lab.v.running") : v.status === "failed" ? t("lab.v.failed") : v.finished ? t("lab.v.finished") : t("lab.v.draft"))}${v.error ? ` <span class="hint" title="${esc(v.error)}">⚠</span>` : ""}</td>
+            <td>${esc(t(v.kind === "unfilter" ? "lab.v.unfiltered" : v.kind === "train" ? "lab.v.trained" : "lab.v.downloaded"))}${v.kind === "train" && v.unfiltered ? ` · ${esc(t("lab.v.unfiltered"))}` : ""}${v.unfiltered?.refusals ? ` · <span title="${esc(t("lab.uf.kept"))}">${esc(v.unfiltered.before ? t("lab.uf.measured", { before: v.unfiltered.before, after: v.unfiltered.refusals }) : v.unfiltered.refusals)}</span>` : ""}${v.data ? ` · ${esc(t("lab.v.rows", { n: v.data.rows }))}` : ""}</td>
+            <td>${esc(v.status === "running" ? t("lab.v.running") : v.status === "failed" ? t("lab.v.failed") : v.finished ? t("lab.v.finished") : t("lab.v.draft"))}${v.error ? ` <span class="hint" title="${esc(say(v.error))}">⚠</span>` : ""}</td>
             <td class="lab-actions">
               ${v.status === "ready" && !v.finished ? `<button class="secondary" data-finish="${v.n}" data-tip="tip.lab.finish">${esc(t("lab.finish"))}</button>` : ""}
               ${v.status !== "running" && !(m.current === v.n && m.versions.length > 1) ? `<button class="secondary" data-remove="${v.n}" data-tip="tip.lab.remove">${esc(t("lab.remove"))}</button>` : ""}
             </td></tr>`).join("")}</tbody></table>
-          ${task ? `<div class="lab-task"><progress max="100" value="${task.progress}"></progress> <span class="hint">${esc(task.lines.slice(-1)[0] || t("lab.working"))}</span></div>` : ""}
-          ${m.scope === "me" && !task ? `<button data-train="${esc(m.id)}" data-tip="tip.lab.train">${esc(t("lab.train"))}</button>` : ""}
+          ${task ? `<div class="lab-task"><progress max="100" value="${task.progress}"></progress> <span class="hint">${esc(task.lines.slice(-1)[0] || t("lab.working"))}</span>${task.what === "download" ? "" : ` <button class="secondary" data-stop="${esc(m.id)}" data-tip="tip.lab.stop">${esc(t("vs.stop"))}</button>`}</div>` : ""}
+          ${m.scope === "me" && !task && m.canUnfilter ? `<button data-unfilter="${esc(m.id)}" data-tip="tip.lab.uf">${esc(t("lab.uf"))}</button>` : ""}
+          ${m.scope === "me" && !task ? `<button class="secondary" data-train="${esc(m.id)}" data-tip="tip.lab.train">${esc(t("lab.train"))}</button>` : ""}
         </div>`;
       }).join("") : `<p class="hint">${esc(t("lab.mine.none"))}</p>`;
-      if (lastFailed && !running.length) msg(`${t("lab.failed")}: ${lastFailed.error || ""}`, true);
+      // Models of the catalogue already here, with open weights: the same button.
+      if (r.installed?.length) $("lab-models").insertAdjacentHTML("beforeend", `<h3>${esc(t("lab.uf.installed"))}</h3><ul class="lab-list">${r.installed.map((m) => `<li><b>${esc(m.name)}</b> <span class="hint">${esc(m.id)} · ${esc(m.license)}</span> <button data-unfilter="${esc(m.id)}" data-name="${esc(m.name)}" data-tip="tip.lab.uf">${esc(t("lab.uf"))}</button></li>`).join("")}</ul>`);
+      for (const b of $("lab-models").querySelectorAll("[data-unfilter]")) b.addEventListener("click", () => openUnfilter(b.dataset.unfilter, b.dataset.name || r.models.find((m) => m.id === b.dataset.unfilter)?.name || ""));
+      for (const b of $("lab-models").querySelectorAll("[data-stop]")) b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { await api("/api/lab/stop", { id: b.dataset.stop }); msg(t("lab.stopped")); } catch (err) { msg(say(err), true); }
+        draw();
+      });
+      if (lastFailed && !running.length && lastFailed.error !== "lab_stopped") msg(`${t("lab.failed")}: ${say(lastFailed.error || "")}`, true);
       clearTimeout(timer);
       if (running.length) timer = setTimeout(() => draw().catch(() => {}), 2000);
       for (const m of r.models) {
@@ -120,6 +131,36 @@
       } catch (err) { $("lab-files").innerHTML = `<p class="msg error">${esc(say(err))}</p>`; }
     }
 
+    /** "Without refusals": where, a yes the first time, Start. The best place is already chosen. */
+    async function openUnfilter(id, name) {
+      const d = document.createElement("div");
+      d.className = "sk-ask";
+      d.innerHTML = `<div class="sheet sk-detail" role="dialog" aria-modal="true" aria-label="${esc(t("lab.uf.title", { name }))}"><h3>${esc(t("lab.uf.title", { name }))}</h3><p class="hint">${esc(t("lab.uf.text"))}</p><div data-places><p class="hint">${esc(t("lab.searching"))}</p></div><div class="msg" data-msg></div><div class="row"><button data-go data-tip="tip.lab.uf.go" disabled>${esc(t("lab.uf.go"))}</button><button class="secondary" data-no data-tip="tip.lab.cancel">${esc(t("lab.cancel"))}</button></div></div>`;
+      d.addEventListener("keydown", (e) => { if (e.key === "Escape") d.remove(); });
+      d.querySelector("[data-no]").onclick = () => d.remove();
+      document.body.append(d);
+      d.querySelector("[data-no]").focus();
+      const bad = (err) => { d.querySelector("[data-msg]").className = "msg error"; d.querySelector("[data-msg]").textContent = say(err); };
+      async function places() {
+        let r;
+        try { r = await api("/api/lab/unfilter/places", { id }); } catch (err) { d.querySelector("[data-places]").innerHTML = ""; return bad(err); }
+        const first = r.places.findIndex((p) => p.ok);
+        const note = (p) => !p.ok ? t(`lab.uf.why.${p.why}`) : p.place === "rented" ? t("lab.uf.price", { n: p.creditsPerHour }) : p.place === "kaggle" ? t("lab.uf.kaggle", { n: p.hoursLeft ?? "?" }) : t(p.slow ? "lab.uf.slow" : "lab.uf.free");
+        d.querySelector("[data-places]").innerHTML = `<p><b>${esc(t("lab.uf.where"))}</b></p>${r.places.map((p, i) => `<label class="check"><input type="radio" name="uf-place" value="${p.place}" ${p.ok ? "" : "disabled"} ${i === first ? "checked" : ""}><span><b>${esc(t(`lab.uf.p.${p.place}`))}</b><br><span class="hint">${esc(note(p))}</span>${p.why === "connect" ? ` <button type="button" class="secondary" data-connect data-tip="tip.lab.uf.connect">${esc(t("kg.setup"))}</button>` : ""}</span></label>`).join("")}${r.accepted ? "" : `<label class="check"><input type="checkbox" data-yes><span>${esc(t("lab.uf.accept"))}</span></label>`}`;
+        const go = d.querySelector("[data-go]"), yes = d.querySelector("[data-yes]");
+        const ready = () => { go.disabled = first < 0 || (yes && !yes.checked); };
+        yes?.addEventListener("change", ready);
+        d.querySelector("[data-connect]")?.addEventListener("click", () => window.BitPullKaggle.open(places));
+        ready();
+        go.onclick = async () => {
+          const place = d.querySelector("[name=uf-place]:checked")?.value;
+          go.disabled = true;
+          try { await api("/api/lab/unfilter", { id, place, accept: !!yes?.checked }); d.remove(); msg(t("lab.uf.started")); draw(); } catch (err) { bad(err); ready(); }
+        };
+      }
+      places();
+    }
+
     function openTrain(m) {
       const s = $("lab-train");
       s.hidden = false;
@@ -130,11 +171,14 @@
         <label>${esc(t("lab.train.epochs"))} <input type="number" id="lab-epochs" min="1" max="20" value="3" data-tip="tip.lab.epochs"></label>
         <label>${esc(t("lab.train.base"))} <input id="lab-base" maxlength="200" value="${esc(m.trainBase || "")}" placeholder="owner/model" data-tip="tip.lab.base"></label>
         <label>${esc(t("lab.train.place"))} <select id="lab-place" data-tip="tip.lab.place"><option value="mine">${esc(t("lab.place.mine"))}</option><option value="group">${esc(t("lab.place.group"))}</option><option value="community">${esc(t("lab.place.community"))}</option><option value="rented">${esc(t("lab.place.rented"))}</option><option value="kaggle">${esc(t("lab.place.kaggle"))}</option></select></label>
+        <label class="check"><input type="checkbox" id="lab-uf" data-tip="tip.lab.uf.train"><span>${esc(t("lab.uf.train"))}</span></label>
+        <label class="check" id="lab-uf-yes-row" hidden><input type="checkbox" id="lab-uf-yes"><span>${esc(t("lab.uf.accept"))}</span></label>
         <p class="hint" id="lab-place-hint">${esc(t("lab.place.mine.hint"))}</p>
         <div class="row"><button id="lab-go" data-tip="tip.lab.go">${esc(t("lab.train.go"))}</button> <button class="secondary" id="lab-cancel" data-tip="tip.lab.cancel">${esc(t("lab.cancel"))}</button></div>
         <div class="msg" id="lab-train-msg"></div>`;
       const place = s.querySelector("#lab-place");
       place.addEventListener("change", () => { s.querySelector("#lab-place-hint").textContent = t(`lab.place.${place.value}.hint`); });
+      s.querySelector("#lab-uf").addEventListener("change", (e) => { s.querySelector("#lab-uf-yes-row").hidden = !e.target.checked || accepted; });
       s.querySelector("#lab-cancel").addEventListener("click", () => { s.hidden = true; });
       s.querySelector("#lab-go").addEventListener("click", async () => {
         const out = s.querySelector("#lab-train-msg");
@@ -149,7 +193,7 @@
           if (q.creditsPerHour > 0) parts.push(t("lab.quote.price", { n: q.creditsPerHour }));
           if (q.gated) parts.push(t("lab.quote.gated"));
           if (!confirm(`${parts.join("\n")}\n\n${t("lab.quote.go")}`)) return;
-          await api("/api/lab/train", { id: m.id, dataText: await f.text(), task: s.querySelector("#lab-task").value, epochs: Number(s.querySelector("#lab-epochs").value) || 3, base: s.querySelector("#lab-base").value.trim(), place: place.value });
+          await api("/api/lab/train", { id: m.id, dataText: await f.text(), task: s.querySelector("#lab-task").value, epochs: Number(s.querySelector("#lab-epochs").value) || 3, base: s.querySelector("#lab-base").value.trim(), place: place.value, ...(s.querySelector("#lab-uf").checked ? { unfilter: true, accept: s.querySelector("#lab-uf-yes").checked } : {}) });
           s.hidden = true;
           msg(t("lab.train.started"));
           draw();

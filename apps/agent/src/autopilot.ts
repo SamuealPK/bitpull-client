@@ -48,6 +48,8 @@ export interface AutopilotOptions {
   signal?: AbortSignal;
   /** Tests: the GitHub CLI and the clock. */
   gh?: Gh;
+  /** Git for what talks to GitHub (a cloud machine gives it the repository's token, and no other command). */
+  netGit?: (cwd: string, args: string[]) => Promise<string>;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -208,7 +210,8 @@ export async function runAutopilot(pm: ProjectManager, o: AutopilotOptions): Pro
 
 /** One round: an agent in a copy of the pull request's branch, then commit and push. */
 async function workRound(pm: ProjectManager, o: AutopilotOptions, pr: PrView, work: Parameters<typeof roundPrompt>[1]): Promise<{ pushed: string; text: string }> {
-  await git(o.folder, ["fetch", "--quiet", "origin", pr.headRefName, pr.baseRefName]);
+  const net = o.netGit ?? git;
+  await net(o.folder, ["fetch", "--quiet", "origin", pr.headRefName, pr.baseRefName]);
   const v = (await pm.open({
     folder: o.folder, model: o.model, modelName: o.modelName, paid: !!o.paid, rented: !!o.rented, placement: o.own ? "mine" : "auto",
     mode: o.mode, workspace: "worktree", base: `origin/${pr.headRefName}`, remoteConfirmed: !o.own, background: true,
@@ -230,7 +233,7 @@ async function workRound(pm: ProjectManager, o: AutopilotOptions, pr: PrView, wo
     await commitWorktree(w, `BitPull autopilot: ${text.split("\n")[0]?.slice(0, 120) || "fixes"}`);
     const ahead = Number((await git(w.path, ["rev-list", "--count", `origin/${pr.headRefName}..HEAD`]).catch(() => "0")).trim());
     if (!ahead || end === "stopped") return { pushed: "", text };
-    await git(w.path, ["push", "origin", `HEAD:refs/heads/${pr.headRefName}`]);
+    await net(w.path, ["push", "origin", `HEAD:refs/heads/${pr.headRefName}`]);
     const sha = (await git(w.path, ["rev-parse", "--short", "HEAD"])).trim();
     o.say("pushed", { sha, commits: ahead }, `· pushed ${ahead} commit(s) to ${pr.headRefName} (${sha})`);
     return { pushed: sha, text };

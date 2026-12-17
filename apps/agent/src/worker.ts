@@ -585,8 +585,10 @@ async function runDockerJob(spec: ContainerJob, sandbox: Sandbox, signal: AbortS
  * and config in /work, the base model downloaded and checked into /weights, the GGUF back from /work/out.
  */
 export const TRAINER_IMAGE_REPO = "ghcr.io/samuealpk/bitpull-trainer";
+/** What a machine rented for one run may do: BitPull's own scripts, in its image. */
+const TRAINER_COMMANDS = new Set(["sh /opt/bitpull/train.sh", "sh /opt/bitpull/unfilter.sh", "sh /opt/bitpull/render.sh", "sh /opt/bitpull/realistic.sh"]);
 async function runTrainerHere(spec: ContainerJob, signal: AbortSignal): Promise<JobOutcome> {
-  if (!spec.image.startsWith(`${TRAINER_IMAGE_REPO}:`) || spec.command.join(" ") !== "sh /opt/bitpull/train.sh") return { ok: false, usage: {}, error: "bad_job: this machine only trains models" };
+  if (!spec.image.startsWith(`${TRAINER_IMAGE_REPO}:`) || !TRAINER_COMMANDS.has(spec.command.join(" "))) return { ok: false, usage: {}, error: "bad_job: this machine only does BitPull's own work" };
   const work = "/work";
   await rm(work, { recursive: true, force: true });
   await mkdir(join(work, "out"), { recursive: true });
@@ -607,7 +609,7 @@ async function runTrainerHere(spec: ContainerJob, signal: AbortSignal): Promise<
   const stdout = capped();
   const stderr = capped();
   const exitCode = await new Promise<number>((resolve, reject) => {
-    const child = spawn("sh", ["/opt/bitpull/train.sh"], { cwd: work, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" } });
+    const child = spawn("sh", spec.command.slice(1), { cwd: work, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1" } });
     child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
     child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
     const timer = setTimeout(() => child.kill("SIGKILL"), spec.timeoutSec * 1000);

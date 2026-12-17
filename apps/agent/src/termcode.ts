@@ -55,6 +55,7 @@ const BUILTIN: TuiCommand[] = [
   { name: "undo", desc: "put the project back as it was before the agent's changes" },
   { name: "diff", desc: "the changes not committed (git diff)", immediate: true },
   { name: "clear", desc: "a new conversation (the model can be chosen again)" },
+  { name: "resume", desc: "go on with an earlier conversation of this folder" },
   { name: "skills", desc: "your custom commands", immediate: true },
   { name: "status", desc: "model, mode, limits and use", immediate: true },
   { name: "login", args: "[github|google]", desc: "log in, also with another account (approve a code on the website)", immediate: true },
@@ -86,6 +87,7 @@ const NOTES: Record<string, string> = {
   sub_fallback: "the lighter model stopped, the main one goes on: {code}",
   delegated_done: "all {code} sub-agents finished",
   merged_agents: "{code}",
+  context_pr: "added the pull request: description and changes",
   context_git: "added the project's git: branch, changes, commits and diff",
   context_web: "read the page {code}",
   context_web_search: "this answer may search the web (each search is paid in credits)",
@@ -153,6 +155,9 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
   const local: AgentContext = { ...ctx, config: { ...cfg, terminal: { enabled: true } } };
   // The preview of a site opens in the system browser, where the AI still sees, clicks and types.
   const pm = new ProjectManager(local, {
+    // Kept between one "bitpull code" and the next: /resume opens them again.
+    persist: process.env.BITPULL_NO_PERSIST !== "1",
+    savedIn: join(bitpullHome(), "terminal-agents"),
     openPreview: (url) => openInBrowser(url),
     // Into the person's real settings, not this session's copy (which has the terminal turned on).
     saveSubagents: async (settings) => {
@@ -565,9 +570,33 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
         }
         case "clear":
         case "new":
-          if (session) await pm.close({ id: session.id }).catch(() => {});
+          if (session) await pm.leave({ id: session.id }).catch(() => {});
           session = null;
-          return tui.print(result("new conversation"));
+          return tui.print(result("new conversation (the one before: /resume)"));
+        case "resume": {
+          const saved = (await pm.listSaved(folder!)).slice(0, 15);
+          if (!saved.length) return tui.print(c.gray("  No earlier conversation in this folder."));
+          const id = await tui.pick("Which conversation?", saved.map((x) => ({ label: x.title || "(no title)", hint: `${x.modelName} · ${new Date(x.updated).toLocaleString()}`, value: x.id })));
+          const one = saved.find((x) => x.id === id);
+          if (!one) return;
+          let yes = false;
+          if (!one.own) {
+            tui.print(c.yellow(`${one.modelName} does not run on your computers: the files and output the agent reads leave this computer (files with keys never do).`));
+            yes = await tui.confirm("Continue with this model?", "Yes, continue", "No");
+            if (!yes) return;
+          }
+          if (session) await pm.leave({ id: session.id }).catch(() => {});
+          session = await pm.resumeSaved(one.id);
+          remoteConfirmed = yes;
+          pm.setMode({ id: session.id, mode, remoteConfirmed });
+          model = list.find((m) => m.model === one.model) ?? model;
+          shownDiffs.clear();
+          const v = (await pm.state({ id: session.id, after: 0 })) as View;
+          cursor = v.total;
+          const last = [...v.events].reverse().find((e) => e.kind === "assistant");
+          tui.print(result(`back to "${one.title || "(no title)"}"`));
+          return last?.text ? tui.print(`\n${bullet(renderMarkdown(last.text), c.accent)}`) : undefined;
+        }
         case "copy": {
           const v = session ? ((await pm.state({ id: session.id, after: 0 })) as View) : null;
           const last = v ? [...v.events].reverse().find((e) => e.kind === "assistant") : null;
@@ -686,6 +715,6 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
   await ended;
   tui.close();
   const last = session as { id: string } | null;
-  if (last) await pm.close({ id: last.id }).catch(() => {});
-  console.log(dim("Bye."));
+  if (last) await pm.leave({ id: last.id }).catch(() => {});
+  console.log(dim(last ? "Bye. To go on from here: bitpull code, then /resume." : "Bye."));
 }

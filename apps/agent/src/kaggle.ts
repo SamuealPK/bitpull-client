@@ -7,7 +7,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { gzipSync } from "node:zlib";
 import { bitpullHome } from "./config.js";
-import { ToolError } from "./tools.js";
+import { ToolError, type AgentContext } from "./tools.js";
 import { readSecretJson, writeSecretJson } from "./vault.js";
 
 /**
@@ -31,7 +31,9 @@ const API = "https://api.kaggle.com/v1";
 /** Kaggle stops a GPU run after 12 hours at most. */
 export const KAGGLE_MAX_HOURS = 12;
 /** Small files travel inside the script; from here on as a private dataset, removed at the end. */
-const INLINE_MAX = 400_000;
+const INLINE_MAX = 30_000;
+/** A script of about 430 KB is refused with an empty "499" (seen live, 2026-12-16): the code goes with the files then. */
+const CODE_INLINE_MAX = 60_000;
 const SCRIPT_MAX = 900_000;
 const INPUT_MAX = 20_000_000_000;
 
@@ -40,6 +42,8 @@ export type KaggleKind = "script" | "train" | "ask" | "transcribe" | "images";
 export type KaggleState = "preparing" | "queued" | "running" | "saving" | "done" | "failed" | "stopped";
 export interface KaggleRun {
   id: string;
+  /** The one-minute test of the account: only the last one of each account is kept. */
+  test?: boolean;
   title: string;
   kind: KaggleKind;
   accelerator: KaggleAccelerator;
@@ -55,6 +59,8 @@ export interface KaggleRun {
   folder: string;
   files: string[];
   error: string | null;
+  /** Whether the run may reach the internet (absent in the older ones: it could). */
+  internet?: boolean;
 }
 export interface KaggleInput {
   name: string;
@@ -95,6 +101,13 @@ const saveAccounts = (a: Accounts) => {
   seen = null;
   return writeSecretJson(accountFile(), a, bitpullHome());
 };
+let changing: Promise<unknown> = Promise.resolve();
+/** One change of the accounts at a time: a run that ends while another account is being added never loses either. */
+function oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+  const next = changing.then(fn, fn);
+  changing = next.catch(() => undefined);
+  return next;
+}
 const account = async () => {
   const a = await accounts();
   return (a.list ?? []).find((x) => x.user === a.current) ?? null;
@@ -128,7 +141,8 @@ async function call<T>(token: string, service: string, method: string, body: Rec
   const j = (answer.error && typeof answer.error === "object" ? answer.error : answer) as { code?: number; message?: string };
   if (res.status === 401) throw new ToolError("kaggle_token_invalid");
   if (res.status === 404) throw new ToolError("kaggle_not_found");
-  if (res.status >= 500 || res.status === 429) throw new ToolError(`kaggle_unreachable: ${res.status}`);
+  // 499 and 408: Kaggle gave up on its own side (seen live, 2026-12-16).
+  if (res.status >= 500 || res.status === 429 || res.status === 499 || res.status === 408) throw new ToolError(`kaggle_unreachable: ${res.status}`);
   if (!res.ok || (j.code ?? 0) >= 400) throw refusal(String(j.message ?? res.status));
   return answer as T;
 }
@@ -150,9 +164,12 @@ export async function connectKaggle(token: string, accepted: boolean) {
   if (!who.active || !who.username || !/^[\w-]{1,80}$/.test(who.username)) throw new ToolError("kaggle_token_unknown");
   await mkdir(bitpullHome(), { recursive: true });
   // The same account again: its token is renewed. Another: added, and used from now on.
-  const before = (await accounts()).list ?? [];
-  await saveAccounts({ current: who.username, list: [...before.filter((x) => x.user !== who.username), { token: t, user: who.username, accepted: new Date().toISOString(), ...(before.find((x) => x.user === who.username)?.health?.ok ? { health: before.find((x) => x.user === who.username)!.health } : {}) }] });
-  return { user: who.username };
+  const user = who.username;
+  await oneAtATime(async () => {
+    const before = (await accounts()).list ?? [];
+    await saveAccounts({ current: user, list: [...before.filter((x) => x.user !== user), { token: t, user: user, accepted: new Date().toISOString(), ...(before.find((x) => x.user === user)?.health?.ok ? { health: before.find((x) => x.user === user)!.health } : {}) }] });
+  });
+  return { user };
 }
 
 /** A token Kaggle's own program already left on this computer: used only when the person presses the button for it. */
@@ -181,15 +198,35 @@ export async function kaggleHelp(message: string): Promise<string | null> {
 }
 
 /** A minute of work on Kaggle's processor (no GPU hours): does this account really run work, and reach the internet? */
-export const testKaggle = () =>
-  startKaggle({ kind: "script", title: "BitPull test", accelerator: "cpu", maxHours: 0.2, code: 'import urllib.request\nurllib.request.urlopen("https://pypi.org/simple/pip/", timeout=30).read(100)\nopen("ok.txt", "w").write("ok")\n' });
+/** A test of the account, also one made up to 0.1.67, which had no mark of its own. */
+const isTest = (r: KaggleRun) => r.test === true || (r.kind === "script" && r.title === "BitPull test");
+/** Keeps the last test of each account: the older ones say nothing more (owner's request, 2026-12-16). */
+export const tidyTests = () =>
+  change((list) => {
+    const seenUsers = new Set<string>();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const r = list[i]!;
+      if (!isTest(r)) continue;
+      r.test = true;
+      if (seenUsers.has(r.user) && !active(r)) list.splice(i, 1);
+      seenUsers.add(r.user);
+    }
+  });
+export async function testKaggle(): Promise<KaggleRun> {
+  const { user } = await connected();
+  // Pressed twice: the test already under way is the answer.
+  const going = (await kaggleRuns()).find((r) => isTest(r) && r.user === user && active(r));
+  if (going) return going;
+  const run = await startKaggle({ test: true, folder: join(bitpullHome(), "kaggle-test", user), kind: "script", title: "BitPull test", internet: true, accelerator: "cpu", maxHours: 0.2, code: 'import urllib.request\nurllib.request.urlopen("https://pypi.org/simple/pip/", timeout=30).read(100)\nopen("ok.txt", "w").write("ok")\n' });
+  await tidyTests();
+  return run;
+}
 
 /** Refusals that are about the account itself, not about one piece of work. */
 const ACCOUNT_FAULT = /^kaggle_(account_new|phone|token_invalid|token_unknown)/;
-let noting: Promise<unknown> = Promise.resolve();
 /** Written down after each real work: what agents and the panel say about the account comes from here. */
 function note(user: string, ok: boolean, error?: string): Promise<unknown> {
-  noting = noting.then(async () => {
+  return oneAtATime(async () => {
     const a = await accounts();
     const x = (a.list ?? []).find((y) => y.user === user);
     if (!x) return;
@@ -197,7 +234,6 @@ function note(user: string, ok: boolean, error?: string): Promise<unknown> {
     await saveAccounts(a);
     seen = null;
   }).catch(() => undefined);
-  return noting;
 }
 
 export type KaggleAccountState = { state: "none" | "untested" | "works" | "blocked" | "unknown"; user: string | null; gpuLeft: number | null; tpuLeft: number | null; at: string | null; error: string | null };
@@ -233,27 +269,35 @@ export async function kaggleForAgents(): Promise<string> {
   if (k.state === "works") return `Kaggle (free graphics cards of the person's own account): an account is connected and WORKS (last work ran${day(k.at)}).${left} Use kaggle_run for heavy Python work (training, many files, models): it starts and ends, 12 hours at most, only for the person's own non-commercial work, and they approve each time.`;
   if (k.state === "untested") return `Kaggle (free graphics cards of the person's own account): an account is connected but has NOT run any work yet, so it is not known whether Kaggle lets it.${left} Say so if you propose it; the first kaggle_run will tell.`;
   const why = `${(await kaggleHelp(k.error ?? "").catch(() => null)) ?? k.error ?? ""}`;
+  if (k.state === "blocked" && /^kaggle_no_internet/.test(k.error ?? "")) return `Kaggle (free graphics cards of the person's own account): an account is connected, but its work has no internet and no graphics card until the person verifies their phone on Kaggle. ${why} Do not plan on it until then; tell the person once.`;
   if (k.state === "blocked") return `Kaggle (free graphics cards of the person's own account): an account is connected but does NOT work: Kaggle refused it${day(k.at)}. ${why} Do not plan on it; tell the person, and try again only if they ask.`;
   return `Kaggle (free graphics cards of the person's own account): an account is connected, but Kaggle does not answer now. ${why}`;
 }
 
+/** For the computer's setup list: the accounts saved and what is missing on the one in use. Never asks Kaggle: it is drawn often. */
+export async function kaggleSummary(): Promise<{ users: string[]; problem: string | null }> {
+  const a = await accounts();
+  const now = (a.list ?? []).find((x) => x.user === a.current);
+  return { users: (a.list ?? []).map((x) => x.user), problem: now?.health && !now.health.ok ? (/^kaggle_[a-z_]+/.exec(now.health.error ?? "")?.[0] ?? "kaggle_refused") : null };
+}
+
 /** Forgets the account in use; the next one saved, if any, takes its place. */
-export async function disconnectKaggle() {
+export const disconnectKaggle = () => oneAtATime(async () => {
   const a = await accounts();
   if ((await kaggleRuns()).some((r) => active(r) && r.user === a.current)) throw new ToolError("kaggle_busy");
   const list = (a.list ?? []).filter((x) => x.user !== a.current);
   seen = null;
   if (!list.length) await rm(accountFile(), { force: true });
   else await saveAccounts({ current: list[0]!.user, list });
-}
+});
 
 /** The person picks which of their saved accounts new work goes to. Work already sent stays with its own. */
-export async function useKaggle(user: string) {
+export const useKaggle = (user: string) => oneAtATime(async () => {
   const a = await accounts();
   if (!(a.list ?? []).some((x) => x.user === user)) throw new ToolError("kaggle_other_account");
   await saveAccounts({ ...a, current: user });
   return { user };
-}
+});
 
 async function connected(): Promise<{ token: string; user: string }> {
   const a = await account();
@@ -324,7 +368,7 @@ const patch = (id: string, p: Partial<KaggleRun>) =>
 
 // ---- starting --------------------------------------------------------------------------------------------------------
 
-const PACKAGE = /^[A-Za-z0-9][\w.-]*(\[[\w,.-]+\])?([=<>~!]=?[\w.*+-]+)?$/;
+export const PACKAGE = /^[A-Za-z0-9][\w.-]*(\[[\w,.-]+\])?([=<>~!]=?[\w.*+-]+)?$/;
 const safeName = (s: string, taken: Set<string>) => {
   const clean = basename(s.replace(/\\/g, "/")).replace(/[^\p{L}\p{N}._ -]/gu, "_").replace(/^\.+/, "") || "file";
   let name = clean;
@@ -362,8 +406,33 @@ sys.exit(subprocess.run([sys.executable, main], cwd=out, env=env).returncode)
 `;
 }
 
+/**
+ * Whether a script reaches for the network (2026-12-16: internet is on only when the work needs it, so that code and
+ * data sent to Kaggle cannot leave it by mistake). When in doubt it is on; the person or the agent can say it.
+ */
+const NETWORK = /https?:\/\/|from_pretrained|snapshot_download|hf_hub|huggingface|load_dataset|kagglehub|torch\.hub|urllib|requests|httpx|aiohttp|urlopen|socket|wget|curl|\bgit\b|\bpip\b|\buv\b|\bapt\b|gdown|boto3|ftplib|paramiko|download\s*=\s*True|\.download\(|pretrained\s*=|weights\s*=/i;
+export const needsInternet = (code: string, packages: string[] = []) => packages.length > 0 || NETWORK.test(code);
+
+/** A shared group of the person keeps its members' work on their own computers: then nothing goes to Kaggle. */
+export async function kaggleAllowed(ctx: Pick<AgentContext, "config" | "client">) {
+  if (!ctx.config.token) return;
+  // When BitPull does not answer, what it said last time counts.
+  const name = await ctx.client.teams().then(
+    ({ teams }) => {
+      ctx.config.noKaggleCompany = (teams ?? []).find((x) => x.rules?.noKaggle)?.name ?? null;
+      return (ctx.config.privacyGroup = (teams ?? []).find((x) => x.rules?.privacy)?.name ?? null);
+    },
+    () => ctx.config.privacyGroup ?? null,
+  );
+  const t = name ? { name } : null;
+  if (t) throw new ToolError(`kaggle_group_privacy: ${t.name}`);
+  if (ctx.config.noKaggleCompany) throw new ToolError(`kaggle_company: ${ctx.config.noKaggleCompany}`);
+}
+
 export interface KaggleStart {
   kind: KaggleKind;
+  /** Internet inside the run; by default only when the code or its packages need it. */
+  internet?: boolean;
   title: string;
   /** Python. It reads the folder in BITPULL_INPUT and writes the results in BITPULL_OUTPUT (also the current folder). */
   code: string;
@@ -373,6 +442,7 @@ export interface KaggleStart {
   accelerator?: KaggleAccelerator;
   maxHours?: number;
   folder?: string;
+  test?: boolean;
 }
 
 export async function startKaggle(o: KaggleStart): Promise<KaggleRun> {
@@ -384,9 +454,15 @@ export async function startKaggle(o: KaggleStart): Promise<KaggleRun> {
   if (sizes.some((s) => s < 0)) throw new ToolError("kaggle_file_not_found");
   const total = sizes.reduce((a, b) => a + b, 0);
   if (total > INPUT_MAX) throw new ToolError("kaggle_too_large");
+  // No hours left: said now, before anything is sent (Kaggle would refuse it after the upload).
+  const chip = o.accelerator ?? "gpu";
+  if (chip !== "cpu") {
+    const left = (await kaggleStatus().catch(() => null))?.quota?.[chip]?.left;
+    if (left !== undefined && left !== null && left < 0.1) throw new ToolError("kaggle_quota");
+  }
   const id = `${Date.now().toString(36)}${randomBytes(3).toString("hex")}`;
   const run: KaggleRun = {
-    id, kind: o.kind, title: o.title.slice(0, 120) || o.kind, accelerator: o.accelerator ?? "gpu", state: "preparing", user, slug: null, dataset: null, url: null,
+    id, ...(o.test ? { test: true } : {}), kind: o.kind, title: o.title.slice(0, 120) || o.kind, accelerator: o.accelerator ?? "gpu", state: "preparing", user, slug: null, dataset: null, url: null, internet: o.internet ?? needsInternet(o.code, packages),
     createdAt: new Date().toISOString(), endedAt: null, folder: o.folder ?? join(resultsRoot(), `${new Date().toISOString().slice(0, 10)} ${o.kind} ${id.slice(-6)}`), files: [], error: null,
   };
   launching.add(id);
@@ -405,9 +481,16 @@ export async function startKaggle(o: KaggleStart): Promise<KaggleRun> {
 async function launch(run: KaggleRun, token: string, o: KaggleStart, inline: boolean, packages: string[]) {
   const taken = new Set<string>();
   const inputs = (o.inputs ?? []).map((f) => ({ ...f, name: safeName(f.name, taken) }));
+  let code = o.code;
+  if (code.length > CODE_INLINE_MAX) {
+    const name = safeName("bitpull-main.py", taken);
+    inputs.push({ name, data: Buffer.from(code) });
+    code = `import os\npath = os.path.join(os.environ["BITPULL_INPUT"], ${JSON.stringify(name)})\nexec(compile(open(path, encoding="utf-8").read(), path, "exec"))\n`;
+    inline = false;
+  }
   const files: Record<string, string> = {};
   if (inline) for (const f of inputs) files[f.name] = (f.data ?? (await readFile(f.path!))).toString("base64");
-  const text = wrapper({ code: o.code, packages, files, env: o.env });
+  const text = wrapper({ code, packages, files, env: o.env });
   if (text.length > SCRIPT_MAX) throw new ToolError("kaggle_code_too_large");
   if (!inline) {
     // Neutral names: Kaggle unpacks archives and may change names; the list gives them back inside the run.
@@ -438,19 +521,27 @@ async function launch(run: KaggleRun, token: string, o: KaggleStart, inline: boo
   const timeout = Math.round(Math.min(KAGGLE_MAX_HOURS, Math.max(0.1, o.maxHours ?? KAGGLE_MAX_HOURS)) * 3600);
   // Written down before asking: if the answer is lost, the run can still be found and removed.
   await patch(run.id, { slug });
-  const saved = await call<{ url?: string; error?: string; invalidDatasetSources?: string[] }>(token, "kernels.KernelsApiService", "SaveKernel", {
+  const save = () => call<{ url?: string; error?: string; invalidDatasetSources?: string[] }>(token, "kernels.KernelsApiService", "SaveKernel", {
     slug: `${run.user}/${slug}`,
     newTitle: slug,
     text,
     language: "python",
     kernelType: "script",
     isPrivate: true,
-    enableInternet: true,
+    enableInternet: run.internet !== false,
     enableGpu: run.accelerator === "gpu",
     enableTpu: run.accelerator === "tpu",
     ...(run.accelerator === "gpu" ? { machineShape: "NvidiaTeslaT4" } : run.accelerator === "tpu" ? { machineShape: "TpuV5E8" } : {}),
     datasetDataSources: inline ? [] : [`${run.user}/bitpull-data-${run.id}`],
     sessionTimeoutSeconds: timeout,
+  });
+  const saved = await save().catch(async (err: Error) => {
+    if (!/^kaggle_(unreachable|offline)/.test(err.message)) throw err;
+    // A moment's trouble at Kaggle: once more, unless it did take the work.
+    await wait(Math.min(every, 10_000));
+    await stillWanted(run.id);
+    const there = await call(token, "kernels.KernelsApiService", "GetKernelSessionStatus", { userName: run.user, kernelSlug: slug }).then(() => true, () => false);
+    return there ? {} as Awaited<ReturnType<typeof save>> : save();
   });
   if (saved.error) throw refusal(saved.error);
   if (saved.invalidDatasetSources?.length) throw new ToolError("kaggle_files_failed");
@@ -513,7 +604,7 @@ async function follow(id: string): Promise<KaggleRun> {
       if (status === "COMPLETE" || status === "ERROR" || status.startsWith("CANCEL")) {
         if (status === "COMPLETE") await patch(id, { state: "saving" });
         const { files, log } = await bringHome(token, run, status === "COMPLETE");
-        await patch(id, { state: status === "COMPLETE" ? "done" : "failed", files, endedAt: new Date().toISOString(), error: status === "COMPLETE" ? null : reason(s.failureMessage, log, status) });
+        await patch(id, { state: status === "COMPLETE" ? "done" : "failed", files, endedAt: new Date().toISOString(), error: status === "COMPLETE" ? null : reason(s.failureMessage, log, status).replace(/^kaggle_no_internet/, run.internet === false ? "kaggle_internet_off" : "kaggle_no_internet") });
         // It ran, whatever the script did: the account works (without internet it does not, for most work).
         const ended = (await kaggleRuns()).find((x) => x.id === id);
         await note(run.user, !/^kaggle_no_internet/.test(ended?.error ?? ""), /^kaggle_no_internet/.test(ended?.error ?? "") ? ended!.error! : undefined);
@@ -530,10 +621,18 @@ async function follow(id: string): Promise<KaggleRun> {
   }
 }
 
+/** The log without what Kaggle's own machinery writes after the work ended (seen live, 2026-12-16): it hid the real error. */
+export const ownLines = (log: string): string[] => {
+  const lines = log.trim().split("\n");
+  const end = lines.findIndex((l) => /^\[NbConvertApp\]|dist-packages\/(mistune|nbconvert)[./].*Warning/.test(l));
+  return (end > 0 ? lines.slice(0, end) : lines).filter((l) => l.trim());
+};
+
 /** Why it failed, in the words of the run: Kaggle's message, then the last lines written. */
 function reason(message: string | undefined, log: string, status: string): string {
-  const tail = log.trim().split("\n").slice(-6).join("\n").slice(-700);
-  if (/Temporary failure in name resolution|Name or service not known|Network is unreachable|No matching distribution/i.test(log)) return `kaggle_no_internet: ${tail}`;
+  const tail = ownLines(log).slice(-6).join("\n").slice(-700);
+  // The phone is not verified: nothing in the log helps the person more than our own words.
+  if (/Temporary failure in name resolution|Name or service not known|Network is unreachable/i.test(log)) return "kaggle_no_internet";
   return `kaggle_run_failed: ${[message || (status.startsWith("CANCEL") ? "cancelled on Kaggle" : ""), tail].filter(Boolean).join("\n") || "no message"}`;
 }
 
@@ -608,6 +707,7 @@ export const forgetKaggle = (id: string) =>
 
 /** When the app starts: the runs still at Kaggle are followed again; one whose files were going up cannot go on. */
 export async function resumeKaggle() {
+  if ((await kaggleRuns()).some(isTest)) await tidyTests();
   const list = (await kaggleRuns()).filter(active);
   if (!list.length) return;
   for (const r of list) {

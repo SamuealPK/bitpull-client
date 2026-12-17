@@ -1,3 +1,5 @@
+import { REFERENCE_ROLES, SOUND_ROLES } from "./films.js";
+import { RENDER_PLACES } from "./farrender.js";
 import { ToolError } from "./tools.js";
 import { KaggleAsk } from "./kagglerun.js";
 import { GPU_CLASSES, maskSecrets } from "@bitpull/core";
@@ -82,6 +84,8 @@ async function kaggleCall(answer: Promise<unknown>): Promise<unknown> {
   }
 }
 
+const VideoRefs = z.array(z.object({ mediaId: z.string().max(40), role: z.enum(REFERENCE_ROLES), note: z.string().max(500).optional(), shot: z.string().max(40).optional() })).max(40);
+const VideoSounds = z.array(z.object({ mediaId: z.string().max(40), role: z.enum(SOUND_ROLES), startSec: z.number().min(0).max(3600).optional(), volume: z.number().min(0).max(2).optional(), note: z.string().max(500).optional() })).max(40);
 export const APP_ACTIONS: AppAction[] = [
   // ---- reading -----------------------------------------------------------------------------------
   read("app_status", "State of this computer: account, credits, lending rules, what it offers, folders, computers.", "GET /api/status", false),
@@ -349,7 +353,7 @@ export const APP_ACTIONS: AppAction[] = [
     description:
       "Plan a render of a Blender scene (.blend, in an authorised folder) on BitPull, spending nothing: reads the scene with this computer's Blender (frames, size, engine, simulations not baked, missing files), splits it into small parts and says where they run and the most it may cost. placement mine: only the person's own computers (Windows, Linux, and Macs with Rosetta or the Blender installed there), free and without a plan or credits; auto (default): their own first, then other people's computers for credits. Without gpu the parts use processors (any computer; a Mac with Blender installed uses its own graphics card); with gpu (a class) other people's graphics cards, which need a plan that includes them (Base: consumer cards; Pro, Max: all). Show the text to the person before `render`. frames: e.g. 1-250 (default: the scene's own range); maxCredits: a higher spending limit for heavy scenes. Stops, spending nothing, if BitPull does not answer.",
     level: "read",
-    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional(), maxCredits: z.number().positive().max(100_000).optional().describe("The most the render may spend, in credits. Raise it for heavy scenes: every frame gets more time."), placement: z.enum(["mine", "auto"]).optional().describe("mine: only your own computers, free; auto (default): yours first, then other people's for credits") }).strict(),
+    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional(), maxCredits: z.number().positive().max(100_000).optional().describe("The most the render may spend, in credits. Raise it for heavy scenes: every frame gets more time."), placement: z.enum(RENDER_PLACES).optional().describe("mine: only your own computers, free; auto (default): yours first, then other people's for credits; group: your shared group's, free; rented: a graphics card BitPull rents, bought credits") }).strict(),
     routes: ["POST /api/render/plan"],
     run: (a, call) => call("POST /api/render/plan", a),
   },
@@ -360,7 +364,7 @@ export const APP_ACTIONS: AppAction[] = [
       "Render a Blender scene on BitPull (after render_plan, with the same arguments): the scene is packed into one file, uploaded once encrypted, split into small parts that render at the same time on the person's computers (and, with placement auto, other people's), and the frames come back into <scene>-render/frames next to it, with an MP4 video when this computer has Blender or ffmpeg. A part that runs out of memory is tried again with more, one lost by a computer that slept goes to another. With placement mine it is free and starts at once; otherwise it may spend credits, so the person approves it with a click, it never spends more than the approved limit and stops early if the first parts show it would pass it. Returns an id: follow it with render_status (where each part runs, why it waits).",
     level: "change",
     exposes: (a) => (a as { placement?: string }).placement !== "mine",
-    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional(), maxCredits: z.number().positive().max(100_000).optional().describe("The most the render may spend, in credits. Raise it for heavy scenes: every frame gets more time."), placement: z.enum(["mine", "auto"]).optional().describe("mine: only your own computers, free, no approval needed; auto (default): yours first, then other people's for credits") }).strict(),
+    input: z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(GPU_CLASSES).optional(), maxCredits: z.number().positive().max(100_000).optional().describe("The most the render may spend, in credits. Raise it for heavy scenes: every frame gets more time."), placement: z.enum(RENDER_PLACES).optional().describe("mine: only your own computers, free, no approval needed; auto (default): yours first, then other people's for credits; group: your shared group's, free; rented: a graphics card BitPull rents, bought credits") }).strict(),
     routes: ["POST /api/render/start"],
     feedback: true,
     run: (a, call) => call("POST /api/render/start", a),
@@ -379,13 +383,13 @@ export const APP_ACTIONS: AppAction[] = [
     name: "video_new",
     mcp: "bitpull_video_new",
     description:
-      "Start a new video like the short \"Keep Warm\": everything built in Blender by code you write (models, fur, rig, animation, lights), from the person's description and, if they want, images and sounds of their media library (ids from videos). references: images with a role (character, setting, style, object, other); sounds: music, voice or sound with startSec and volume. Returns the folder and the first request: then follow the make-film skill in that folder.",
+      "Start a new video like the short \"Keep Warm\": everything built in Blender by code you write (models, fur, rig, animation, lights), from the person's description and, if they want, images and sounds of their media library (ids from videos). references: images and videos with a role (character, setting, style, object, logo, motion = the movements to follow, other); sounds: music, voice or sound with startSec and volume. Returns the folder and the first request: then follow the make-film skill in that folder.",
     level: "change",
     input: z
       .object({
         title: z.string().min(1).max(80),
         brief: z.string().min(1).max(8000).describe("What happens, in the person's words"),
-        references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["character", "setting", "style", "object", "logo", "other"]), note: z.string().max(500).optional() })).max(20).optional(),
+        references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(REFERENCE_ROLES), note: z.string().max(500).optional() })).max(20).optional(),
         sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).optional(), volume: z.number().min(0).max(2).optional(), note: z.string().max(500).optional() })).max(20).optional(),
         seconds: z.number().min(1).max(3600).optional(),
         quality: z.enum(["draft", "hd", "full-hd", "4k"]).optional().describe("Sets the short side: draft 480, hd 720, full-hd 1080, 4k 2160 (about four times the rendering work of full-hd)"),
@@ -410,19 +414,28 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "video_change",
     mcp: "bitpull_video_change",
-    description: "Write down a change the person asks on one shot (or the whole video, shot null), optionally at a point of its preview (x, y from 0 to 1): returns the request to follow, which changes and renders only that shot.",
+    description: "Write down a change the person asks on one shot (or the whole video, shot null), optionally at a point of its preview (x, y from 0 to 1): returns the request to follow, which changes and renders only that shot. references and sounds: new ones of the media library for this change; they join the video's list.",
     level: "change",
-    input: z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional() }).strict(),
+    input: z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional(), references: VideoRefs.optional(), sounds: VideoSounds.optional() }).strict(),
     routes: ["POST /api/video/change"],
     run: (a, call) => call("POST /api/video/change", a),
   },
   {
+    name: "video_references",
+    mcp: "bitpull_video_references",
+    description: "Set which images, videos and sounds of the media library one video uses: each list given replaces the video's own (read it first with video_info), so leave an item out to take it off this video; the file stays in the library. A reference can be for one shot only (shot). If soundsChanged is true, the finished video needs its sounds put in again (make_video, nothing is rendered).",
+    level: "change",
+    input: z.object({ folder: z.string().min(1).max(1000), references: VideoRefs.optional(), sounds: VideoSounds.optional() }).strict(),
+    routes: ["POST /api/video/references", "POST /api/video/sounds/apply"],
+    run: (a, call) => call("POST /api/video/references", a),
+  },
+  {
     name: "video_render",
     mcp: "bitpull_video_render",
-    description: "Render a video's shots (all, or the ones named) on BitPull, two at a time, then put them together with its sounds into output/<name>.mp4 once every frame is there. placement mine (default): only the person's computers, free; auto: also other people's for credits (approved with a click). Then wait with video_wait.",
+    description: "Render a video's shots (all, or the ones named) on BitPull, two at a time, then put them together with its sounds into output/<name>.mp4 once every frame is there. placement (video_places says which can be used now; the person chooses): mine (default): only their computers, free; group: their group's computers, free (teamId); auto: also other people's, for credits; rented: a graphics card BitPull rents, for bought credits, every scene in one go. Everything but mine is approved with a click. Then wait with video_wait.",
     level: "change",
-    exposes: (a) => (a as { placement?: string }).placement === "auto",
-    input: z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(["mine", "auto"]).optional(), maxCredits: z.number().positive().max(100_000).optional() }).strict(),
+    exposes: (a) => ((a as { placement?: string }).placement ?? "mine") !== "mine",
+    input: z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(RENDER_PLACES).optional(), teamId: z.string().max(60).optional(), maxCredits: z.number().positive().max(100_000).optional() }).strict(),
     routes: ["POST /api/video/render"],
     run: (a, call) => call("POST /api/video/render", a),
   },
@@ -598,13 +611,23 @@ export const APP_ACTIONS: AppAction[] = [
     run: (a, call) => call("POST /api/mobile/stores", a),
   },
   {
+    name: "video_places",
+    mcp: "bitpull_video_places",
+    description: "Where a video can be rendered now: mine (the person's computers), group (a shared group's, with its teamId), auto (the community, credits), rented (a graphics card rented by BitPull, bought credits an hour). Each says if it can be used and why not. With folder and placement (auto or rented): the most the render may cost; tell the person before video_render, and pass `each` as maxCredits.",
+    level: "read",
+    input: z.object({ folder: z.string().max(1000).optional(), placement: z.enum(["auto", "rented"]).optional() }).strict(),
+    routes: ["POST /api/video/places", "POST /api/video/cost"],
+    run: ({ folder, placement }, call) => (folder && placement ? call("POST /api/video/cost", { folder, placement }) : call("POST /api/video/places", {})),
+  },
+  {
     name: "video_realistic",
     mcp: "bitpull_video_realistic",
-    description: "\"Make it realistic\": one rendered shot of a video redone as a photorealistic clip by a paid video model (Seedance through OpenRouter): the render's first and last frame keep camera and framing, the character pictures are references; the clip replaces the render when the video is put together. Paid in credits per second: first call with quote: true (models with credits per second, shots with seconds) and tell the person the price, then call with shot (and model, prompt). Waits up to 20 minutes.",
+    description: "\"Make it realistic\": once the Blender video is rendered, an AI makes the same scenes photorealistic, following the render's camera and movements; the sound and the cuts stay, and the Blender video stays beside it. First call with quote: true: the paid models with the whole price in credits (follows: true keeps the movements best), and the open model Wan VACE (model \"open\") with the places where it can run (mine: this computer's NVIDIA card, network, kaggle: free; rented: bought credits an hour). Tell the person the choices and prices; then call with the model they chose (and place, shots, note: what they want to add). It runs in the background: follow it with video_wait or video_status. stop: true stops it. The result is output/<name>-realistic.mp4.",
     level: "change",
-    input: z.object({ folder: z.string().min(1).max(4000), quote: z.boolean().optional(), shot: z.string().max(80).optional(), model: z.string().max(120).optional(), prompt: z.string().max(1500).optional() }).strict(),
-    routes: ["POST /api/video/realistic"],
-    run: (a, call) => call("POST /api/video/realistic", a),
+    input: z.object({ folder: z.string().min(1).max(4000), quote: z.boolean().optional(), stop: z.boolean().optional(), model: z.string().max(120).optional(), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional() }).strict(),
+    exposes: (a) => !(a as { quote?: boolean; stop?: boolean }).quote && !(a as { stop?: boolean }).stop,
+    routes: ["POST /api/video/realistic", "POST /api/video/realistic/choices", "POST /api/video/realistic/stop"],
+    run: ({ quote, stop, ...a }, call) => (quote ? call("POST /api/video/realistic/choices", { folder: a.folder }) : stop ? call("POST /api/video/realistic/stop", { folder: a.folder }) : call("POST /api/video/realistic", a)),
   },
   {
     name: "video_publish_social",
@@ -650,7 +673,7 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "kaggle_run",
     mcp: "bitpull_kaggle_run",
-    description: "Runs work on the free graphics cards (2 NVIDIA T4) or TPU of the person's own Kaggle account: a Python script with its files, many questions to an open model, audio or video to text and subtitles, pictures from descriptions. It starts, works (12 hours at most) and ends; the results are saved on this computer and removed from Kaggle: follow it with kaggle. Costs no credits, uses their weekly free hours. Only for the person's own, personal and non-commercial work (Kaggle's terms); never a server, a tunnel or mining. Kaggle can read what is sent.",
+    description: "Runs work on the free graphics cards (2 NVIDIA T4) or TPU of the person's own Kaggle account: a Python script with its files, many questions to an open model, audio or video to text and subtitles, pictures from descriptions. It starts, works (12 hours at most) and ends; the results are saved on this computer and removed from Kaggle: follow it with kaggle. Costs no credits, uses their weekly free hours. Only for the person's own, personal and non-commercial work (Kaggle's terms); never a server, a tunnel, mining or Blender renders (Kaggle ends them). Kaggle can read what is sent.",
     level: "sensitive",
     input: KaggleAsk,
     routes: ["POST /api/kaggle/run"],
@@ -709,6 +732,33 @@ export const APP_ACTIONS: AppAction[] = [
     input: z.object({ id: z.string().min(1).max(100), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented", "kaggle"]) }).strict(),
     routes: ["POST /api/lab/quote"],
     run: (a, call) => call("POST /api/lab/quote", a),
+  },
+  {
+    name: "lab_unfilter_places",
+    mcp: "bitpull_lab_unfilter_places",
+    description: "Before lab_unfilter: where a model of the Models tab (its id from lab_models, or a catalogue model listed there as installed) can have its refusals removed, each place with its price or why it cannot: mine (this computer), network (another computer of the person), kaggle (their free hours), rented (bought credits by the hour). The first that can is the one to propose.",
+    level: "read",
+    input: z.object({ id: z.string().min(1).max(100) }).strict(),
+    routes: ["POST /api/lab/unfilter/places"],
+    run: (a, call) => call("POST /api/lab/unfilter/places", a),
+  },
+  {
+    name: "lab_unfilter",
+    mcp: "bitpull_lab_unfilter",
+    description: "Makes a version of an open-weight model that no longer refuses to answer (Heretic; no data needed, half an hour to a few hours). Only when the person asked for it, at the place they chose from lab_unfilter_places; say the price first. It works only after the person ticked the notice in the Models tab (adult, answers for the use): an assistant must never do that for them; on lab_unfilter_accept tell them to press the button in the app. The result stays theirs: it is never lent. Follow it with lab_models.",
+    level: "sensitive",
+    input: z.object({ id: z.string().min(1).max(100), place: z.enum(["mine", "network", "kaggle", "rented"]) }).strict(),
+    routes: ["POST /api/lab/unfilter"],
+    run: (a, call) => call("POST /api/lab/unfilter", a),
+  },
+  {
+    name: "lab_stop",
+    mcp: "bitpull_lab_stop",
+    description: "Stops the version of a model being made (training or without refusals), wherever it runs: this computer, another one, Kaggle or a rented graphics card, whose minutes end there. Only when the person asks.",
+    level: "change",
+    input: z.object({ id: z.string().min(1).max(100) }).strict(),
+    routes: ["POST /api/lab/stop"],
+    run: (a, call) => call("POST /api/lab/stop", a),
   },
   {
     name: "lab_finish",
@@ -839,7 +889,7 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "media_add",
     mcp: "bitpull_media_add",
-    description: "Add an image (PNG, JPG, WebP, GIF) or a sound (MP3, WAV, M4A, AAC, OGG, FLAC) from an authorised folder to the person's media library, with a name and a note on what it is; every video can then use it.",
+    description: "Add an image (PNG, JPG, WebP, GIF), a sound (MP3, WAV, M4A, AAC, OGG, FLAC) or a video (MP4, MOV, WebM, MKV) from an authorised folder to the person's media library, with a name and a note on what it is; every video can then use it.",
     level: "change",
     input: z.object({ path: z.string().min(1).max(1000), name: z.string().max(80).optional(), note: z.string().max(500).optional() }).strict(),
     routes: ["POST /api/video/media/add"],
@@ -1011,6 +1061,15 @@ export const APP_ACTIONS: AppAction[] = [
     input: None,
     routes: ["POST /api/update"],
     run: (_a, call) => call("POST /api/update", {}),
+  },
+  {
+    name: "auto_update",
+    mcp: "bitpull_auto_update",
+    description: "Turn on or off the desktop app installing new versions by itself when BitPull is not in use. Off: the person is told of a new version and installs it when they want.",
+    level: "change",
+    input: z.object({ on: z.boolean() }).strict(),
+    routes: ["POST /api/update/auto"],
+    run: (a, call) => call("POST /api/update/auto", a),
   },
   {
     name: "connect_tool",
@@ -1578,7 +1637,15 @@ export const APP_ACTIONS: AppAction[] = [
     routes: ["POST /api/templates/publish"],
     run: (a, call) => call("POST /api/templates/publish", a),
   },
-  read("php_machine_quote", "What a PHP site's machine costs on BitPull's hosting (always on, bought credits): credits per hour and per month, and the person's bought credits.", "POST /api/sites/machine-quote"),
+  {
+    name: "use_machine",
+    description: "Set a site folder to be published on BitPull with its own server, on a machine BitPull rents for the person (always on, bought credits by the hour: say the price from php_machine_quote first). Recognises Node.js (package.json with a start script, Next.js with server pages included), Python (requirements.txt with main.py, app.py or a Procfile), Ruby (config.ru or app.rb), Go (go.mod) and PHP; the server must listen on the PORT variable and keep its data in the folder of the BITPULL_DATA variable. A start.sh or a Procfile's web line says how to start anything else. Writes \"machine\" in bitpull.json; then use publish_site with provider bitpull.",
+    level: "change",
+    input: z.object({ folder: path }).strict(),
+    routes: ["POST /api/sites/machine-use"],
+    run: (a, call) => call("POST /api/sites/machine-use", a),
+  },
+  read("php_machine_quote", "What a machine for an app with its own server (PHP, Node.js, Python, Ruby, Go) costs on BitPull's hosting (always on, bought credits): credits per hour and per month, and the person's bought credits.", "POST /api/sites/machine-quote"),
   {
     name: "site_stats",
     description: "Visit statistics of a site the person published from a folder (a small script BitPull adds to the pages; no cookies, no IP kept, Do Not Track respected): views and visitors per day, top pages, referring sites, and whether the counter is on. days: 1–365 (default 30).",
@@ -1774,6 +1841,7 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/ide/vscode/events": "The editor's own link to VS Code, not an action.",
   "POST /api/ide/vscode/model": "The editor's own link to VS Code, not an action.",
   "POST /api/ide/vscode/theme": "The editor's own link to VS Code, not an action.",
+  "POST /api/update/seen": "The person has read a notice.",
   "GET /api/update/safe": "Asked by the desktop app before it installs an update; not for an AI.",
   "POST /api/ide/vscode/drop": "The editor's own link to VS Code, not an action.",
   "POST /api/ide/vscode/import/preview": "A setting of the person's editor.",
@@ -1892,6 +1960,8 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/hosting/remove-site": "The panel's own button for a BitPull site no folder here knows; an AI takes a site offline with unpublish_site, which the person confirms.",
   "POST /api/sites/forget": "Only tidies the panel's list after a site was deleted elsewhere; nothing for an AI to do.",
   "POST /api/ws/replace-text": "A text the person changed with their own double-click on the preview: it changes the site's file only by their action, never by an AI acting on the panel.",
+  "POST /api/ws/image-place": "Where a picture the person chose with their own click on the preview goes: part of that gesture, like replace-text.",
+  "POST /api/ws/replace-image": "A picture the person changed with their own click on the preview: an AI changes the project's files itself.",
   "POST /api/ws/history": "The person's own editor, on their own folder: files and git change only by their click, never by an AI acting on the panel.",
   "POST /api/ws/version": "The person's own editor, on their own folder: files and git change only by their click, never by an AI acting on the panel.",
   "POST /api/ws/preview": "The person's own editor, on their own folder: files and git change only by their click, never by an AI acting on the panel.",

@@ -42,8 +42,8 @@ export interface ConnectorCard {
 type Client = { loggedIn: boolean; connectorsAccount(): Promise<AccountConnectors> };
 
 /** Every service once, with what is connected in the account and on this computer. */
-export async function connectorCards(client: Client) {
-  const pub = connectorsPublic();
+export async function connectorCards(client: Client, lang?: string) {
+  const pub = connectorsPublic(lang);
   const local = await connectorList();
   let account: AccountConnectors | null = null;
   let accountError: string | null = null;
@@ -107,7 +107,7 @@ export function connectorsForAi(view: Awaited<ReturnType<typeof connectorCards>>
 }
 
 /** Disconnects a card: its keys leave the account (and every project they were attached to); its MCP connector, this computer. */
-export async function disconnectCard(client: Client & { connectorRemove(id: string): Promise<unknown> }, id: string) {
+export async function disconnectCard(client: Client & { connectorRemove(id: string): Promise<unknown> }, id: string, lang?: string) {
   const key = String(id ?? "");
   if (!key) throw new ToolError("invalid_request");
   const cards = (await connectorCards(client)).connectors;
@@ -118,5 +118,5 @@ export async function disconnectCard(client: Client & { connectorRemove(id: stri
     const i = (await integrations()).find((x) => x.connector === card.local!.id || x.name === card.local!.id);
     if (i) await updateIntegration({ name: i.name, remove: true });
   }
-  return connectorCards(client);
+  return connectorCards(client, lang);
 }

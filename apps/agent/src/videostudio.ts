@@ -1,7 +1,10 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { filmPrompt, filmStatus, readFilm } from "./films.js";
+import { filmPrompt, filmStatus, readFilm, referencesNow } from "./films.js";
+import { bitpullHome } from "./config.js";
+import { RENDER_PLACES, type RenderPlace } from "./farrender.js";
+import { realisticRun } from "./realistic.js";
 import type { ProjectManager } from "./projects.js";
 import { ToolError, type AgentContext } from "./tools.js";
 
@@ -20,10 +23,29 @@ const STATE = ".bitpull-studio.json";
 
 export interface StudioState {
   session: string;
-  placement: "mine" | "auto";
+  placement: RenderPlace;
+  teamId?: string;
   model: string;
   modelName: string;
   started: string;
+  /** The references the AI was last told about. */
+  references?: string;
+}
+
+/**
+ * Where the person chose to create each video: kept with BitPull's own settings, never read from the video's folder,
+ * which an AI can write and which may come from someone else.
+ */
+const placesFile = () => join(bitpullHome(), "video-places.json");
+export async function chosenPlace(folder: string): Promise<{ placement: RenderPlace; teamId?: string } | null> {
+  const all = await readFile(placesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, { placement: RenderPlace; teamId?: string }>, () => ({}) as Record<string, never>);
+  const p = all[folder];
+  return p && (RENDER_PLACES as readonly string[]).includes(p.placement) ? p : null;
+}
+async function keepPlace(folder: string, placement: RenderPlace, teamId?: string) {
+  const all = await readFile(placesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => ({}));
+  await mkdir(bitpullHome(), { recursive: true });
+  await writeFile(placesFile(), JSON.stringify({ ...all, [folder]: { placement, ...(teamId ? { teamId } : {}) } }, null, 2));
 }
 
 export async function readStudio(folder: string): Promise<StudioState | null> {
@@ -61,22 +83,29 @@ export async function studioEstimate(ctx: AgentContext, folder: string) {
   return { computers: ready.length, names: ready.map((x) => x.name).slice(0, 6), minutes: ready.length ? { lo, hi } : null, seconds: film.format.seconds };
 }
 
+const WHERE: Record<RenderPlace, string> = {
+  mine: "the person's own computers (free)",
+  group: "the computers of the person's group (free between members)",
+  auto: "the community (paid in credits, usually faster)",
+  rented: "a graphics card BitPull rents for this video (paid in bought credits by the minute, one machine that renders the whole video in one go, so render every scene together)",
+};
+
 /** The first request of a video made on the Video page: the film's own, plus how to speak to someone who is not technical. */
-async function studioPrompt(folder: string, placement: "mine" | "auto", lang: string) {
+async function studioPrompt(folder: string, placement: RenderPlace, lang: string) {
   return [
     await filmPrompt(folder),
     [
       "IMPORTANT: this person is not technical and works from BitPull's Video page, which shows only your messages and the pictures you look at.",
       `Write to them in plain everyday words, in their language (${lang}), short messages. Never mention code, files, folders, paths, Python, Blender, frames, shots, samples, render settings, JSON or tools: say "scene" for a shot, "creating the video" for rendering, "picture" for a preview.`,
-      `Where the video is made is already chosen: ${placement === "mine" ? "the person's own computers (free): render with placement mine" : "the community (paid in credits, usually faster): render with placement auto"}. Do not ask it again.`,
+      `Where the video is made is already chosen: ${WHERE[placement]}. video_render uses it by itself: do not ask it again.`,
       "Ask one approval only: the plan in a few simple lines (what happens in each scene) and roughly how long it will take. Then work to the end without asking, and keep the person informed with one short line at each step (\"I am building the second scene\", \"I am creating the video: 40% done\").",
-      "Show each preview picture by looking at it (view_image on previews/…): the page shows the person every picture you look at. When the video is ready, say so in one line: the page shows it with Download and Share.",
+      "Show each preview picture by looking at it (view_image on previews/…): the page shows the person every picture you look at. When the video is ready, say so in one line: the page shows it with Download, Share and \"Make it realistic\" (an AI makes the same scenes photorealistic; the person starts it there with one button, never start it yourself).",
     ].join("\n"),
   ].join("\n\n");
 }
 
 /** Starts (or continues) the chat of a video on the Video page. */
-export async function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: "mine" | "auto"; lang?: string; remember?: boolean }) {
+export async function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
   if (!existsSync(join(folder, "film.json"))) throw new ToolError("video_not_found");
   const old = await readStudio(folder);
   if (old && (await projects.state({ id: old.session }).then(() => true, () => false))) return { session: old.session, resumed: true };
@@ -85,14 +114,26 @@ export async function studioStart(ctx: AgentContext, projects: ProjectManager, f
   const model = await studioModel(ctx);
   if (o.remember) {
     ctx.config.videoPlacement = o.placement;
+    ctx.config.videoTeamId = o.teamId;
     await ctx.save();
   }
   const v = (await projects.open({ folder, model: model.id, modelName: model.name, paid: true, placement: "auto", mode: "auto", remoteConfirmed: true, background: true })) as { id: string };
   projects.setTitle(v.id, (await readFilm(folder)).title.slice(0, 80));
-  const st: StudioState = { session: v.id, placement: o.placement, model: model.id, modelName: model.name, started: new Date().toISOString() };
+  const st: StudioState = { session: v.id, placement: o.placement, ...(o.teamId ? { teamId: o.teamId } : {}), model: model.id, modelName: model.name, started: new Date().toISOString(), references: (await referencesNow(folder)).key };
   await writeFile(join(folder, STATE), JSON.stringify(st, null, 2));
+  await keepPlace(folder, o.placement, o.teamId);
   await projects.send({ id: v.id, text: await studioPrompt(folder, o.placement, o.lang || "the language the person writes in") });
   return { session: v.id, resumed: false };
+}
+
+/** A render that costs credits, waiting for the person's yes: how much at most, and where. */
+function spending(p: { tool?: string; args?: string }): { spend?: { credits: number; place: string; scenes: number } } {
+  if (p.tool !== "video_render") return {};
+  try {
+    return { spend: JSON.parse(p.args ?? "") as { credits: number; place: string; scenes: number } };
+  } catch {
+    return {};
+  }
 }
 
 /** What the person is told the work is doing now: from the agent's last step and the render. */
@@ -126,9 +167,10 @@ export async function studioState(projects: ProjectManager, folder: string, afte
     previews.push(`${(await stat(p)).mtimeMs.toFixed(0).padStart(15, "0")}|${p}`);
   }
   const pics = previews.sort().reverse().slice(0, 12).map((x) => x.split("|")[1]!);
-  if (!st) return { started: false, render, previews: pics, video: film.video, title: film.film.title };
+  const making = await realisticRun(folder);
+  if (!st) return { started: false, render, previews: pics, video: film.video, realistic: film.realistic, making, title: film.film.title };
   const v = (await projects.state({ id: st.session, after, wait }).catch(() => null)) as null | {
-    status: string; pending: { id: string; type: string; text?: string; command?: string } | null; events: { n: number; kind: string; text?: string; action?: string; path?: string; image?: string }[]; total: number; used: { credits: number; minutes: number };
+    status: string; pending: { id: string; type: string; text?: string; command?: string; tool?: string; args?: string } | null; events: { n: number; kind: string; text?: string; action?: string; path?: string; image?: string }[]; total: number; used: { credits: number; minutes: number };
   };
   if (!v) return { started: true, lost: true, session: st.session, render, previews: pics, video: film.video, title: film.film.title };
   // Only what a person reads: their messages, the AI's words, pictures; the steps become one line of status.
@@ -151,7 +193,7 @@ export async function studioState(projects: ProjectManager, folder: string, afte
     modelName: st.modelName,
     status: v.status,
     doing: doingNow(v.events, running, render),
-    question: v.pending ? { id: v.pending.id, text: v.pending.text ?? v.pending.command ?? "" } : null,
+    question: v.pending ? { id: v.pending.id, text: v.pending.text ?? v.pending.command ?? "", ...spending(v.pending) } : null,
     messages,
     total: v.total,
     minutes: v.used.minutes,
@@ -159,6 +201,8 @@ export async function studioState(projects: ProjectManager, folder: string, afte
     render,
     previews: pics,
     video: film.video,
+    realistic: film.realistic,
+    making,
     title: film.film.title,
   };
 }
@@ -166,5 +210,9 @@ export async function studioState(projects: ProjectManager, folder: string, afte
 export async function studioSend(projects: ProjectManager, folder: string, text: string) {
   const st = await readStudio(folder);
   if (!st) throw new ToolError("studio_not_started");
-  return projects.send({ id: st.session, text: text.slice(0, 8000) });
+  // References added or taken off on the page since the last message: the AI is told with the next one.
+  const now = await referencesNow(folder);
+  const changed = st.references !== undefined && st.references !== now.key;
+  if (st.references !== now.key) await writeFile(join(folder, STATE), JSON.stringify({ ...st, references: now.key }, null, 2));
+  return projects.send({ id: st.session, text: text.slice(0, 8000) + (changed ? `\n\nIMPORTANT: this person is not technical. ${now.text}` : "") });
 }

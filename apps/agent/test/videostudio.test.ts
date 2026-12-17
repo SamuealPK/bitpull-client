@@ -55,7 +55,7 @@ describe("videos made on the Video page", () => {
     expect(r).toEqual({ session: "sess-1", resumed: false });
     expect(opened[0]).toMatchObject({ folder, model: "m-sonnet", paid: true, mode: "auto", remoteConfirmed: true });
     expect(sent[0]).toContain("Never mention code, files");
-    expect(sent[0]).toContain("render with placement mine");
+    expect(sent[0]).toContain("the person's own computers (free)");
     expect(ctx.config.videoPlacement).toBe("mine");
     expect((await readStudio(folder))?.session).toBe("sess-1");
     // Opened again: the same conversation goes on.

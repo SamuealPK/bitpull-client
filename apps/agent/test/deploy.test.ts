@@ -241,6 +241,24 @@ describe("publishing", () => {
     setHostingClient(() => null);
   });
 
+  it("BitPull: a project brought from the browser updates the site it already has, never a second one", async () => {
+    const asked: any[] = [];
+    setHostingClient(() => ({
+      hostingStart: async (b) => (asked.push(b), { site: b.site ?? "new-site", jwt: "upload-jwt", buckets: [], uploadUrl: "https://api.cloudflare.com/client/v4/accounts/acc-bp/workers/assets/upload" }),
+      hostingFinish: async (b) => ({ site: b.site, url: `https://${b.site}.bitpull-sites.workers.dev` }),
+    }));
+    fakeFetch({});
+    const link = (o: object) => JSON.stringify({ id: "00000000-0000-4000-8000-000000000001", name: "Pizzeria", kind: "site", site: "pizzeria-1a2b", siteUrl: "https://pizzeria-1a2b.bitpull-sites.workers.dev", workspace: null, rev: 1, files: {}, sync: true, syncedAt: "2026-12-16T00:00:00Z", conflict: null, ...o });
+    const mine = site({ "index.html": "<h1>x</h1>", ".bitpull/web-project.json": link({}) });
+    expect((await waitJob(startPublish(mine, "bitpull"), 10_000)).result!.url).toContain("pizzeria-1a2b");
+    expect(asked[0].site).toBe("pizzeria-1a2b");
+    // A shared workspace's site is its owner's: from here it would be refused, so a site of one's own is made.
+    const shared = site({ "index.html": "<h1>x</h1>", ".bitpull/web-project.json": link({ workspace: "w1" }) });
+    await waitJob(startPublish(shared, "bitpull"), 10_000);
+    expect(asked[1].site).toBeUndefined();
+    setHostingClient(() => null);
+  });
+
   it("Vercel: creates the project, sends the variables and the sources, and waits for the build", async () => {
     fakeFetch({ "GET api.vercel.com/v2/user": () => ({ user: { username: "mario" } }) });
     await connect("vercel", { token: "vercel-token-123456" });
@@ -414,5 +432,31 @@ describe("PHP site", () => {
     expect(php).toContain("prepare(");
     expect(await backendLanguage(s.folder)).toBe("php");
     expect(s.prompt).toMatch(/serve/);
+  });
+});
+
+describe("an app with its own server", () => {
+  it("is recognised from its files, and the choice is kept in bitpull.json beside what was there", async () => {
+    const { mkdtemp, readFile, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { chooseMachine, detectMachine, machineKind } = await import("../src/deploy.js");
+    const folder = async (files: Record<string, string>) => {
+      const dir = await mkdtemp(join(tmpdir(), "bp-srv-"));
+      for (const [n, t] of Object.entries(files)) await writeFile(join(dir, n), t);
+      return dir;
+    };
+    expect(await detectMachine(await folder({ "package.json": '{"scripts":{"start":"node server.js"}}' }))).toBe("node");
+    expect(await detectMachine(await folder({ "package.json": '{"scripts":{"dev":"vite"}}' }))).toBeNull();
+    expect(await detectMachine(await folder({ "requirements.txt": "flask", "app.py": "" }))).toBe("python");
+    expect(await detectMachine(await folder({ "requirements.txt": "flask" }))).toBeNull();
+    expect(await detectMachine(await folder({ "config.ru": "" }))).toBe("ruby");
+    expect(await detectMachine(await folder({ "go.mod": "module x" }))).toBe("go");
+    const dir = await folder({ "go.mod": "module x", "bitpull.json": '{"stats":{"on":true}}' });
+    expect(await machineKind(dir)).toBeNull();
+    expect(await chooseMachine(dir)).toBe("go");
+    expect(JSON.parse(await readFile(join(dir, "bitpull.json"), "utf8"))).toEqual({ stats: { on: true }, machine: "go" });
+    expect(await machineKind(dir)).toBe("go");
+    await expect(chooseMachine(await folder({ "readme.md": "" }))).rejects.toThrow("machine_not_recognised");
   });
 });

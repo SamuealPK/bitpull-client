@@ -107,7 +107,7 @@ export async function decryptFile(src: string, dst: string, key: Buffer | null) 
 }
 
 // ---- the key, given by the person's browser over the encrypted channel ------------------------------------
-type Unlock = { key: string; copy?: { id: string; key: string; name?: string } };
+type Unlock = { key: string; /** Yes to start from empty when the saved work belongs to another browser's key. */ fresh?: boolean; copy?: { id: string; key: string; name?: string } };
 let unlocked: Unlock | null = null;
 let onUnlock: ((u: Unlock) => Promise<unknown>) | null = null;
 /** What the browser sees (GET /api/workspace): this is a cloud machine, and whether it still waits for the key. */
@@ -121,7 +121,10 @@ export async function workspaceUnlock(body: unknown) {
   if (b.copy && (typeof b.copy.id !== "string" || typeof b.copy.key !== "string")) throw new Error("bad_copy");
   if (unlocked) return { ok: true, already: true };
   unlocked = b;
-  return { ok: true, ...((await onUnlock?.(b)) as object | undefined) };
+  const r = (await onUnlock?.(b)) as { wrongKey?: boolean } | undefined;
+  // Work saved with another browser's key: still waiting, so that the right key can come (or "start from empty").
+  if (r?.wrongKey) unlocked = null;
+  return { ok: true, ...r };
 }
 /** Tests: back to locked. */
 export function resetWorkspaceKey() {
@@ -197,9 +200,11 @@ export async function runWorkspace(task: WorkspaceTask, d: WorkspaceDeps): Promi
   // The work comes back only when the person's browser gives the key; a cloud copy too, when asked for.
   let key: Buffer | null = null;
   onUnlock = async (u) => {
-    key = Buffer.from(u.key, "base64");
+    const given = Buffer.from(u.key, "base64");
     let restored = false;
-    try { restored = await restore(task.restore, d.home, d.http, key); } catch (err) { if ((err as Error).message === "wrong_key") return { restored: false, wrongKey: true }; }
+    // With the wrong key nothing is saved at the end: the work of the other browser is not written over.
+    try { if (!u.fresh) restored = await restore(task.restore, d.home, d.http, given); } catch (err) { if ((err as Error).message === "wrong_key") return { restored: false, wrongKey: true }; }
+    key = given;
     let copy: unknown = null;
     if (u.copy) {
       const safe = (u.copy.name || "project").replace(/[^\w.\- ]+/g, "-").slice(0, 60) || "project";

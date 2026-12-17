@@ -1,4 +1,4 @@
-import { appVault, isSealed } from "./vault.js";
+import { appVault, isSealed, writeWhole } from "./vault.js";
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -107,7 +107,15 @@ export interface Config {
   /** How long to wait for answers from the network's AI models (minutes); the person or their AI sets it. */
   answerWaitMinutes?: number;
   /** Where videos made on the Video page are created when the person said "remember" (2026-12-10): own computers or the community. */
-  videoPlacement?: "mine" | "auto";
+  videoPlacement?: "mine" | "auto" | "group" | "rented";
+  /** The shared group in privacy mode, as BitPull said last time (its work never goes to Kaggle). */
+  privacyGroup?: string | null;
+  /** The company that allows no work on Kaggle (BitPull Business), as the server last said. */
+  noKaggleCompany?: string | null;
+  /** With "group": which one. */
+  videoTeamId?: string;
+  /** When the person said they are an adult and answer for how they use models without refusals (unfilter.ts). */
+  unfilterAccepted?: string;
   /** Where group models go, in order of preference; ~/.bitpull is always the last choice. */
   modelFolders?: string[];
   /** The AI in the chat: whether it may use the app, and whether its own changes need no click. */
@@ -129,6 +137,8 @@ export interface Config {
     agentHash?: string;
     /** Set when a call found the agent file changed (or never approved): it did not run. */
     stale?: boolean;
+    /** Started on BitPull's cloud (bought credits), also with this computer off; here only when the cloud cannot. */
+    cloud?: boolean;
   }[];
   /** The real VS Code in Projects (VSCodium): on unless turned off; its port stays the same (its settings live per address). */
   vscode?: { enabled?: boolean; port?: number };
@@ -149,6 +159,11 @@ export interface Config {
   skillsShare?: boolean;
   /** The version whose update reminder the person put off ("remind me later"), until their next new chat. */
   updateLater?: string | null;
+  /** The desktop app installs new versions by itself when BitPull is not in use (default true; main.rs reads it too). */
+  autoUpdate?: boolean;
+  /** The version of the desktop app that ran last, and the one just installed, until the person has read the notice. */
+  seenVersion?: string;
+  updatedTo?: string | null;
   /** The person's browser joined through BitPull's extension (only the token's hash), see browser.ts. */
   browserLink?: import("./browser.js").BrowserLink | null;
   /** Sites where the AI may read and act in that browser, allowed by the person one by one. */
@@ -352,7 +367,7 @@ export async function saveConfig(cfg: Config, home = bitpullHome()): Promise<voi
   const vault = appVault(home);
   await vault.open(!hasSealed(plain));
   const toSave = vault.available ? mapSecrets(plain, (v) => vault.seal(v)) : plain;
-  await writeFile(configPath(home), JSON.stringify(toSave, null, 2), { mode: 0o600 });
+  await writeWhole(configPath(home), JSON.stringify(toSave, null, 2));
   if (base !== undefined) applySettings(cfg, plain);
   bases.set(cfg, JSON.stringify(plain));
   const st = await stat(configPath(home)).catch(() => null);

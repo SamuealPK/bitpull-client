@@ -12,7 +12,7 @@
  */
 import { execFile, spawn } from "node:child_process";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { platform } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -177,6 +177,31 @@ export async function readSecretJson<T>(file: string, empty: T, home: string): P
   }
 }
 
+/**
+ * Writes a file in one step: whoever reads it meanwhile finds the old text or the new one, never an empty or cut one
+ * (2026-12-16: read at the wrong moment, the Kaggle accounts looked gone and a finished run was marked as failed).
+ */
+export async function writeWhole(path: string, text: string): Promise<void> {
+  // A link (settings kept elsewhere by the person) stays a link.
+  const file = await realpath(path).catch(() => path);
+  const part = `${file}.${process.pid}-${randomBytes(4).toString("hex")}.part`;
+  try {
+    await writeFile(part, text, { mode: 0o600 });
+    for (let i = 0; ; i++) {
+      try {
+        return await rename(part, file);
+      } catch (err) {
+        // Windows refuses while another program has the file open: for a moment, usually.
+        if (i >= 20 || !/^(EPERM|EACCES|EBUSY)$/.test((err as NodeJS.ErrnoException).code ?? "")) throw err;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    }
+  } catch (err) {
+    await rm(part, { force: true }).catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function writeSecretJson(file: string, value: unknown, home: string, indent = 2): Promise<void> {
   const v = appVault(home);
   const current = await readFile(file, "utf8").catch(() => "");
@@ -184,5 +209,5 @@ export async function writeSecretJson(file: string, value: unknown, home: string
   await v.open(!wasSealed);
   if (wasSealed && !v.available) throw new Error("secrets_locked: the system's key store did not answer; nothing was changed");
   const text = JSON.stringify(value, null, indent);
-  await writeFile(file, v.available ? JSON.stringify({ bpv1: v.seal(text) }) : text, { mode: 0o600 });
+  await writeWhole(file, v.available ? JSON.stringify({ bpv1: v.seal(text) }) : text);
 }

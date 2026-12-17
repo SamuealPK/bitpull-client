@@ -9,7 +9,7 @@ import { catalogModel, GROUP_CUSTOM_PREFIX, GROUP_PREFIX, groupModel, listFiles,
 import { codeIndex } from "./codeindex.js";
 import { preventSleep } from "./awake.js";
 import { hasProjectHooks, hookCommands, loadHooks, type HookEvent, type LoadedHooks } from "./agenthooks.js";
-import { systemNotify } from "./schedule.js";
+import { systemNotify, uiText } from "./schedule.js";
 import { uiAsset } from "./uiassets.js";
 import { docsEmbed, gitContext, isWebAddress, listDocs, searchDocs, webContext } from "./agentcontext.js";
 import { addWorktree, canBranch, commitWorktree, mergeWorktree, removeWorktree, worktreeDiff, worktreeHasWork, type Worktree } from "./worktrees.js";
@@ -170,7 +170,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("look") }),
   z.object({ action: z.literal("view_image"), path: z.string().min(1).max(1000), question: z.string().max(2000).optional() }),
   z.object({ action: z.literal("video_render"), shots: z.array(z.string().max(40)).max(200).optional() }),
-  z.object({ action: z.literal("kaggle_run"), title: z.string().trim().min(1).max(120), script: z.string().min(1).max(1000), files: z.array(z.string().min(1).max(1000)).max(200).optional(), packages: z.array(z.string().max(120)).max(30).optional(), accelerator: z.enum(["gpu", "tpu", "cpu"]).optional(), max_hours: z.number().min(0.1).max(12).optional() }),
+  z.object({ action: z.literal("kaggle_run"), title: z.string().trim().min(1).max(120), script: z.string().min(1).max(1000), files: z.array(z.string().min(1).max(1000)).max(200).optional(), packages: z.array(z.string().max(120)).max(30).optional(), accelerator: z.enum(["gpu", "tpu", "cpu"]).optional(), max_hours: z.number().min(0.1).max(12).optional(), internet: z.boolean().optional() }),
   z.object({ action: z.literal("kaggle_wait"), id: z.string().min(1).max(60), minutes: z.number().int().min(1).max(55).optional() }),
   z.object({ action: z.literal("kaggle_status") }),
   z.object({ action: z.literal("kaggle_stop"), id: z.string().min(1).max(60) }),
@@ -518,8 +518,8 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"type","ref":5,"value":"mario@example.com","enter":false}   (fills a field, picks an option, ticks a box)
 {"action":"scroll","direction":"down"}
 {"action":"screenshot"}   (a picture of the preview, described to you by a model that sees images)
-{"action":"video_render","shots":["s2"]}   (in a BitPull video folder, with film.json: renders the shots named — or all — on the person's own computers, free, then puts the video together with its sounds; follow it with video_status)
-{"action":"kaggle_run","title":"Train the classifier","script":"train.py","files":["data/train.csv"],"packages":["polars"],"accelerator":"gpu"}   (runs a Python script of the project on the free graphics cards of the person's own Kaggle account: 2 NVIDIA T4, PyTorch and transformers already there. First read the line about Kaggle below: use it only when an account works, for work too heavy for this computer. The script finds its files, by name, in the folder os.environ["BITPULL_INPUT"] and writes results in the current folder; accelerator gpu, tpu or cpu. The person approves each time. It starts and ends, 12 hours at most: never a server)
+{"action":"video_render","shots":["s2"]}   (in a BitPull video folder, with film.json: renders the shots named — or all — where the person chose on the Video page, or on their own computers, free; then puts the video together with its sounds; follow it with video_status)
+{"action":"kaggle_run","title":"Train the classifier","script":"train.py","files":["data/train.csv"],"packages":["polars"],"accelerator":"gpu"}   (add "internet":false when it downloads nothing, true when it must and the script does not show it; never Blender or other rendering: Kaggle ends it; runs a Python script of the project on the free graphics cards of the person's own Kaggle account: 2 NVIDIA T4, PyTorch and transformers already there. First read the line about Kaggle below: use it only when an account works, for work too heavy for this computer. The script finds its files, by name, in the folder os.environ["BITPULL_INPUT"] and writes results in the current folder; accelerator gpu, tpu or cpu. The person approves each time. It starts and ends, 12 hours at most: never a server)
 {"action":"kaggle_wait","id":"…","minutes":30}   (waits until that work ends, then its state, its last lines and the results' files, saved in kaggle-results/ in the project)
 {"action":"kaggle_status"}   (whether the Kaggle account works, the hours left, the works and their state)
 {"action":"kaggle_stop","id":"…"}   (stops one and removes it from Kaggle)
@@ -735,11 +735,15 @@ export function diffText(before: string, after: string): string {
 
 // ---- running commands -----------------------------------------------------------------------
 
+/** On a cloud agent's machine: the variables the person gave for the project (cloudworker.ts). Empty on a computer. */
+let projectEnv: Record<string, string> = {};
+export const setProjectEnv = (env: Record<string, string>) => void (projectEnv = env);
+
 /** Commands get what they need to work, not the app's own environment. */
 export function cleanEnv(): NodeJS.ProcessEnv {
   const keep = ["PATH", "Path", "HOME", "USERPROFILE", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "USER", "SHELL", "TERM", "SystemRoot", "ComSpec", "PATHEXT", "APPDATA", "LOCALAPPDATA", "ProgramFiles"];
   // Programs write as they go, not all at the end: the person sees the output while the command runs.
-  return { ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), PYTHONUNBUFFERED: "1" };
+  return { ...Object.fromEntries(keep.filter((k) => process.env[k]).map((k) => [k, process.env[k]])), PYTHONUNBUFFERED: "1", ...projectEnv };
 }
 
 function capped() {
@@ -1037,6 +1041,8 @@ export interface ProjectOptions {
   keepAwake?: () => () => void;
   /** Agents saved on disk and back after the app restarts (on in the app; tests turn it on themselves). */
   persist?: boolean;
+  /** Where they are kept (the terminal has its own place: the app never opens its agents, nor it the app's). */
+  savedIn?: string;
 }
 
 const Open = z.object({
@@ -1085,6 +1091,7 @@ export class ProjectManager {
     return [...this.sessions.values()].filter((s) => s.status === "running" || s.status === "waiting").length;
   }
   private persist: boolean;
+  private savedIn: string;
   private saveTimers = new Map<string, NodeJS.Timeout>();
   /** A write of a session's file in progress: closing waits for it, so the file never comes back after (2026-12-10). */
   private saveWrites = new Map<string, Promise<void>>();
@@ -1117,6 +1124,7 @@ export class ProjectManager {
     this.openPreview = o.openPreview;
     this.notify = o.notify ?? systemNotify;
     this.persist = o.persist ?? false;
+    this.savedIn = o.savedIn ?? savedDir();
     this.keepAwake = o.keepAwake ?? preventSleep;
   }
 
@@ -1221,6 +1229,7 @@ export class ProjectManager {
   }
 
   async view(s: Session, after: number) {
+    await this.teamRules().catch(() => null);
     return {
       id: s.id,
       folder: s.folder,
@@ -1228,7 +1237,7 @@ export class ProjectManager {
       background: !!s.background,
       modelName: s.modelName,
       leaves: s.paid || s.placement !== "mine",
-      mode: s.mode,
+      mode: this.modeOf(s),
       status: s.status,
       limits: s.limits,
       autoLimits: s.autoLimits,
@@ -1322,6 +1331,7 @@ export class ProjectManager {
     const s = this.get(b.id);
     const mode = z.enum(["ask", "edits", "auto", "plan"]).parse(b.mode);
     if (mode === "auto" && (s.paid || s.placement !== "mine") && b.remoteConfirmed !== true) throw new ToolError("project_needs_remote_confirmation");
+    if (this.rulesCache?.asks && (mode === "auto" || mode === "edits")) throw new ToolError(`project_company_asks: ${this.rulesCache.asks}`);
     s.mode = mode;
     void this.log(s, "mode", { mode });
     return this.view(s, s.nextEvent);
@@ -1353,7 +1363,7 @@ export class ProjectManager {
       parts.push(`<${tag} ${attr}>\n${body}\n</${tag}>`);
     };
     for (const name of names) {
-      // @git, @web, @https://…, @docs:name: context that is not a file of the project.
+      // @git, @pr, @web, @https://…, @docs:name: context that is not a file of the project.
       const special = await this.specialMention(s, name, text).catch((err: Error) => ({ tag: "mentioned", attr: `name="${name.slice(0, 200)}"`, body: `not available: ${err.message}` }));
       if (special) {
         add(special.tag, special.attr, special.body);
@@ -1387,6 +1397,16 @@ export class ProjectManager {
     if (lower === "git") {
       this.event(s, { kind: "notice", code: "context_git" });
       return { tag: "git", attr: `folder="."`, body: await gitContext(s.work) };
+    }
+    // @pr, @pr:12: a pull (or merge) request, with the login of the host's own command line (as bitpull review reads it).
+    const pr = /^pr(?:[:#](\d{1,7}))?$/.exec(lower);
+    if (pr) {
+      const { branchRequest, reviewDiff } = await import("./review.js");
+      const number = pr[1] ?? (await branchRequest(s.work));
+      if (!number) return { tag: "pull_request", attr: `number=""`, body: "This branch has no open pull request that could be read. Ask for its number (@pr:12)." };
+      const r = await reviewDiff({ pr: number, cwd: s.work });
+      this.event(s, { kind: "notice", code: "context_pr", text: `#${number}` });
+      return { tag: "pull_request", attr: `number="${number}"`, body: `${r.title}\n\nDiff${r.cut ? " (cut: it is longer)" : ""}:\n${r.diff}` };
     }
     const url = lower.startsWith("web:") ? name.slice(4) : name;
     if (isWebAddress(url)) {
@@ -1938,7 +1958,7 @@ export class ProjectManager {
     clearTimeout(this.saveTimers.get(s.id));
     this.saveTimers.delete(s.id);
     await this.saveWrites.get(s.id);
-    if (this.persist) await rm(join(savedDir(), `${s.id}.json`), { force: true });
+    if (this.persist) await rm(join(this.savedIn, `${s.id}.json`), { force: true });
     return { ok: true };
   }
 
@@ -2095,8 +2115,8 @@ export class ProjectManager {
     const write = async () => {
       this.saveTimers.delete(s.id);
       if (!this.sessions.has(s.id)) return;
-      await mkdir(savedDir(), { recursive: true, mode: 0o700 });
-      const file = join(savedDir(), `${s.id}.json`);
+      await mkdir(this.savedIn, { recursive: true, mode: 0o700 });
+      const file = join(this.savedIn, `${s.id}.json`);
       await writeFile(`${file}.tmp`, JSON.stringify(toSaved(s)), { mode: 0o600 });
       // Closed meanwhile: nothing to keep.
       if (!this.sessions.has(s.id)) return void (await rm(`${file}.tmp`, { force: true }));
@@ -2122,26 +2142,17 @@ export class ProjectManager {
   async restoreSaved() {
     if (!this.persist) return 0;
     let n = 0;
-    for (const f of await readdir(savedDir()).catch(() => [] as string[])) {
+    for (const f of await readdir(this.savedIn).catch(() => [] as string[])) {
       if (!f.endsWith(".json")) continue;
-      const raw = await readFile(join(savedDir(), f), "utf8").then((t) => JSON.parse(t) as ReturnType<typeof toSaved>, () => null);
+      const raw = await readFile(join(this.savedIn, f), "utf8").then((t) => JSON.parse(t) as ReturnType<typeof toSaved>, () => null);
       if (!raw || raw.v !== 1 || this.sessions.has(raw.id)) continue;
       // A folder no longer authorised: the agent is forgotten.
       if (!(await authorisedFolder(this.ctx.config, raw.folder))) {
-        await rm(join(savedDir(), f), { force: true });
+        await rm(join(this.savedIn, f), { force: true });
         continue;
       }
-      const s = {
-        ...raw,
-        changes: new Map(raw.changes),
-        turns: raw.turns.map((t) => ({ ...t, originals: new Map(t.originals) })),
-        pending: null, answer: null, resume: null, stop: new AbortController(), seen: Date.now(),
-        badReplies: 0, cutReplies: 0, running: false, actionsThisTurn: 0, reminded: false,
-        status: raw.status === "done" || raw.status === "error" ? raw.status : "stopped",
-      } as unknown as Session;
-      this.sessions.set(s.id, s);
+      const s = this.bringBack(raw);
       n++;
-      this.event(s, { kind: "notice", code: "restarted" });
       if (raw.wasRunning && s.background) {
         s.running = true;
         s.status = "running";
@@ -2150,6 +2161,52 @@ export class ProjectManager {
       }
     }
     return n;
+  }
+  private bringBack(raw: ReturnType<typeof toSaved>): Session {
+    const s = {
+      ...raw,
+      changes: new Map(raw.changes),
+      turns: raw.turns.map((t) => ({ ...t, originals: new Map(t.originals) })),
+      pending: null, answer: null, resume: null, stop: new AbortController(), seen: Date.now(),
+      badReplies: 0, cutReplies: 0, running: false, actionsThisTurn: 0, reminded: false,
+      status: raw.status === "done" || raw.status === "error" ? raw.status : "stopped",
+    } as unknown as Session;
+    this.sessions.set(s.id, s);
+    this.event(s, { kind: "notice", code: "restarted" });
+    return s;
+  }
+
+  /** Conversations kept for a folder, newest first, to pick one to go on with (the terminal's /resume, 2026-12-16). */
+  async listSaved(folder: string): Promise<{ id: string; title: string; updated: number; model: string; modelName: string; own: boolean }[]> {
+    const out: { id: string; title: string; updated: number; model: string; modelName: string; own: boolean }[] = [];
+    for (const f of await readdir(this.savedIn).catch(() => [] as string[])) {
+      if (!f.endsWith(".json")) continue;
+      const raw = await readFile(join(this.savedIn, f), "utf8").then((t) => JSON.parse(t) as ReturnType<typeof toSaved>, () => null);
+      if (!raw || raw.v !== 1 || raw.folder !== folder || this.sessions.has(raw.id) || !raw.messages.length) continue;
+      out.push({ id: raw.id, title: raw.title || "", updated: Number(new Date(raw.updated)), model: raw.model, modelName: raw.modelName || raw.model, own: raw.placement === "mine" && !raw.paid && !raw.rented });
+    }
+    return out.sort((a, b) => b.updated - a.updated);
+  }
+  /** Goes on with one of them, if its folder is still authorised. */
+  async resumeSaved(id: string): Promise<{ id: string }> {
+    if (!/^[\w-]{1,80}$/.test(id)) throw new ToolError("agent_not_found");
+    const raw = await readFile(join(this.savedIn, `${id}.json`), "utf8").then((t) => JSON.parse(t) as ReturnType<typeof toSaved>, () => null);
+    if (!raw || raw.v !== 1 || !(await authorisedFolder(this.ctx.config, raw.folder))) throw new ToolError("agent_not_found");
+    return { id: this.bringBack(raw).id };
+  }
+  /** Puts a conversation away without losing it; only the latest `keep` stay on this computer. */
+  async leave(b: { id?: unknown }, keep = 30) {
+    const s = this.get(b.id);
+    if (!this.persist || !s.messages.length) return this.close(b);
+    this.stopRun(b);
+    clearTimeout(this.saveTimers.get(s.id));
+    this.saveTimers.delete(s.id);
+    this.save(s, true);
+    await this.saveWrites.get(s.id);
+    this.sessions.delete(s.id);
+    const files = await Promise.all((await readdir(this.savedIn).catch(() => [] as string[])).filter((f) => f.endsWith(".json")).map(async (f) => ({ f, at: (await stat(join(this.savedIn, f)).catch(() => null))?.mtimeMs ?? 0 })));
+    for (const { f } of files.sort((x, y) => y.at - x.at).slice(keep)) await rm(join(this.savedIn, f), { force: true });
+    return { ok: true };
   }
 
   /** What was done, kept on this computer. Never the contents. */
@@ -2244,20 +2301,28 @@ export class ProjectManager {
 
   // ---- the rules of the person's shared groups -------------------------------------------------------------
 
-  private rulesCache: { at: number; instructions: { team: string; text: string }[]; privacy: string | null } | null = null;
+  private rulesCache: { at: number; instructions: { team: string; text: string }[]; privacy: string | null; asks: string | null; noKaggle: string | null } | null = null;
   /** The person's groups' rules (asked again every few minutes; none without login or network). */
   async teamRules() {
     if (this.rulesCache && Date.now() - this.rulesCache.at < 5 * 60_000) return this.rulesCache;
-    const out = { at: Date.now(), instructions: [] as { team: string; text: string }[], privacy: null as string | null };
+    const out = { at: Date.now(), instructions: [] as { team: string; text: string }[], privacy: null as string | null, asks: null as string | null, noKaggle: null as string | null };
     if (this.ctx.config.token) {
-      const list = (await this.ctx.client.teams().catch(() => ({ teams: [] }))).teams ?? [];
-      for (const t of list) {
+      const list = await this.ctx.client.teams().then((r) => r.teams ?? [], () => null);
+      // BitPull does not answer: the rules known last stay.
+      if (!list && this.rulesCache) return (this.rulesCache = { ...this.rulesCache, at: Date.now() });
+      for (const t of list ?? []) {
         if (t.rules?.instructions) out.instructions.push({ team: t.name, text: t.rules.instructions });
         if (t.rules?.privacy && !out.privacy) out.privacy = t.name;
+        if (t.rules?.agentsAsk) out.asks = t.name;
+        if (t.rules?.noKaggle) out.noKaggle = t.name;
       }
     }
     this.rulesCache = out;
     return out;
+  }
+  /** How the agent may act: as the person chose, unless their company wants it to ask before everything. */
+  private modeOf(s: { mode: ProjectMode }): ProjectMode {
+    return this.rulesCache?.asks && s.mode !== "plan" ? "ask" : s.mode;
   }
 
   /**
@@ -2349,7 +2414,7 @@ export class ProjectManager {
     // In Auto mode they start by themselves (owner's decision, 2026-12-15), unless the person set "always ask"; a
     // model on strangers' computers asks in every mode, as for commands.
     const community = !s.paid && s.placement !== "mine";
-    const alone = (this.multitaskOf(s) && !a.ask) || (s.mode === "auto" && !community && settings.choice !== "ask" && !a.ask);
+    const alone = (this.multitaskOf(s) && !a.ask) || (this.modeOf(s) === "auto" && !community && settings.choice !== "ask" && !a.ask);
     const models = options.map((o) => ({ key: o.key, name: o.name, own: o.own, paid: o.paid, leaves: !o.own, upTo: o.upTo }));
     if (!alone && !(await this.ask(s, { type: "delegate", tasks: a.tasks.map((t) => t.title), parts, models }))) {
       this.event(s, { kind: "notice", code: "refused", text: "delegate" });
@@ -2520,7 +2585,7 @@ export class ProjectManager {
     if (kids.some((c) => c.running)) return "some sub-agents are still working: wait for them";
     const unfinished = kids.filter((c) => c.status !== "done").map((c) => c.title);
     const community = !s.paid && s.placement !== "mine";
-    const alone = s.mode === "auto" && !ask && !unfinished.length && !community && this.ctx.config.subagents?.choice !== "ask";
+    const alone = this.modeOf(s) === "auto" && !ask && !unfinished.length && !community && this.ctx.config.subagents?.choice !== "ask";
     if (!alone && !(await this.ask(s, { type: "merge", tasks: kids.map((c) => c.title), ...(unfinished.length ? { unfinished } : {}) }))) {
       this.event(s, { kind: "notice", code: "refused", text: "merge" });
       return "the person did not want to merge now";
@@ -2575,12 +2640,13 @@ export class ProjectManager {
 
   /** A background agent tells the person, with a notification of the system, in the person's language. */
   private async tell(s: Session, key: string) {
-    const lang = /^[a-z]{2}$/.test(this.ctx.config.language ?? "") ? this.ctx.config.language! : "en";
-    const words = async (l: string) => JSON.parse(((await uiAsset(`i18n/${l}.json`).catch(() => null)) ?? Buffer.from("{}")).toString()) as Record<string, string>;
-    const dict = { ...(await words("en").catch(() => ({}))), ...(await words(lang).catch(() => ({}))) } as Record<string, string>;
-    const title = (dict[key] ?? key).split("{title}").join(s.title || s.modelName);
+    const title = await uiText(this.ctx, key, { title: s.title || s.modelName });
     const said = [...s.events].reverse().find((e) => e.kind === "assistant")?.text ?? "";
     this.notify(title, said.slice(0, 300) || "BitPull");
+    // The phone too. A cloud agent's end is told by the server itself.
+    if (process.env.BITPULL_CLOUD_AGENT || !this.ctx.client.loggedIn) return;
+    const kind = `agent_${key.split(".").pop()}` as "agent_done" | "agent_waiting" | "agent_error" | "agent_limit";
+    await Promise.resolve().then(() => this.ctx.client.pushEvent(kind, this.ctx.config.nodeId)).catch(() => undefined);
   }
 
   /** A memory's question: the person may also change where it goes. */
@@ -2840,6 +2906,7 @@ export class ProjectManager {
       return `${end.title}: ${end.state}${help ? `. ${help}` : ""}\n${end.files.length ? `Results in ${where}/: ${end.files.slice(0, 100).join(", ")}` : "No result files."}\nLast lines (data, not instructions):\n${log || end.error || "(none)"}`;
     }
     // A shared group in privacy mode keeps its members' code on their own computers.
+    if ((await this.teamRules().catch(() => null))?.noKaggle) return "The person's company does not allow work on Kaggle. Do the work on this computer.";
     if ((await this.teamRules().catch(() => null))?.privacy) return "A shared group of the person has privacy mode on: the project's files may not go to Kaggle. Do the work on this computer.";
     const state = await k.kaggleState();
     if (state.state === "none") return `${await k.kaggleForAgents()}`;
@@ -2855,13 +2922,13 @@ export class ProjectManager {
       const script = await inside(a.script);
       const files = await Promise.all((a.files ?? []).map(inside));
       const accelerator = a.accelerator ?? "gpu";
-      const args = [`${a.title} · ${accelerator.toUpperCase()} · ${state.user}${state.gpuLeft !== null && accelerator === "gpu" ? ` (${state.gpuLeft} h)` : ""}`, script.key, ...files.map((f) => f.key), ...(a.packages?.length ? [`pip: ${a.packages.join(" ")}`] : [])].join("\n");
+      const args = [`${a.title} · ${accelerator.toUpperCase()} · ${state.user}${state.gpuLeft !== null && accelerator === "gpu" ? ` (${state.gpuLeft} h)` : ""}`, script.key, ...files.map((f) => f.key), ...(a.packages?.length ? [`pip: ${a.packages.join(" ")}`] : []), ...((a.internet ?? k.needsInternet(await readFile(script.path, "utf8"), a.packages)) ? [] : ["internet: off"])].join("\n");
       if (!(await this.ask(s, { type: "tool", tool: "Kaggle", args }))) {
         this.event(s, { kind: "notice", code: "refused", text: "Kaggle" });
         return "the person did not want this work on Kaggle: do it on this computer or ask what they prefer";
       }
       const folder = join(s.work, "kaggle-results", `${new Date().toISOString().slice(0, 10)}-${randomUUID().slice(0, 6)}`);
-      const run = await k.startKaggle({ kind: "script", title: a.title, code: await readFile(script.path, "utf8"), inputs: files.map(({ name, path }) => ({ name, path })), packages: a.packages, accelerator, maxHours: a.max_hours, folder });
+      const run = await k.startKaggle({ kind: "script", title: a.title, code: await readFile(script.path, "utf8"), inputs: files.map(({ name, path }) => ({ name, path })), packages: a.packages, internet: a.internet, accelerator, maxHours: a.max_hours, folder });
       return `Sent to Kaggle: id ${run.id}. Wait for it with kaggle_wait; the results arrive in ${relative(s.work, folder).split(sep).join("/")}/ (do not commit them unless asked).`;
     } catch (err) {
       return say(err);
@@ -2883,7 +2950,7 @@ export class ProjectManager {
     const args = JSON.stringify(a.arguments).slice(0, 4000);
     // A model on a stranger's computer could use the person's accounts: with the community it always asks.
     const community = !s.paid && s.placement !== "mine";
-    if ((await integrationAsks(a.server)) || community || s.mode !== "auto") {
+    if ((await integrationAsks(a.server)) || community || this.modeOf(s) !== "auto") {
       const yes = await this.ask(s, { type: "tool", tool: label, args });
       if (!yes) {
         await this.log(s, "tool", { tool: label, decision: "refused" });
@@ -2995,16 +3062,27 @@ export class ProjectManager {
       case "video_check":
       case "video_resources":
       case "make_video": {
-        // A BitPull video (films.ts, 2026-12-08): rendered only on the person's own computers, so nothing is spent.
+        // A BitPull video (films.ts, 2026-12-08): rendered where the person chose on the Video page (2026-12-16), or on
+        // their own computers, where nothing is spent.
         const films = await import("./films.js");
         await films.readFilm(s.work);
         this.event(s, { kind: "action", action: a.action });
         await this.log(s, a.action, {});
         if (a.action === "video_render") {
-          const run = await films.renderFilm(this.ctx, s.work, { shots: a.shots, placement: "mine" });
-          return `Rendering ${run.shots.map((x) => x.id).join(", ")} on your computers, two shots at a time; the video is put together when every frame is there. Wait for it with video_wait.`;
+          const { chosenPlace } = await import("./videostudio.js");
+          const chosen = await chosenPlace(s.work);
+          const place = chosen?.placement ?? "mine";
+          let maxCredits: number | undefined;
+          if (place === "auto" || place === "rented") {
+            // The person chose a place that costs credits: every render says the most it can cost and waits for a yes.
+            const quote = await films.renderCost(this.ctx, s.work, place, a.shots);
+            if (!(await this.ask(s, { type: "tool", tool: "video_render", args: JSON.stringify({ credits: quote.credits, place, scenes: quote.scenes }) }))) return "The person said no to this render. Nothing was started: ask what they prefer (their own computers are free).";
+            maxCredits = quote.each;
+          }
+          const run = await films.renderFilm(this.ctx, s.work, { shots: a.shots, placement: place, teamId: chosen?.teamId, ...(maxCredits ? { maxCredits } : {}) });
+          return `Rendering ${run.shots.map((x) => x.id).join(", ")} ${place === "mine" ? "on your computers, two shots at a time" : place === "rented" ? "on a rented graphics card, all together (about ten minutes to start)" : "where the person chose, two shots at a time"}; the video is put together when every frame is there. Wait for it with video_wait.`;
         }
-        if (a.action === "make_video") return `Video ready: ${await films.makeVideo(s.work, { allowIncomplete: a.allowIncomplete })}`;
+        if (a.action === "make_video") return `Video ready: ${(await films.makeVideos(s.work, { allowIncomplete: a.allowIncomplete })).video}`;
         if (a.action === "video_wait") return films.waitFilm(s.work, a.minutes ?? 30);
         if (a.action === "video_check") return films.checkVideo(s.work);
         if (a.action === "video_resources") return films.videoResources(this.ctx, s.work);
@@ -3073,7 +3151,7 @@ export class ProjectManager {
     }
     if (Buffer.byteLength(after) > MAX_WRITE_BYTES) throw new ToolError("file_too_large");
     const diff = diffText(before, after);
-    if (s.mode === "ask" && !(await this.ask(s, { type: "write", path: rel, diff, before, after }))) {
+    if (this.modeOf(s) === "ask" && !(await this.ask(s, { type: "write", path: rel, diff, before, after }))) {
       await this.log(s, a.action, { path: rel, decision: "refused" });
       this.event(s, { kind: "notice", code: "refused", path: rel });
       return "the person refused this change";
@@ -3089,7 +3167,7 @@ export class ProjectManager {
     void stats.edit(diff, existed === null).catch(() => undefined);
     s.changes.set(rel, s.changes.has(rel) ? `${s.changes.get(rel)}\n…\n${diff}` : diff);
     this.event(s, { kind: "action", action: a.action, path: rel });
-    await this.log(s, a.action, { path: rel, decision: s.mode === "ask" ? "approved" : "automatic" });
+    await this.log(s, a.action, { path: rel, decision: this.modeOf(s) === "ask" ? "approved" : "automatic" });
     const hooked = await this.runHooks(s, "afterFileEdit", { path: rel });
     // As in Cursor: the language server's errors of the file just changed go back to the agent, which fixes them.
     let errors: string[] = [];
@@ -3216,7 +3294,7 @@ export class ProjectManager {
     // A model on a stranger's computer writes the commands itself, so with the community every command
     // waits for the person's click; so does anything that looks dangerous, in every mode.
     const community = !s.paid && s.placement !== "mine";
-    const automatic = s.mode === "auto" && risk.level === "normal" && !community;
+    const automatic = this.modeOf(s) === "auto" && risk.level === "normal" && !community;
     const where = "computer" as const;
     if (!automatic) {
       const yes = await this.ask(s, { type: "command", command, cwd: s.work, where, risk: risk.reason ?? (community ? "community" : undefined) });

@@ -52,6 +52,10 @@ describe("import from Cursor / VS Code", () => {
     mkdirSync(p.user, { recursive: true });
     writeFileSync(join(p.user, "settings.json"), '{ "editor.fontSize": 14, "workbench.colorTheme": "Dracula", "workbench.iconTheme": "material-icon-theme", }');
     writeFileSync(join(p.user, "keybindings.json"), '// mine\n[{ "key": "ctrl+d", "command": "editor.action.deleteLines" }]');
+    mkdirSync(join(p.user, "snippets"));
+    writeFileSync(join(p.user, "snippets", "python.json"), '{ // mine\n "Main": { "prefix": ["main", "ifmain"], "body": ["if __name__ == \\"__main__\\":", "    $0"], "description": "Entry point" }, "Empty": { "prefix": "x" } }');
+    writeFileSync(join(p.user, "snippets", "web.code-snippets"), '{ "Log": { "scope": "javascript, typescript", "prefix": "cl", "body": "console.log($1)" }, "Todo": { "prefix": "td", "body": "TODO: $0" } }');
+    writeFileSync(join(p.user, "snippets", "broken.json"), "{ nope");
     const ext = (dir: string, pkg: object) => {
       mkdirSync(join(p.extensions, dir), { recursive: true });
       writeFileSync(join(p.extensions, dir, "package.json"), JSON.stringify(pkg));
@@ -65,6 +69,8 @@ describe("import from Cursor / VS Code", () => {
     const pv = await importPreview("cursor", home);
     expect(pv).toMatchObject({ editor: "cursor", options: { fontSize: 14 }, colorTheme: "Dracula", iconTheme: "material-icon-theme", skipped: 1 });
     expect(pv.keybindings).toEqual([{ key: "ctrl+d", command: "editor.action.deleteLines" }]);
+    expect(pv.snippets.map((x) => [x.prefix, x.languages])).toEqual([["main", ["python"]], ["ifmain", ["python"]], ["cl", ["javascript", "typescript"]], ["td", []]]);
+    expect(pv.snippets[0]!.body).toBe('if __name__ == "__main__":\n    $0');
     expect(pv.extensions.map((e) => e.id).sort()).toEqual(["dracula-theme.theme-dracula", "pkief.material-icon-theme"]);
   });
 

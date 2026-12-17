@@ -26,6 +26,8 @@
   "tip.lang": "Idioma do app.",
   "github": "Continuar com GitHub",
   "google": "Continuar com Google",
+  "apple": "Continuar com Apple",
+  "microsoft": "Continuar com Microsoft",
   "or": "ou com email",
   "social.note": "O navegador abre em bitpull.cloud: entre (ou crie a conta) e aprove este computador.",
   "browser_wait": "Conclua no navegador que acabou de abrir: entre e aprove este computador…",
@@ -35,5 +37,7 @@
   "err.expired": "O login demorou demais. Tente de novo.",
   "tip.github": "Abre bitpull.cloud no navegador para entrar com sua conta GitHub. Nenhuma senha é digitada no app.",
   "tip.google": "Abre bitpull.cloud no navegador para entrar com sua conta Google. Nenhuma senha é digitada no app.",
+  "tip.apple": "Abre bitpull.cloud no navegador para entrar com sua conta Apple. Nenhuma senha é digitada no app.",
+  "tip.microsoft": "Abre bitpull.cloud no navegador para entrar com sua conta Microsoft. Nenhuma senha é digitada no app.",
   "err.two_step": "Esta conta usa verificação em duas etapas: termine no navegador que acabou de abrir, onde o código é pedido, e aprove este computador…"
 }

@@ -1,3 +1,4 @@
+import { readLink } from "./websync.js";
 import { readSecretJson, writeSecretJson } from "./vault.js";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -99,7 +100,7 @@ export interface HostingClient {
   hostingRollback?(site: string, version: string): Promise<{ already?: boolean }>;
   statsCreate?(label: string): Promise<{ id: string }>;
   machineQuote?(): Promise<{ available: boolean; creditsPerHour: number; creditsPerMonth: number; paidCredits: number }>;
-  machineStart?(body: { site?: string; name: string; kind: "php"; bytes: number }): Promise<{ site: string; upload: string }>;
+  machineStart?(body: { site?: string; name: string; kind: MachineKind; bytes: number }): Promise<{ site: string; upload: string }>;
   machineFinish?(site: string): Promise<{ site: string; url: string }>;
   /** The account's connectors (names only), and the values of some, for one local project (device login only). */
   connectorsAccount?(): Promise<{ connectors: { id: string; name: string; secrets: string[]; public: string[] }[] }>;
@@ -124,6 +125,33 @@ export async function hasBackend(folder: string): Promise<boolean> {
   return (await readJson<{ backend?: boolean }>(join(folder, "bitpull.json"), {})).backend === true;
 }
 export const backendLanguage = async (folder: string) => (await readJson<{ language?: string }>(join(folder, "bitpull.json"), {})).language ?? "js";
+
+/** Servers published on a machine BitPull rents: PHP, and from 1.68.0 Node.js, Python, Ruby and Go ("machine" in bitpull.json). */
+export const MACHINE_KINDS = ["php", "node", "python", "ruby", "go"] as const;
+export type MachineKind = (typeof MACHINE_KINDS)[number];
+export async function machineKind(folder: string): Promise<MachineKind | null> {
+  const b = await readJson<{ language?: string; machine?: string }>(join(folder, "bitpull.json"), {});
+  if (b.language === "php") return "php";
+  return MACHINE_KINDS.find((k) => k === b.machine) ?? null;
+}
+/** The server a folder has, from its files: what it needs to run on a machine. */
+export async function detectMachine(folder: string): Promise<MachineKind | null> {
+  const has = (f: string) => stat(join(folder, f)).then((s) => s.isFile(), () => false);
+  if (await has("index.php")) return "php";
+  if (await has("go.mod")) return "go";
+  if ((await has("config.ru")) || ((await has("Gemfile")) && (await has("app.rb")))) return "ruby";
+  if ((await has("requirements.txt")) || (await has("pyproject.toml"))) if ((await has("main.py")) || (await has("app.py")) || (await has("Procfile")) || (await has("start.sh"))) return "python";
+  const pkg = await readJson<{ scripts?: Record<string, string> }>(join(folder, "package.json"), {});
+  return pkg.scripts?.start ? "node" : null;
+}
+/** Writes the choice in bitpull.json, keeping what is there. */
+export async function chooseMachine(folder: string): Promise<MachineKind> {
+  const kind = await detectMachine(folder);
+  if (!kind) throw new ToolError("machine_not_recognised");
+  const file = join(folder, "bitpull.json");
+  await writeFile(file, `${JSON.stringify({ ...(await readJson<Record<string, unknown>>(file, {})), machine: kind }, null, 2)}\n`);
+  return kind;
+}
 
 /** Bundles the server (wrangler, already among the project's packages) and reads the migrations. */
 async function serverPart(folder: string, say: (line: string) => void): Promise<ServerPart> {
@@ -564,22 +592,22 @@ export async function machineQuote() {
   return c.machineQuote();
 }
 
-/** A PHP app: its sources go to a machine BitPull rents, always on, and the site passes every request to it. */
-async function publishMachine(folder: string, say: (line: string) => void, previous: SiteRecord["hosting"] | undefined, force: boolean) {
+/** An app with a server of its own: its sources go to a machine BitPull rents, always on, and the site passes every request to it. */
+async function publishMachine(folder: string, kind: MachineKind, say: (line: string) => void, previous: SiteRecord["hosting"] | undefined, force: boolean) {
   const client = hostingClient();
   if (!client?.machineStart || !client.machineFinish || !client.machineQuote) throw new ToolError("not_logged_in");
   const files = (await collectFiles(folder, new Set(["data"]))).filter((f) => f.rel !== "data" && !f.rel.startsWith("data/"));
-  if (!files.some((f) => f.rel === "index.php" || f.rel === "public/index.php" || f.rel === "index.html")) throw new ToolError("no_index_php");
+  if (kind === "php" && !files.some((f) => f.rel === "index.php" || f.rel === "public/index.php" || f.rel === "index.html")) throw new ToolError("no_index_php");
   await guard(folder, files, say, force);
   const q = await client.machineQuote();
-  say(`BitPull: a machine for this PHP app, about ${q.creditsPerHour} credits an hour (${q.creditsPerMonth} a month), always on, bought credits only.`);
-  const dir = await mkdtemp(join(tmpdir(), "bitpull-php-"));
+  say(`BitPull: a machine for this app, about ${q.creditsPerHour} credits an hour (${q.creditsPerMonth} a month), always on, bought credits only.`);
+  const dir = await mkdtemp(join(tmpdir(), "bitpull-app-"));
   const list = join(dir, "files.txt");
   const archive = join(dir, "code.tgz");
   await writeFile(list, files.map((f) => f.rel).join("\n"));
   await runHere(`tar -czf "${archive}" -T "${list}"`, folder, say, 600);
   const size = (await stat(archive)).size;
-  const start = await client.machineStart({ site: previous?.provider === "bitpull" ? previous.name : undefined, name: projectName(folder), kind: "php", bytes: size });
+  const start = await client.machineStart({ site: previous?.provider === "bitpull" ? previous.name : undefined, name: projectName(folder), kind, bytes: size });
   say(`BitPull: uploading ${files.length} files`);
   const res = await fetch(start.upload, { method: "PUT", body: await readFile(archive), headers: { "content-length": String(size) } });
   if (!res.ok) throw new ToolError(`hosting_provider_error: upload ${res.status}`);
@@ -588,10 +616,19 @@ async function publishMachine(folder: string, say: (line: string) => void, previ
   return { name: r.site, url: r.url };
 }
 
+/** The site a project of Crea con BitPull already has, when its folder was brought from the browser and is the person's own. */
+async function madeInBrowser(folder: string): Promise<SiteRecord["hosting"] | undefined> {
+  const link = await readLink(folder).catch(() => null);
+  // A shared workspace's site belongs to its owner's account: published from the browser.
+  if (!link?.site || link.workspace || !/^[a-z0-9-]{1,80}$/.test(link.site)) return undefined;
+  return { provider: "bitpull", name: link.site, url: link.siteUrl ?? "", at: link.syncedAt ?? "" };
+}
+
 async function publishBitpull(folder: string, say: (line: string) => void, previous?: SiteRecord["hosting"], force = false) {
   const client = hostingClient();
   if (!client) throw new ToolError("not_logged_in");
-  if ((await backendLanguage(folder)) === "php") return publishMachine(folder, say, previous, force);
+  const machine = await machineKind(folder);
+  if (machine) return publishMachine(folder, machine, say, previous, force);
   const dir = await buildSite(folder, say);
   const server = (await hasBackend(folder)) ? await serverPart(folder, say) : undefined;
   let files = await collectFiles(dir);
@@ -1329,7 +1366,8 @@ export function startPublish(folder: string, provider: Provider, o: { force?: bo
     // D1 database nor R2 bucket for it (an app on Vercel uses Supabase or Neon instead).
     if (provider === "vercel" && (await hasBackend(folder))) throw new ToolError("backend_needs_bitpull_hosting");
     const info = await siteInfo(folder);
-    const previous = info.hosting;
+    // Made in a browser and already online on BitPull: the same site is updated, not a second one (2026-12-16).
+    const previous = info.hosting ?? (provider === "bitpull" ? await madeInBrowser(folder) : undefined);
     const force = o.force === true;
     // The account's connectors this folder uses: their newest values first (a key changed in the account).
     if (info.connectors?.length) await refreshConnectors(folder, say);

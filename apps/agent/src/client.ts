@@ -152,7 +152,9 @@ export interface TeamView {
   /** This person's role: who made it, an administrator, or a member. */
   role?: "owner" | "admin" | "member";
   /** Set by the creator or an administrator: guidance for every member's agent, and the privacy mode. */
-  rules?: { instructions?: string; privacy?: boolean };
+  rules?: { instructions?: string; privacy?: boolean; noKaggle?: boolean; agentsAsk?: boolean };
+  /** The managed group of the person's company (BitPull Business): its rules count, it is not one of their groups. */
+  company?: boolean;
   /** Seats the group pays: how many, until when, which plan, and the members they cover. */
   seats?: { count: number; until: string | null; plan: string | null; holders: string[] };
   createdAt: string;
@@ -296,6 +298,8 @@ export interface Me {
   logins?: string[];
   plan: "free" | "base" | "pro" | "max";
   planUntil: string | null;
+  /** The person's company (BitPull Business), if they are in one. */
+  business?: { id: string; name: string; role: string; active: boolean; manages: boolean } | null;
   balance: number;
   /** Credits earned by lending that cannot pay for paid AI models yet. */
   heldCredits?: number;
@@ -419,7 +423,7 @@ export class CoordinatorClient {
   machineQuote() {
     return this.call<{ available: boolean; creditsPerHour: number; creditsPerMonth: number; paidCredits: number }>("GET", "/v1/hosting/machine/quote");
   }
-  machineStart(body: { site?: string; name: string; kind: "php"; bytes: number }) {
+  machineStart(body: { site?: string; name: string; kind: "php" | "node" | "python" | "ruby" | "go"; bytes: number }) {
     return this.call<{ site: string; upload: string }>("POST", "/v1/hosting/machine", body, 60_000);
   }
   machineFinish(site: string) {
@@ -633,8 +637,12 @@ export class CoordinatorClient {
   cloud<T = any>(method: string, path: string, body?: unknown, timeoutMs = 60_000) {
     return this.call<T>(method, `/v1/cloud-agents${path}`, body, timeoutMs);
   }
-  createHook(nodeId: string, name: string) {
-    return this.call<{ id: string; url: string; signingSecret?: string }>("POST", "/v1/hooks", { nodeId, name, signed: true });
+  createHook(nodeId: string, name: string, cloud?: Record<string, unknown>) {
+    return this.call<{ id: string; url: string; signingSecret?: string }>("POST", "/v1/hooks", { nodeId, name, signed: true, ...(cloud ? { cloud } : {}) });
+  }
+  /** The instructions the person approved again, for a webhook that starts on the cloud. */
+  setHookInstructions(id: string, instructions: string) {
+    return this.call<{ ok: true }>("POST", `/v1/hooks/${encodeURIComponent(id)}/instructions`, { instructions });
   }
   /** The signing secret Slack or Linear made for this webhook (they sign with their own). */
   setHookServiceSecret(id: string, secret: string) {
@@ -802,6 +810,10 @@ export class CoordinatorClient {
   notify(event: "render", text: string) {
     return this.call<{ sent: boolean }>("POST", "/v1/account/notify", { event, text: text.slice(0, 500) });
   }
+  /** A notification on the person's phone, when they turned it on there: only what happened, never the agent's words (2026-12-16). */
+  pushEvent(kind: "agent_done" | "agent_waiting" | "agent_error" | "agent_limit", nodeId?: string) {
+    return this.call<{ sent: number }>("POST", "/v1/push/event", { kind, ...(nodeId ? { nodeId } : {}) });
+  }
   /** A 3D model from pictures by a paid model (Rodin, 2026-12-11). */
   aiModel3d(body: { model: string; images: string[]; prompt?: string }) {
     return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/ai/model3d", body, 180_000);
@@ -817,8 +829,12 @@ export class CoordinatorClient {
     return this.call<{ audio: string; mime: string; cost: number }>("POST", "/v1/ai/speech", body, 120_000);
   }
   /** A video by a paid model ("Make it realistic", 2026-12-11): started, then asked for until done. */
-  aiVideo(body: { model: string; prompt: string; seconds: number; aspect?: string; resolution?: string; firstFrame?: string; lastFrame?: string; references?: string[] }) {
-    return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/ai/video", body, 120_000);
+  aiVideo(body: { model: string; prompt: string; seconds: number; aspect?: string; resolution?: string; firstFrame?: string; lastFrame?: string; references?: string[]; /** The Blender render to follow (a small MP4 as a data URL, 1.68.0). */ clip?: string; id?: string }) {
+    return this.call<{ id: string; status: string; estimate: number; seconds?: number }>("POST", "/v1/ai/video", body, 180_000);
+  }
+  /** The video models to choose from for scenes of these lengths, with the whole price (1.68.0). */
+  aiVideoOptions(body: { scenes: number[]; resolution?: "480p" | "720p" | "1080p" }) {
+    return this.call<{ usable?: number; models: { id: string; name: string; follows: boolean; resolution: string; ok: boolean; credits?: number; lengths?: number[]; why?: string; longest?: number | null }[] }>("POST", "/v1/ai/video/options", body);
   }
   aiVideoStatus(id: string) {
     return this.call<{ id: string; status: string; progress?: number | null; cost?: number; video?: string; error?: string }>("GET", `/v1/ai/video/${encodeURIComponent(id)}`, undefined, 360_000);

@@ -61,4 +61,36 @@ describe("agents kept across restarts of the app", () => {
     (slow as (() => void) | null)?.();
     await eventually(() => saved().length === 0);
   });
+
+  it("the terminal puts conversations away and goes on with one later, apart from the app's", { timeout: 60_000 * factor }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bp-resume-")));
+    const other = realpathSync(mkdtempSync(join(tmpdir(), "bp-resume-")));
+    const savedIn = join(mkdtempSync(join(tmpdir(), "bp-resume-")), "terminal-agents");
+    const ctx = { config: { folders: [root, other], lending: { sandbox: "auto" } }, client: {} } as never;
+    const seen: string[][] = [];
+    const opts: ProjectOptions = { model: async (r) => (seen.push(r.messages.map((m) => m.content)), { content: '{"action":"done","message":"ok"}' }), modelInfo: async () => ({ size: "small" as const, creditsPerMillion: 1 }), persist: true, savedIn, notify: () => {}, keepAwake: () => () => {} };
+    const a = new ProjectManager(ctx, opts);
+    const open = async (folder: string, text?: string) => {
+      const s = (await a.open({ folder, model: "m", placement: "mine", mode: "edits" })) as { id: string };
+      if (text) { await a.send({ id: s.id, text }); await until(a, s.id, ["done"]); }
+      await a.leave({ id: s.id });
+      return s.id;
+    };
+    const first = await open(root, "remember the blue door");
+    await open(other, "elsewhere");
+    // Opened and left without a word: nothing to keep.
+    await open(root);
+    const b = new ProjectManager(ctx, opts);
+    const list = await b.listSaved(root);
+    expect(list.map((x) => x.id)).toEqual([first]);
+    expect(list[0]).toMatchObject({ own: true, model: "m" });
+    expect((await b.resumeSaved(first)).id).toBe(first);
+    await b.send({ id: first, text: "which door?" });
+    await until(b, first, ["done"]);
+    expect(seen.at(-1)!.join("\n")).toContain("remember the blue door");
+    await expect(b.resumeSaved("../../config")).rejects.toThrow("agent_not_found");
+    // Only the latest stay.
+    await b.leave({ id: first }, 1);
+    expect(readdirSync(savedIn).filter((f) => f.endsWith(".json"))).toEqual([`${first}.json`]);
+  });
 });

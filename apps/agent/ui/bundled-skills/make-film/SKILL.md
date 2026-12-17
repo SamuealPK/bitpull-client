@@ -23,6 +23,8 @@ The person asked for a video: they want the MP4, not a conversation. Ask as litt
 ## Read before you build
 - `film.json`: `brief`, `format` (size, fps, seconds; a **vertical** video, taller than wide, is for phones: frame for a tall screen, subjects central and close, nothing important in the top and bottom eighth, the camera's `sensor_fit = 'VERTICAL'`), `references` (images with a role: character, setting, style, object, logo), `sounds`, `shots`, `changes`.
 - Look at every reference image (Projects `{"action":"view_image","path":"...","question":"..."}`; other AI apps open the file): shapes, proportions, colours, materials, light, mood. A **logo** is used exactly as it is (as an image texture or traced faithfully), never redrawn from memory. BitPull's own logo, colours and fonts: https://bitpull.cloud/brand.json.
+- A reference **video** comes as pictures taken from it in order: look at them all and follow what its role says (motion: how the subject and the camera move, the timing; style: light and colours). Never copy the footage. A reference with `shot` is only for that shot.
+- The person can add or remove references and sounds on the Video page at any time: before each change read `references` and `sounds` in `film.json` again.
 - Images the person attaches in the chat: copy them into `~/BitPull Media/images/` (they join the library by themselves) and add them to `film.json → references` with a role, then tell the person.
 
 ## Build with the library, not from scratch

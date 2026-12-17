@@ -65,6 +65,38 @@ describe("a text changed on the preview", () => {
   });
 });
 
+describe("a picture changed on the preview", () => {
+  const put = async (w: Awaited<ReturnType<typeof start>>, src: string, name: string) => {
+    const { dir } = (await w.api("/api/ws/image-place", { src })).body;
+    const path = (await w.api("/api/ws/upload", { path: dir === "." ? name : `${dir}/${name}`, data: Buffer.from("new").toString("base64") })).body.path;
+    return (await w.api("/api/ws/replace-image", { src, path })).body;
+  };
+  it("goes beside the old one, and its name into the source when the old one is used once", async () => {
+    const w = await start();
+    for (const d of ["img", "src", "src/assets", "public", "public/photos"]) mkdirSync(join(w.root, d));
+    for (const f of ["img/shop.png", "img/logo.png", "src/assets/hero.jpg", "public/photos/team.webp"]) writeFileSync(join(w.root, f), "old");
+    writeFileSync(join(w.root, "index.html"), '<img src="logo.png.txt"><img src="img/shop.png?v=2" alt="x"><img src="img/logo.png"><a href="img/logo.png">l</a><img src="https://cdn.example.com/a.jpg?w=1&amp;h=2">');
+    writeFileSync(join(w.root, "src", "App.tsx"), 'import hero from "./assets/hero.jpg";\nexport default () => <Image src="/photos/team.webp" />;\n');
+    expect(await put(w, "/img/shop.png?v=2", "my shop.png")).toEqual({ applied: true, path: "img/my shop.png", file: "index.html" });
+    expect(readFileSync(join(w.root, "index.html"), "utf8")).toContain('src="img/my%20shop.png?v=2"');
+    expect((await w.api("/api/ws/history", { path: "index.html" })).body.versions[0].why).toBe("preview");
+    // Vite's address of an imported file, and Next's picture service.
+    expect(await put(w, "/src/assets/hero.jpg?t=1", "sea.jpg")).toMatchObject({ applied: true, path: "src/assets/sea.jpg" });
+    expect(await put(w, "/_next/image?url=%2Fphotos%2Fteam.webp&w=640&q=75", "us.webp")).toMatchObject({ applied: true, path: "public/photos/us.webp" });
+    expect(readFileSync(join(w.root, "src", "App.tsx"), "utf8")).toBe('import hero from "./assets/sea.jpg";\nexport default () => <Image src="/photos/us.webp" />;\n');
+    // A picture of another site: the new one goes to the public folder.
+    expect(await put(w, "https://cdn.example.com/a.jpg?w=1&h=2", "b.jpg")).toMatchObject({ applied: true, path: "public/images/b.jpg" });
+    expect(readFileSync(join(w.root, "index.html"), "utf8")).toContain('<img src="/images/b.jpg">');
+    // Used twice, or not in the source at all: the file is there, the code is left to the AI.
+    expect(await put(w, "/img/logo.png", "new-logo.png")).toEqual({ applied: false, matches: 2, path: "img/new-logo.png" });
+    expect(await put(w, "/static/media/hero.abc123.png", "z.png")).toMatchObject({ applied: false, matches: 0 });
+    expect(await put(w, "data:image/png;base64,AAAA", "d.png")).toMatchObject({ applied: false, matches: 0 });
+    // Only pictures, only inside the project.
+    expect((await w.api("/api/ws/replace-image", { src: "/img/logo.png", path: "index.html" })).status).not.toBe(200);
+    expect((await w.api("/api/ws/replace-image", { src: "/img/logo.png", path: "../x.png" })).status).not.toBe(200);
+  });
+});
+
 describe("the editor's files", () => {
   it("lists, opens, saves, creates, renames and deletes inside the folder, hiding .git", async () => {
     const w = await start();

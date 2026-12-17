@@ -521,7 +521,7 @@ export async function waitForJob(ctx: AgentContext, id: string, timeoutMs: numbe
       // One slow or lost check must not end a wait of minutes (a rented GPU starting, 2026-11-28): the job
       // goes on on the server. Only a refusal from the server, or the end of the wait, stops it; a server
       // restarting (5xx) is waited for too.
-      const refused = err instanceof ApiError && err.status < 500;
+      const refused = err instanceof ApiError && err.status < 500 && err.status !== 408 && err.status !== 429;
       if (refused || Date.now() > end) {
         if (last && !refused) return openJob(ctx, last);
         throw err;
@@ -693,7 +693,7 @@ export async function saveJobFiles(ctx: AgentContext, job: JobView, folder: stri
 }
 
 /** The core of saveJobFiles, for BitPull's own folders (the Models tab's trained models, 2026-12-12). */
-export async function receiveJobFiles(ctx: AgentContext, job: JobView, real: string): Promise<string[]> {
+export async function receiveJobFiles(ctx: AgentContext, job: JobView, real: string, o: { /** The server keeps its copy until jobTaken: the results still have to be put in place. */ keep?: boolean } = {}): Promise<string[]> {
   const files = ((job.result as { files?: JobFileRef[] } | null)?.files ?? []) as JobFileRef[];
   const key = files.length ? await loadJobKey(ctx, job.id) : null;
   if (files.length && !key) throw new ToolError("The key of this job is not on this computer.");
@@ -707,12 +707,18 @@ export async function receiveJobFiles(ctx: AgentContext, job: JobView, real: str
     if (!dest) continue;
     const links = await ctx.client.getFile(f.id);
     await downloadJobFile(key!, links.urls, f, dest);
-    await ctx.client.deleteFile(f.id).catch(() => undefined);
+    if (!o.keep) await ctx.client.deleteFile(f.id).catch(() => undefined);
     saved.push(dest);
   }
   // Everything is on this computer now: BitPull's server drops its copy (a lighter database, 2026-12-09).
-  await ctx.client.jobReceived(job.id).catch(() => undefined);
+  if (!o.keep) await ctx.client.jobReceived(job.id).catch(() => undefined);
   return saved;
+}
+
+/** The results are in place: the server drops its copy. Until then, closing BitPull loses nothing. */
+export async function jobTaken(ctx: AgentContext, job: JobView) {
+  for (const f of ((job.result as { files?: JobFileRef[] } | null)?.files ?? []) as JobFileRef[]) await ctx.client.deleteFile(f.id).catch(() => undefined);
+  await ctx.client.jobReceived(job.id).catch(() => undefined);
 }
 
 export async function runJob(ctx: AgentContext, input: RunJobInput, waitMs = 120_000): Promise<JobView> {

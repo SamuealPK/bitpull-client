@@ -35,6 +35,21 @@ export interface CloudStart {
   snapshotId?: string;
   saveSnapshot?: string;
   setup?: string;
+  env?: Record<string, string>;
+  subagents?: { choice: "auto" | "same"; models?: Record<string, string> };
+}
+
+/** "NAME=value" lines, as in a .env file. */
+export function parseEnv(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const l = line.trim();
+    if (!l || l.startsWith("#")) continue;
+    const m = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,99})\s*=\s*(.*)$/.exec(l);
+    if (!m) throw new CloudError("cloud_env_line", l.slice(0, 40).replace(/=.*/, "=…"));
+    out[m[1]!] = m[2]!.replace(/^(["'])([\s\S]*)\1$/, "$2");
+  }
+  return out;
 }
 
 export class CloudError extends Error {
@@ -88,7 +103,7 @@ export async function makeBundle(folder: string): Promise<{ file: string; branch
 
 export async function startCloudAgent(client: Pick<CoordinatorClient, "cloud">, o: CloudStart, put: (url: string, file: string, bytes: number) => Promise<void> = putFile): Promise<{ id: string; from: "github" | "copy"; repo: string | null }> {
   const repo = await githubRepo(o.folder);
-  const base = { title: o.title, prompt: o.prompt, model: o.model, modelName: o.modelName, paid: !!o.paid, rented: !!o.rented, context: o.context, createPr: !!o.createPr, autopilot: !!o.autopilot, snapshotId: o.snapshotId, saveSnapshot: o.saveSnapshot, setup: o.setup };
+  const base = { title: o.title, prompt: o.prompt, model: o.model, modelName: o.modelName, paid: !!o.paid, rented: !!o.rented, context: o.context, createPr: !!o.createPr, autopilot: !!o.autopilot, snapshotId: o.snapshotId, saveSnapshot: o.saveSnapshot, setup: o.setup, ...(o.env && Object.keys(o.env).length ? { env: o.env } : {}), ...(o.subagents ? { subagents: o.subagents } : {}) };
   if (o.from === "github" && !repo) {
     // GitLab, Bitbucket or Azure DevOps (2026-12-11): the same, through the person's login to BitPull's app there.
     const { repoHost } = await import("./githosts.js");

@@ -25,6 +25,30 @@ const MAX_ADD = 50;
 const MAX_PIECE_B64 = 1_500_000;
 /** Files whose text can be what a page shows: markup, components, templates, content. */
 const SOURCE_TEXT = /\.(html?|jsx|tsx|js|mjs|ts|vue|svelte|astro|mdx?|php|py|erb|hbs|njk|liquid|twig|ejs|pug|json|ya?ml|txt)$/i;
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
+/** The path of a picture as the page names it, without address, query and framework wrapping (Next's image service). */
+function imagePath(src: string): string | null {
+  if (/^(data|blob):/i.test(src)) return null;
+  try {
+    let u = new URL(src, "http://page.invalid/");
+    const inner = u.pathname.endsWith("/_next/image") ? u.searchParams.get("url") : null;
+    if (inner) u = new URL(inner, "http://page.invalid/");
+    return decodeURIComponent(u.pathname);
+  } catch {
+    return null;
+  }
+}
+const imageName = (src: string) => imagePath(src)?.split("/").pop() || null;
+/** The project's own file behind a picture of the page, when there is only one it can be. */
+function imageFile(paths: string[], src: string): string | null {
+  const name = imageName(src);
+  if (!name) return null;
+  const same = paths.filter((f) => f.split("/").pop() === name);
+  if (same.length < 2) return same[0] ?? null;
+  const path = imagePath(src)!.replace(/^\/+/, "");
+  const exact = same.filter((f) => f === path || f === `public/${path}`);
+  return exact.length === 1 ? exact[0]! : null;
+}
 const MAX_RESULTS = 500;
 const HISTORY_PER_FILE = 30;
 const HISTORY_MAX_BYTES = 2_000_000;
@@ -301,6 +325,72 @@ export class Workspace {
       for (let i = 0; i < lines.length && results.length < MAX_RESULTS; i++) if (re.test(lines[i]!)) results.push({ path: f.path, line: i + 1, text: lines[i]!.slice(0, 300) });
     }
     return { results, truncated: results.length >= MAX_RESULTS };
+  }
+
+  /**
+   * Where a new picture goes ("Change the picture" on the preview): beside the one it takes the place of, when that
+   * is a file of the project, or else the site's pictures folder.
+   */
+  async imagePlace(b: unknown) {
+    const p = Folder.extend({ src: z.string().max(4000) }).parse(b);
+    const root = await this.root(p.folder);
+    const files = await listFiles(root);
+    const old = imageFile(files.map((f) => f.path), p.src);
+    if (old) return { dir: dirname(old).replace(/\\/g, "/") };
+    return { dir: files.some((f) => f.path.startsWith("public/")) ? "public/images" : "images" };
+  }
+
+  /**
+   * The picture the person chose takes the place of the one on the preview: when the old one is named exactly once
+   * in the site's source, the name is changed there at once, with the old file kept in the local history. Used in
+   * several places, or built by code: left to the AI, as for a text (the new file is in the project already).
+   */
+  async replaceImage(b: unknown) {
+    const p = Path.extend({ src: z.string().max(4000) }).parse(b);
+    const root = await this.root(p.folder);
+    const fresh = (await resolveInside(root, p.path, {})).rel.replace(/\\/g, "/");
+    if (!IMAGE_FILE.test(fresh)) throw new ToolError("not_an_image");
+    const no = (matches: number) => ({ applied: false, matches, path: fresh });
+    const name = imageName(p.src);
+    if (!name) return no(0);
+    const files = await listFiles(root);
+    const external = /^(https?:)?\/\//i.test(p.src) && !imageFile(files.map((f) => f.path), p.src);
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // A path in the source that ends with that name; for a picture of another site, its whole address.
+    const forms = [...new Set([name, encodeURIComponent(name), encodeURI(name)])].map(esc).join("|");
+    const re = external
+      ? new RegExp(`(?<=["'\\x60(\\s=])(?:${[...new Set([p.src, p.src.replace(/&/g, "&amp;")])].map(esc).join("|")})(?=["'\\x60)\\s>]|$)`, "g")
+      : new RegExp(`(?<=["'\\x60(\\s=/])(?:${forms})(?=["'\\x60)\\s>?#]|$)`, "g");
+    let hit: { path: string; text: string } | null = null;
+    let total = 0;
+    for (const f of files) {
+      if (!SOURCE_TEXT.test(f.path) && !/\.(css|scss|sass|less)$/i.test(f.path)) continue;
+      if (isSecretPath(f.path) || f.size > MAX_EDIT_BYTES || /(^|\/)(package-lock\.json|pnpm-lock\.yaml|composer\.lock)$/.test(f.path)) continue;
+      const text = await readTextFile(join(root, f.path), f.size).catch(() => null);
+      const n = text?.match(re)?.length ?? 0;
+      if (!n) continue;
+      total += n;
+      hit = { path: f.path, text: text! };
+      if (total > 1) return no(total);
+    }
+    if (!hit) return no(0);
+    const old = imageFile(files.map((f) => f.path), p.src);
+    let neu: string;
+    if (external) {
+      // Only where the address to write is certain: the public folder, or a plain HTML page.
+      if (fresh.startsWith("public/")) neu = `/${fresh.slice("public/".length)}`;
+      else if (/\.html?$/i.test(hit.path)) neu = relative(dirname(hit.path), fresh).split(sep).join("/");
+      else return no(total);
+      neu = encodeURI(neu);
+    } else {
+      // The same folder: only the name changes, whatever way the path is written.
+      if (!old || dirname(old) !== dirname(fresh)) return no(total);
+      neu = encodeURIComponent(basename(fresh));
+    }
+    const { abs, rel } = await this.place({ folder: p.folder, path: hit.path }, true);
+    await this.remember(root, rel, hit.text, "preview");
+    await writeFile(abs, hit.text.replace(re, () => neu));
+    return { applied: true, path: fresh, file: rel };
   }
 
   /**
