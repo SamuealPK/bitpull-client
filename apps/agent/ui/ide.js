@@ -567,6 +567,20 @@
     { id: "extensions", label: "ide.extensions", icon: "extensions", keys: `${MOD}⇧X` },
     { id: "debug", label: "ide.debug", icon: "debug-alt", keys: `${MOD}⇧D` },
   ];
+  // "How are you finding BitPull?" (rating.js, 2026-12-18): Projects counts as its part last touched: the assistant,
+  // the editor, the terminal panel or the side view open.
+  let ratingPart = "phone.editor";
+  document.addEventListener("pointerdown", (e) => {
+    const n = e.target.closest && e.target.closest("#agent, #editor, #panel, #side");
+    if (!n) return;
+    ratingPart = n.id === "agent" ? "phone.agent" : n.id === "editor" ? "phone.editor" : n.id === "panel" ? "pj.tab.terminal" : (VIEWS.find((v) => v.id === layoutState.sideView) || {}).label || "ide.explorer";
+  }, true);
+  {
+    const sc = document.createElement("script");
+    sc.src = "/ui/rating.js";
+    sc.onload = () => window.BitPullRating && window.BitPullRating.start({ api, t, feature: () => `ide:${ratingPart}` });
+    document.body.append(sc);
+  }
   const pinnedViews = () => store.get("pinnedViews", ["files", "search", "git"]).filter((id) => VIEWS.some((v) => v.id === id));
   /** The row on top: the pinned views, the open one if it is not pinned, then the menu of all. */
   function renderActivity() {

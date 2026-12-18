@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../../agent/dist/pty/": "pty/",
+      "../../computer/dist/windows/": "computer/"
+    }
+  }
+}

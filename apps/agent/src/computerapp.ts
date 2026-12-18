@@ -17,20 +17,68 @@ import { uiAsset } from "./uiassets.js";
 export interface ComputerPaths {
   /** The brain's Python, with Freefall's pinned packages. */
   python: string;
-  /** BitPull's Mac app for this, or null where it does not exist yet (Windows, Linux, Intel Macs). */
+  /** BitPull's Mac app for this (circle, bar, pointer); null elsewhere. */
   app: string | null;
+  /** Windows and Linux: the client that does one request on one app, started by BitPull for each request (runTask). */
+  client?: string | null;
 }
 
 /** Where the packaged app keeps them (Contents/Resources/computer), or the paths of a developer's checkout. */
-export function computerPaths(env = process.env, execPath = process.execPath): ComputerPaths | null {
-  if (env.BITPULL_COMPUTER_PYTHON) return { python: env.BITPULL_COMPUTER_PYTHON, app: env.BITPULL_COMPUTER_APP ?? null };
-  if (process.platform !== "darwin" || process.arch !== "arm64") return null;
-  // The agent runs from Contents/MacOS (a Tauri sidecar); the resources are next to it. The brain lives inside BitPull
-  // Computer.app, where Freefall's own build puts it (apps/computer/build-mac.sh).
-  const app = join(dirname(execPath), "..", "Resources", "computer", "BitPull Computer.app", "Contents");
-  const python = join(app, "Resources", "brain", "python", "bin", "python3");
-  const exe = join(app, "MacOS", "BitPull Computer");
-  return existsSync(python) && existsSync(exe) ? { python, app: exe } : null;
+export function computerPaths(env = process.env, execPath = process.execPath, platform: string = process.platform, arch: string = process.arch, exists: (p: string) => boolean = existsSync): ComputerPaths | null {
+  if (env.BITPULL_COMPUTER_PYTHON) return { python: env.BITPULL_COMPUTER_PYTHON, app: env.BITPULL_COMPUTER_APP ?? null, client: env.BITPULL_COMPUTER_CLIENT ?? null };
+  const exeDir = dirname(execPath);
+  if (platform === "darwin" && arch === "arm64") {
+    // The agent runs from Contents/MacOS (a Tauri sidecar); the resources are next to it. The brain lives inside BitPull
+    // Computer.app, where Freefall's own build puts it (apps/computer/build-mac.sh).
+    const app = join(exeDir, "..", "Resources", "computer", "BitPull Computer.app", "Contents");
+    const python = join(app, "Resources", "brain", "python", "bin", "python3");
+    const exe = join(app, "MacOS", "BitPull Computer");
+    return exists(python) && exists(exe) ? { python, app: exe } : null;
+  }
+  // Windows and Linux (x64, from 1.70.0): Tauri puts the resources next to the program on Windows and in
+  // usr/lib/BitPull on Linux (deb, rpm, AppImage), as for the terminal (terminal.ts bundledDirs).
+  if (platform === "win32" && arch === "x64") {
+    const dir = join(exeDir, "computer");
+    const python = join(dir, "brain", "python", "python.exe");
+    const client = join(dir, "bin", "bitpull-computer.exe");
+    return exists(python) && exists(client) ? { python, app: null, client } : null;
+  }
+  if (platform === "linux" && arch === "x64") {
+    const dir = join(exeDir, "..", "lib", "BitPull", "computer");
+    const python = join(dir, "python", "bin", "python3");
+    const client = join(dir, "bin", "bitpull-computer");
+    return exists(python) && exists(client) ? { python, app: null, client } : null;
+  }
+  return null;
+}
+
+/** Nothing a person reads names Freefall, BitPull's engine (2026-12-18): the client's own lines included. */
+export const brandClean = (text: string) => text.replace(/\bfreefall\.app\b|\bfreefall[-_][a-z]+\b|freefall/gi, "BitPull");
+
+/** What the client printed, as a person reads it: its answer, its steps, why it stopped. Technical lines are left out. */
+export function taskLines(stdout: string, stderr: string): string[] {
+  const out: string[] = [];
+  for (const raw of `${stdout}\n${stderr}`.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^(session |brain (not )?verified|hosted services|consent:|capture:|log:|released:)/i.test(line)) continue;
+    const said = /^say:\s*(.*)$/i.exec(line);
+    if (said) { out.push(said[1] ?? ""); continue; }
+    const done = /^\S+ ok=(true|false)\s*(.*)$/.exec(line);
+    if (done) { if (done[1] === "false" && done[2]) out.push(done[2]); continue; }
+    out.push(line.replace(/^error:\s*/i, ""));
+  }
+  return out.slice(-12).map(brandClean);
+}
+
+/** What BitPull said during a request (its "say:" lines), in order: the panel reads them aloud (2026-12-18). */
+export function saidLines(stdout: string): string[] {
+  const out: string[] = [];
+  for (const raw of stdout.split(/\r?\n/)) {
+    const said = /^say:\s*(.*)$/i.exec(raw.trim());
+    if (said && said[1]) out.push(brandClean(said[1]).slice(0, 600));
+  }
+  return out.slice(-40);
 }
 
 /** The Mac app's words ("mac.*") in the person's language, English where one is missing: from BitPull's translations. */
@@ -54,7 +102,7 @@ const freePort = () =>
 export function brainEnvironment(o: { controlPort: number; key: string; ownerToken: string; dataDir: string; language: string; base?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
   const local = `http://127.0.0.1:${o.controlPort}/v1/computer`;
   // Only what the brain needs: never the person's own keys that may be in the environment.
-  const keep = Object.fromEntries(Object.entries(o.base ?? process.env).filter(([k]) => /^(PATH|HOME|USER|LANG|LC_ALL|TMPDIR|SHELL)$/.test(k)));
+  const keep = Object.fromEntries(Object.entries(o.base ?? process.env).filter(([k]) => /^(PATH|HOME|USER|LANG|LC_ALL|TMPDIR|SHELL|SYSTEMROOT|SystemRoot|WINDIR|windir|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|COMSPEC|ComSpec|PATHEXT|Path)$/.test(k)));
   return {
     ...keep,
     FREEFALL_PROVIDER: "openai-compatible:auto",
@@ -62,6 +110,8 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
     OPENAI_COMPATIBLE_API_KEY: o.key,
     FREEFALL_STT: "whisper-local",
     FREEFALL_WHISPER_LOCAL_BASE_URL: local,
+    // The voice goes to the same address, so it needs the same local key: without it every spoken request got 401 (1.69.2).
+    FREEFALL_WHISPER_LOCAL_API_KEY: o.key,
     // Risky steps are judged by the brain's own rules on this computer, not by a hosted model.
     FREEFALL_DECIDER: "local",
     FREEFALL_STT_LANGUAGE: o.language,
@@ -77,8 +127,13 @@ export class ComputerUse {
   private brain: ChildProcess | null = null;
   private app: ChildProcess | null = null;
   private stopping = false;
-  /** Shown in the panel: what is running, or why it is not. */
-  state: { running: boolean; problem?: string } = { running: false };
+  /** Shown in the panel: what is running, or why it is not. `panel`: requests are written in the panel (Windows, Linux). */
+  state: { running: boolean; problem?: string; panel?: boolean } = { running: false };
+  private brainURL = "";
+  private ownerToken = "";
+  private task: ChildProcess | null = null;
+  /** The last request on Windows and Linux, for the panel. */
+  last: { text: string; app: string; running: boolean; ok?: boolean; lines: string[]; /** What BitPull said, for the panel to read aloud. */ said: string[] } | null = null;
 
   constructor(
     private ctx: AgentContext,
@@ -106,6 +161,8 @@ export class ComputerUse {
     await mkdir(dataDir, { recursive: true, mode: 0o700 });
     const port = await freePort();
     const ownerToken = randomBytes(24).toString("base64url");
+    this.ownerToken = ownerToken;
+    this.brainURL = `ws://127.0.0.1:${port}/v1/session`;
     const language = (this.ctx.config.language ?? "en").slice(0, 2);
     const env = brainEnvironment({ controlPort: this.controlPort(), key: localApiKey(this.ctx.config), ownerToken, dataDir, language });
     this.stopping = false;
@@ -114,7 +171,7 @@ export class ComputerUse {
     // What it prints goes to brain.log in its folder, written again at each start, to say why if it stops.
     const log = openSync(join(dataDir, "brain.log"), "w", 0o600);
     try {
-      this.brain = this.run(p.python, ["-m", "freefall", "serve", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: ["pipe", log, log] });
+      this.brain = this.run(p.python, ["-m", "freefall", "serve", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: ["pipe", log, log], windowsHide: true });
     } finally {
       closeSync(log);
     }
@@ -127,11 +184,66 @@ export class ComputerUse {
       // A copy left by an earlier BitPull (an update, a crash) kept its circle on the screen: before 1.69.2 it did not
       // go away with BitPull. Only this exact program, by its full path.
       if (this.ctx.config.computerUse?.enabled && !process.env.VITEST) await this.endLeftovers(p.app);
-      const args = ["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", language, "--panel", `http://127.0.0.1:${this.controlPort()}`, ...(this.ctx.config.computerUse?.wake ? ["--wake"] : [])];
+      const args = ["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", language, "--panel", `http://127.0.0.1:${this.controlPort()}`, ...(this.ctx.config.computerUse?.wake ? ["--wake"] : []), ...(this.ctx.config.computerUse?.speak === false ? ["--quiet"] : [])];
       this.app = this.run(p.app, args, { env: { ...env, OPENAI_COMPATIBLE_API_KEY: "", BITPULL_WORDS: await macWords(language).catch(() => "{}") }, stdio: "ignore" });
       this.app.on("exit", () => (this.app = null));
     }
-    this.state = { running: true };
+    this.state = p.client ? { running: true, panel: true } : { running: true };
+  }
+
+  /**
+   * Windows and Linux: one request, on one app the person names (the client acts only inside that app, in the
+   * background, and never moves the person's pointer). Started with --yes because the person turned this on in the
+   * panel, where what is seen and where it goes is said. Steps that need a yes are refused by this client: it has no
+   * window to ask in (the Mac's circle asks).
+   */
+  async runTask(text: string, app: string, seconds = 300): Promise<NonNullable<ComputerUse["last"]>> {
+    const p = this.paths();
+    if (!p?.client) throw new Error("computer_unsupported");
+    if (this.task) throw new Error("computer_busy");
+    await this.sync();
+    if (!this.brain) throw new Error("computer_brain_stopped");
+    const last: NonNullable<ComputerUse["last"]> = { text, app, running: true, lines: [], said: [] };
+    this.last = last;
+    // BITPULL_PANEL_STOP: the panel's Stop ends it (Wayland desktops without global shortcuts refused every request).
+    // FREEFALL_APP_ID: the name Linux shows for its stop shortcut, BitPull's own desktop file.
+    const env: NodeJS.ProcessEnv = { ...process.env, FREEFALL_OWNER_TOKEN: this.ownerToken, FREEFALL_OWNER_BRAIN: this.brainURL, BITPULL_PANEL_STOP: "1", FREEFALL_APP_ID: "BitPull", FREEFALL_CONSENT_DIR: join(this.ctx.home ?? bitpullHome(), "computer") };
+    for (const k of Object.keys(env)) if (/(_API_KEY|_TOKEN|SECRET)$/i.test(k) && k !== "FREEFALL_OWNER_TOKEN") delete env[k];
+    const args = ["--brain", this.brainURL, "--text", text, "--mode", "background", "--private", app, "--yes", "--seconds", String(seconds)];
+    return new Promise((resolve) => {
+      let out = "", err = "";
+      const child = (this.task = this.run(p.client!, args, { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }));
+      child.stdout?.on("data", (d: Buffer) => { out += d; last.lines = taskLines(out, err); last.said = saidLines(out); });
+      child.stderr?.on("data", (d: Buffer) => { err += d; last.lines = taskLines(out, err); });
+      const end = (code: number | null) => {
+        if (!last.running) return;
+        this.task = null;
+        last.running = false;
+        last.ok = code === 0;
+        last.lines = taskLines(out, err);
+        last.said = saidLines(out);
+        resolve(last);
+      };
+      child.on("exit", end);
+      child.on("error", (e) => { err += `\n${(e as Error).message}`; end(1); });
+    });
+  }
+
+  /** Stops the request that is running (the same as Esc twice). */
+  stopTask() {
+    this.task?.kill();
+  }
+
+  /** The apps with a window now, to choose from (Windows; elsewhere the person writes the name). */
+  async apps(platform: string = process.platform): Promise<string[]> {
+    if (platform !== "win32") return [];
+    return new Promise((resolve) => {
+      let out = "";
+      const ps = this.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty ProcessName"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      ps.stdout?.on("data", (d: Buffer) => (out += d));
+      ps.on("exit", () => resolve([...new Set(out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^(ApplicationFrameHost|WindowsTerminal|BitPull|bitpull-agent|explorer)$/i.test(l)))].sort().slice(0, 60)));
+      ps.on("error", () => resolve([]));
+    });
   }
 
   private endLeftovers(exe: string) {
@@ -144,6 +256,7 @@ export class ComputerUse {
 
   stop() {
     this.stopping = true;
+    this.task?.kill();
     this.app?.kill();
     this.brain?.kill();
     this.app = this.brain = null;

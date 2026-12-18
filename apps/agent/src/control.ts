@@ -90,6 +90,7 @@ import { DEFAULT_WAIT_MINUTES } from "./tools.js";
 import { isCompanyModel } from "./company.js";
 import { screenChat, screenModel, screenModels } from "./computeruse.js";
 import { ComputerUse } from "./computerapp.js";
+import { sendRating } from "./rating.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
 import { RENDER_PLACES, renderPlaces } from "./farrender.js";
@@ -498,15 +499,35 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // BitPull using the computer: which model sees the screen, chosen here or automatic (2026-12-17).
     "GET /api/computer": async () => {
       const [models, now] = await Promise.all([screenModels(ctx), screenModel(ctx).catch(() => null)]);
-      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, now, models, state: computer.state };
+      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, speak: ctx.config.computerUse?.speak !== false, now, models, state: computer.state, last: computer.last, platform: process.platform };
     },
+    // Windows and Linux: a request written in the panel, on one app; the panel reads how it went from GET /api/computer.
+    // "How are you finding BitPull?" (2026-12-18): asked only to people signed in, sent with where they were (rating.ts).
+    "GET /api/rating": async () => ({ canAsk: ctx.client.loggedIn }),
+    "POST /api/rating": async (b) => {
+      const o = z.object({ score: z.number().int().min(1).max(5), comment: z.string().max(1000).optional(), feature: z.string().max(80), usage: z.record(z.string().max(80), z.number().min(0)) }).strict().parse(b);
+      if (!ctx.client.loggedIn) throw new Error("not_logged_in");
+      await sendRating(ctx.client, o, { version: APP_VERSION, platform: process.platform, language: ctx.config.language ?? "en" });
+      return { ok: true };
+    },
+    "GET /api/computer/apps": async () => ({ apps: await computer.apps() }),
+    "POST /api/computer/task": async (b) => {
+      const o = z.object({ text: z.string().trim().min(1).max(2000), app: z.string().trim().min(1).max(200) }).strict().parse(b);
+      if (!ctx.config.computerUse?.enabled) throw new Error("computer_use_off");
+      // A refusal (busy, not on this computer, brain stopped) comes back at once; the request itself runs on.
+      const started = computer.runTask(o.text, o.app);
+      started.catch(() => null);
+      await Promise.race([started, new Promise((r) => setTimeout(r, 1500))]);
+      return { ok: true };
+    },
+    "POST /api/computer/task/stop": async () => (computer.stopTask(), { ok: true }),
     "POST /api/computer": async (b) => {
-      const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional() }).strict().parse(b);
+      const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional(), speak: z.boolean().optional() }).strict().parse(b);
       const was = ctx.config.computerUse;
-      ctx.config.computerUse = { enabled: o.enabled ?? !!was?.enabled, model: o.model ?? was?.model ?? "auto", wake: o.wake ?? !!was?.wake };
+      ctx.config.computerUse = { enabled: o.enabled ?? !!was?.enabled, model: o.model ?? was?.model ?? "auto", wake: o.wake ?? !!was?.wake, speak: o.speak ?? was?.speak !== false };
       await ctx.save();
       // A new way of calling it reaches the Mac app at its next start.
-      if (o.wake !== undefined && o.wake !== !!was?.wake) computer.stop();
+      if ((o.wake !== undefined && o.wake !== !!was?.wake) || (o.speak !== undefined && o.speak !== (was?.speak !== false))) computer.stop();
       await computer.sync();
       return { ok: true };
     },

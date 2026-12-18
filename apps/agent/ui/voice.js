@@ -204,6 +204,11 @@
     // ---- dictation: the microphone writes into the box ----------------------------------------------
     let dict = null;
     const bar = $("voice-bar"), mic = $("chat-mic");
+    // Where dictation writes: the chat's box, or another one that asked (2026-12-18: using the computer's request),
+    // which then shows the state itself and its own errors.
+    const CHAT_BOX = { id: "chat-input" };
+    let into = CHAT_BOX;
+    const sayErr = (text, warn) => (into.error ? into.error(text) : host.say(text, warn));
 
     function paintBars(levels) {
       const bars = bar.querySelectorAll(".vb-bars i");
@@ -211,6 +216,7 @@
     }
 
     function showBar(state, text) {
+      if (into.state) return into.state(state, text);
       bar.hidden = !state;
       bar.dataset.state = state || "";
       mic.classList.toggle("listening", state === "listening");
@@ -223,26 +229,27 @@
 
     function insert(text) {
       if (!text) return;
-      const box = $("chat-input");
+      const box = $(into.id);
       box.value = `${box.value}${box.value && !/\s$/.test(box.value) ? " " : ""}${text}`;
       box.dispatchEvent(new Event("input"));
       box.focus();
     }
 
-    async function dictate() {
+    async function dictate(target) {
       if (dict) return dict.finish();
+      into = target || CHAT_BOX;
       await loadRoute();
       if (useSystem()) return dictateSystem();
-      if (!route.local && !route.network) return host.say(t("voice.err.nomodel", host.whereModels()), true);
+      if (!route.local && !route.network) return sayErr(t("voice.err.nomodel", host.whereModels()), true);
       let m;
-      try { m = await micOrAsk("dictate"); } catch (err) { return host.say(t(err.message), true); }
+      try { m = await micOrAsk("dictate"); } catch (err) { return sayErr(t(err.message), true); }
       if (!m) return;
       const started = Date.now();
       const ctrl = new AbortController();
       let spokeOnce = false;
       // Live: what was said so far is written in the box while one speaks (owner's request, 2026-11-29). Only
       // with this computer's Whisper (free); with the network's each try would cost credits.
-      const box = $("chat-input");
+      const box = $(into.id);
       const before = box.value;
       const write = (text) => {
         box.value = `${before}${before && text && !/\s$/.test(before) ? " " : ""}${text}`;
@@ -297,7 +304,7 @@
       } catch (err) {
         done();
         showBar(null);
-        host.say(host.explain(err), true);
+        sayErr(host.explain(err), true);
       }
     }
 
@@ -306,7 +313,7 @@
       rec.lang = lang();
       rec.interimResults = true;
       rec.continuous = true;
-      const before = $("chat-input").value;
+      const before = $(into.id).value;
       let finalText = "";
       dict = { finish: () => rec.stop(), cancel: () => { dict && (dict.cancelled = true); rec.abort(); } };
       let level = null;
@@ -326,24 +333,24 @@
         let interim = "";
         finalText = "";
         for (const r of e.results) (r.isFinal ? (finalText += r[0].transcript) : (interim += r[0].transcript));
-        const box = $("chat-input");
+        const box = $(into.id);
         const joined = `${finalText}${interim}`.trim();
         box.value = `${before}${before && joined && !/\s$/.test(before) ? " " : ""}${joined}`;
         box.dispatchEvent(new Event("input"));
       };
       rec.onerror = (e) => {
         // The system's recognizer is not there after all: the next tap uses Whisper.
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") host.say(t("voice.err.denied"), true);
-        else if (e.error === "network" || e.error === "audio-capture") host.say(t("voice.err.system", host.whereModels()), true);
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") sayErr(t("voice.err.denied"), true);
+        else if (e.error === "network" || e.error === "audio-capture") sayErr(t("voice.err.system", host.whereModels()), true);
       };
       rec.onend = () => {
         clearInterval(timer);
         level?.close();
         level = null;
-        if (dict?.cancelled) $("chat-input").value = before;
+        if (dict?.cancelled) $(into.id).value = before;
         dict = null;
         showBar(null);
-        $("chat-input").focus();
+        $(into.id).focus();
       };
       showBar("listening", t("voice.listening"));
       try { rec.start(); } catch { rec.onend(); }
@@ -351,6 +358,9 @@
 
     mic.hidden = false;
     mic.addEventListener("click", () => void dictate());
+    /** Dictation into another box: { id, state(state, text), error(text) }. A second call ends it. */
+    const dictateInto = (target) => dictate(target);
+    const dictating = () => !!dict;
     bar.querySelector(".vb-cancel").addEventListener("click", () => (dict ? dict.cancel() : showBar(null)));
     bar.querySelector(".vb-done").addEventListener("click", () => dict?.finish());
 
@@ -614,6 +624,7 @@
     }
 
     async function startTalk() {
+      into = CHAT_BOX;
       if (talk) return;
       if (!host.canTalk()) return host.say(t("voice.err.nochat"), true);
       await loadRoute();
@@ -759,7 +770,43 @@
     if (again === "dictate") setTimeout(() => void dictate(), 600);
     else if (again === "talk") setTimeout(() => void startTalk(), 1200);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && talk) endTalk(); });
-    return { dictate, startTalk, endTalk, get talking() { return !!talk; } };
+    // ---- reading a text aloud outside the conversation (2026-12-18: what BitPull did on the computer) ----------
+    // The same voices as the answers: a natural one when installed, else the system's. Stopped by stopReading.
+    let reading = 0;
+    async function readAloud(text) {
+      const said = spoken(text);
+      if (!said) return;
+      const mine = ++reading;
+      if (natural === null) await loadNatural();
+      if (mine !== reading) return;
+      const e = engine();
+      const stopped = () => mine !== reading;
+      if (e.kind === "kokoro" && (await speakNatural(said, e.id, null, stopped))) return;
+      const synth = window.speechSynthesis;
+      if (!synth || stopped()) return;
+      const voice = pickVoice(e.uri);
+      for (const part of said.match(/[^.!?。！？]+[.!?。！？]*\s*/g) || [said]) {
+        if (stopped()) return;
+        await new Promise((resolve) => {
+          const u = new SpeechSynthesisUtterance(part);
+          u.lang = lang();
+          if (voice) u.voice = voice;
+          u.onend = resolve;
+          u.onerror = resolve;
+          synth.speak(u);
+        });
+      }
+    }
+    function stopReading() { reading++; stopVoice(); }
+    /** Whether anything can read aloud here: a natural voice installed, or the system's voices. */
+    async function canRead() {
+      if (natural === null) await loadNatural();
+      return !!((natural && natural.installed && natural.voices.length) || (window.speechSynthesis && systemVoices().length));
+    }
+    /** Starts the page's audio from the person's click, so a voice may play later. */
+    function prime() { try { outAudio(); } catch {} }
+
+    return { dictate, dictateInto, dictating, startTalk, endTalk, readAloud, stopReading, canRead, prime, get talking() { return !!talk; } };
   }
 
   window.BitPullVoice = { create, wav, resample };

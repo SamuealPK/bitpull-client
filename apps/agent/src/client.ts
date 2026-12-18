@@ -409,6 +409,10 @@ export class CoordinatorClient {
   me() {
     return this.call<Me>("GET", "/v1/me");
   }
+  /** "How are you finding BitPull?": the stars and where the person was (rating.ts). */
+  rate(body: { score: number; comment?: string; feature: string; usage: Record<string, number>; minutes: number; version: string; os: string; language: string }) {
+    return this.call<{ ok: true }>("POST", "/v1/ratings", body);
+  }
   /** Sites hosted by BitPull (no Cloudflare or Vercel account of the person's own). */
   hostingList() {
     return this.call<{

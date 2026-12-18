@@ -48,6 +48,7 @@ function uiFiles() {
   out.push(["modelpicker.js", join(here, "ui", "modelpicker.js")]);
   // The cover shown when the account is not confirmed (nothing closes under it).
   out.push(["account-guard.js", join(here, "ui", "account-guard.js")]);
+  out.push(["rating.js", join(here, "ui", "rating.js")]);
   // The official logos of the connectors (simple-icons and gilbarbara/logos, CC0; scripts/gen-brand-icons.mjs).
   out.push(["brand-icons.js", join(here, "ui", "brand-icons.js")]);
   out.push(["brand-icons.css", join(here, "ui", "brand-icons.css")]);

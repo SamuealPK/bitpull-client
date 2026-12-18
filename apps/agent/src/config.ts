@@ -177,7 +177,7 @@ export interface Config {
   /** The person's company uses its computers' power together (2026-12-17): the rule the server last gave this one. */
   office?: import("./client.js").OfficeRule | null;
   /** BitPull using the computer (2026-12-17): off until the person turns it on; the model that sees the screen. */
-  computerUse?: { enabled: boolean; model: string; wake?: boolean };
+  computerUse?: { enabled: boolean; model: string; wake?: boolean; /** Answers said aloud (2026-12-18); on unless false. */ speak?: boolean };
   /** Times the app tried to set the voice up by itself and failed (it stops at three). */
   voiceSetupTries?: number;
 }

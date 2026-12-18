@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { brainEnvironment, ComputerUse } from "../src/computerapp.js";
+import { brainEnvironment, brandClean, ComputerUse, computerPaths, saidLines, taskLines } from "../src/computerapp.js";
 import type { AgentContext } from "../src/tools.js";
 
 /** BitPull using the computer (2026-12-17): its brain and Mac app start with the switch, and see only BitPull. */
 describe("the brain and the Mac app", () => {
   it("give the brain BitPull's local address for model and voice, and none of the person's keys", () => {
     const env = brainEnvironment({ controlPort: 47801, key: "bp-local-x", ownerToken: "t", dataDir: "/d", language: "it", base: { PATH: "/bin", HOME: "/h", OPENAI_API_KEY: "sk-own", ANTHROPIC_API_KEY: "a", GEMINI_API_KEY: "g" } });
-    expect(env).toMatchObject({ FREEFALL_PROVIDER: "openai-compatible:auto", FREEFALL_OPENAI_COMPATIBLE_BASE_URL: "http://127.0.0.1:47801/v1/computer", OPENAI_COMPATIBLE_API_KEY: "bp-local-x", FREEFALL_STT: "whisper-local", FREEFALL_WHISPER_LOCAL_BASE_URL: "http://127.0.0.1:47801/v1/computer", FREEFALL_DECIDER: "local", FREEFALL_STT_LANGUAGE: "it", FREEFALL_DATA_DIR: "/d", PATH: "/bin" });
+    expect(env).toMatchObject({ FREEFALL_PROVIDER: "openai-compatible:auto", FREEFALL_OPENAI_COMPATIBLE_BASE_URL: "http://127.0.0.1:47801/v1/computer", OPENAI_COMPATIBLE_API_KEY: "bp-local-x", FREEFALL_STT: "whisper-local", FREEFALL_WHISPER_LOCAL_BASE_URL: "http://127.0.0.1:47801/v1/computer", FREEFALL_WHISPER_LOCAL_API_KEY: "bp-local-x", FREEFALL_DECIDER: "local", FREEFALL_STT_LANGUAGE: "it", FREEFALL_DATA_DIR: "/d", PATH: "/bin" });
     expect(Object.keys(env).filter((k) => /OPENAI_API_KEY$|ANTHROPIC|GEMINI/.test(k) && k !== "OPENAI_COMPATIBLE_API_KEY")).toEqual([]);
   });
 
@@ -53,6 +53,21 @@ describe("the brain and the Mac app", () => {
     ctx.config.computerUse!.enabled = true;
     await cu.sync();
     expect(cu.state).toEqual({ running: false, problem: "unsupported" });
+  });
+
+  it("tell the Mac's circle to stay silent only when answers aloud are off", async () => {
+    const started: { cmd: string; args: string[] }[] = [];
+    const run = ((cmd: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), { kill() { child.emit("exit"); } });
+      started.push({ cmd, args });
+      return child;
+    }) as never;
+    const home = await mkdtemp(join(tmpdir(), "bp-cuq-"));
+    const ctx = { config: { ...defaultConfig(), language: "it", computerUse: { enabled: true, model: "auto", speak: false } }, home } as unknown as AgentContext;
+    const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "/py", app: "/BitPull Computer" }), run);
+    await cu.sync();
+    expect(started.find((s) => s.cmd === "/BitPull Computer")!.args).toContain("--quiet");
+    cu.stop();
   });
 
   it("start once when asked twice at the same moment (two circles in 1.69.1)", async () => {
@@ -97,5 +112,66 @@ describe("the Mac app's words", () => {
       expect(Object.keys(w).length).toBeGreaterThan(30);
       expect(w["mac.voice.yes"].split(",").length).toBeGreaterThan(2);
     }
+  });
+});
+
+/** Windows and Linux (2026-12-18): the same brain, Freefall's client for one request at a time, and no "Freefall". */
+describe("using the computer on Windows and Linux", () => {
+  const all = () => true;
+  it("finds the parts where each installer puts them", () => {
+    expect(computerPaths({}, "C:\\Program Files\\BitPull\\bitpull-agent.exe", "win32", "x64", all)?.client).toMatch(/computer[\\/]bin[\\/]bitpull-computer\.exe$/);
+    const linux = computerPaths({}, "/usr/bin/bitpull-agent", "linux", "x64", all);
+    expect(linux?.python).toBe("/usr/lib/BitPull/computer/python/bin/python3");
+    expect(linux?.client).toBe("/usr/lib/BitPull/computer/bin/bitpull-computer");
+    expect(linux?.app).toBeNull();
+    expect(computerPaths({}, "/usr/bin/bitpull-agent", "linux", "arm64", all)).toBeNull();
+    expect(computerPaths({}, "/usr/bin/bitpull-agent", "linux", "x64", () => false)).toBeNull();
+    expect(computerPaths({}, "/x/MacOS/bitpull-agent", "darwin", "x64", all)).toBeNull();
+  });
+
+  it("shows what the client says as a person reads it, never naming Freefall", () => {
+    expect(brandClean("Freefall is sharing the window of Freefall.app")).toBe("BitPull is sharing the window of BitPull");
+    const lines = taskLines(
+      "session s1 with ws://127.0.0.1:1/v1/session\nbrain verified\nconsent: accepted with --yes for OpenAI\ncapture: notepad\nc1 ok=true\nc2 ok=false no_target_app\nsay: Ho scritto la lettera.\nlog: /tmp/x",
+      "error: another Freefall is running\n",
+    );
+    expect(lines).toEqual(["no_target_app", "Ho scritto la lettera.", "another BitPull is running"]);
+  });
+
+  it("keeps only what BitPull said, to be read aloud", () => {
+    expect(saidLines("c1 ok=true\nsay: Ho aperto Freefall.\nsay:\nlog: /tmp/x\r\nsay: Fatto.\r\n")).toEqual(["Ho aperto BitPull.", "Fatto."]);
+    expect(saidLines("")).toEqual([]);
+  });
+
+  it("runs one request on the named app, stoppable from the panel, and refuses a second at the same time", async () => {
+    const started: { cmd: string; args: string[]; env: NodeJS.ProcessEnv; child: EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void } }[] = [];
+    const run = ((cmd: string, args: string[], o: { env: NodeJS.ProcessEnv }) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() { child.emit("exit", null); } });
+      started.push({ cmd, args, env: o?.env ?? {}, child });
+      return child;
+    }) as never;
+    const home = await mkdtemp(join(tmpdir(), "bp-cuw-"));
+    const config = { ...defaultConfig(), computerUse: { enabled: true, model: "auto", wake: false } };
+    const ctx = { config, home, save: async () => {} } as unknown as AgentContext;
+    const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "py", app: null, client: "client" }), run);
+    process.env.SOME_API_KEY = "secret";
+    const done = cu.runTask("scrivi ciao", "notepad");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(cu.state.panel).toBe(true);
+    const client = started.find((s) => s.cmd === "client")!;
+    expect(client.args).toEqual(expect.arrayContaining(["--text", "scrivi ciao", "--mode", "background", "--private", "notepad", "--yes"]));
+    expect(client.env.BITPULL_PANEL_STOP).toBe("1");
+    expect(client.env.FREEFALL_OWNER_TOKEN).toBeTruthy();
+    expect(client.env.SOME_API_KEY).toBeUndefined();
+    await expect(cu.runTask("altro", "notepad")).rejects.toThrow("computer_busy");
+    client.child.stdout.emit("data", Buffer.from("say: Fatto da Freefall\n"));
+    cu.stopTask();
+    const last = await done;
+    expect(last.running).toBe(false);
+    expect(last.lines).toEqual(["Fatto da BitPull"]);
+    // What it said is kept apart, for the panel to read aloud.
+    expect(last.said).toEqual(["Fatto da BitPull"]);
+    delete process.env.SOME_API_KEY;
+    cu.stop();
   });
 });
