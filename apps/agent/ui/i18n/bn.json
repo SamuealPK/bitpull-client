@@ -4109,6 +4109,7 @@
   "mac.close": "বন্ধ",
   "mac.mic": "আপনাকে শুনতে BitPull-এর মাইক্রোফোন দরকার।",
   "mac.perm.screen": "BitPull-কে স্ক্রিন দেখতে দিন: System Settings › Privacy › Screen Recording।",
+  "mac.perm.screen2": "BitPull-কে স্ক্রিন দেখতে দিন: System Settings › Privacy › Screen Recording। তালিকায় BitPull না থাকলে + চাপুন এবং Applications থেকে BitPull বেছে নিন (অথবা খোলা Finder উইন্ডো থেকে টেনে আনুন)।",
   "mac.perm.access": "BitPull-কে মাউস ও কীবোর্ড চালাতে দিন: System Settings › Privacy › Accessibility।",
   "mac.wake.cannot": "এই Mac এখনও আপনার ভাষায় “BitPull” নামটি শুনতে পারে না: সিস্টেম সেটিংস › কীবোর্ড › ডিক্টেশন, ভাষাটি যোগ করুন। মাইক্রোফোন বোতাম কাজ করে।",
   "mac.step.type": "“{text}” লিখছি",

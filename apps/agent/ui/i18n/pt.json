@@ -4109,6 +4109,7 @@
   "mac.close": "Fechar",
   "mac.mic": "O BitPull precisa do microfone para ouvir você.",
   "mac.perm.screen": "Permita que o BitPull veja a tela: Ajustes do Sistema › Privacidade › Gravação de Tela.",
+  "mac.perm.screen2": "Permita que o BitPull veja a tela: Ajustes do Sistema › Privacidade › Gravação de Tela. Se o BitPull não estiver na lista, toque em + e escolha BitPull em Aplicativos (ou arraste-o da janela do Finder que se abre).",
   "mac.perm.access": "Permita que o BitPull use mouse e teclado: Ajustes do Sistema › Privacidade › Acessibilidade.",
   "mac.wake.cannot": "Este Mac ainda não consegue ouvir o nome “BitPull” no seu idioma: Ajustes do Sistema › Teclado › Ditado, adicione o idioma. O botão do microfone funciona.",
   "mac.step.type": "Escrevendo “{text}”",

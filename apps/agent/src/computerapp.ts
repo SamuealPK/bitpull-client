@@ -114,6 +114,11 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
     FREEFALL_WHISPER_LOCAL_API_KEY: o.key,
     // Risky steps are judged by the brain's own rules on this computer, not by a hosted model.
     FREEFALL_DECIDER: "local",
+    // What the person asks for runs without a confirmation, quitting an app included (owner's decision, 2026-12-18):
+    // a timer that ended in "no" stopped even "open Safari". The brain's deny rules still hold.
+    FREEFALL_NEVER_ASK: "1",
+    // Long, many-step requests: a run may take up to 10 minutes (Freefall's own limit, 120 s, cut them off).
+    FREEFALL_MAX_SECONDS: "600",
     FREEFALL_STT_LANGUAGE: o.language,
     FREEFALL_DATA_DIR: o.dataDir,
     FREEFALL_OWNER_TOKEN: o.ownerToken,
@@ -194,8 +199,7 @@ export class ComputerUse {
   /**
    * Windows and Linux: one request, on one app the person names (the client acts only inside that app, in the
    * background, and never moves the person's pointer). Started with --yes because the person turned this on in the
-   * panel, where what is seen and where it goes is said. Steps that need a yes are refused by this client: it has no
-   * window to ask in (the Mac's circle asks).
+   * panel, where what is seen and where it goes is said. The brain never asks for a yes (FREEFALL_NEVER_ASK).
    */
   async runTask(text: string, app: string, seconds = 300): Promise<NonNullable<ComputerUse["last"]>> {
     const p = this.paths();
