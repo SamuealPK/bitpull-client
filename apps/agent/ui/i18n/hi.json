@@ -4110,6 +4110,7 @@
   "mac.mic": "आपको सुनने के लिए BitPull को माइक्रोफ़ोन चाहिए।",
   "mac.perm.screen": "BitPull को स्क्रीन देखने दें: System Settings › Privacy › Screen Recording।",
   "mac.perm.access": "BitPull को माउस और कीबोर्ड चलाने दें: System Settings › Privacy › Accessibility।",
+  "mac.wake.cannot": "यह Mac अभी आपकी भाषा में “BitPull” नाम नहीं सुन सकता: सिस्टम सेटिंग्स › कीबोर्ड › डिक्टेशन में भाषा जोड़ें। माइक्रोफ़ोन बटन काम करता है।",
   "mac.step.type": "“{text}” लिख रहा है",
   "mac.step.open": "{name} खोल रहा है",
   "mac.step.click": "क्लिक कर रहा है",

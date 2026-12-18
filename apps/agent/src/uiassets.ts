@@ -73,10 +73,24 @@ const VENDOR: Record<string, string> = {
   "vendor/html-to-image.js": "html-to-image/dist/html-to-image.js",
 };
 
+/** The dashboard's translations, built into the packaged app (build.mjs), not among its files. Named only here, so
+ * the build writes them once. */
+declare const __BITPULL_UI_I18N__: Record<string, unknown> | undefined;
+export function builtInTranslations(lang: string): unknown {
+  return typeof __BITPULL_UI_I18N__ === "object" && __BITPULL_UI_I18N__ ? (__BITPULL_UI_I18N__[lang] ?? null) : undefined;
+}
+
 /** The bytes of a dashboard file, or null. `rel` is like "ide.js" or "monaco/vs/loader.js". */
 export async function uiAsset(rel: string): Promise<Buffer | null> {
   const safe = safeAssetPath(rel);
   if (!safe || !assetType(safe)) return null;
+  // In the packaged app the translations are in the program: read from files they were never found, so the Mac app
+  // for using the computer, the system notifications and the browser extension spoke English (1.69.1).
+  const lang = /^i18n\/([a-z]{2})\.json$/.exec(safe)?.[1];
+  if (lang) {
+    const built = builtInTranslations(lang);
+    if (built !== undefined) return built ? Buffer.from(JSON.stringify(built)) : null;
+  }
   const s = seaModule();
   if (s) {
     try {

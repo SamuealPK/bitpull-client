@@ -87,10 +87,19 @@ export class ComputerUse {
     private run: typeof spawn = spawn,
   ) {}
 
-  /** Follows the person's switch: starts what is missing, stops everything when it is off. */
-  async sync() {
+  private starting: Promise<void> | null = null;
+
+  /** Follows the person's switch: starts what is missing, stops everything when it is off. Two calls close together
+   * (the dashboard starting and the switch) wait for one start: each used to start its own app, so two circles. */
+  async sync(): Promise<void> {
     if (!this.ctx.config.computerUse?.enabled) return this.stop();
     if (this.brain) return;
+    if (this.starting) return this.starting;
+    this.starting = this.begin().finally(() => (this.starting = null));
+    return this.starting;
+  }
+
+  private async begin() {
     const p = this.paths();
     if (!p) return void (this.state = { running: false, problem: "unsupported" });
     const dataDir = join(this.ctx.home ?? bitpullHome(), "computer");
@@ -115,11 +124,22 @@ export class ComputerUse {
       if (!this.stopping) this.state = { running: false, problem: "brain_stopped" };
     });
     if (p.app) {
+      // A copy left by an earlier BitPull (an update, a crash) kept its circle on the screen: before 1.69.2 it did not
+      // go away with BitPull. Only this exact program, by its full path.
+      if (this.ctx.config.computerUse?.enabled && !process.env.VITEST) await this.endLeftovers(p.app);
       const args = ["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", language, "--panel", `http://127.0.0.1:${this.controlPort()}`, ...(this.ctx.config.computerUse?.wake ? ["--wake"] : [])];
       this.app = this.run(p.app, args, { env: { ...env, OPENAI_COMPATIBLE_API_KEY: "", BITPULL_WORDS: await macWords(language).catch(() => "{}") }, stdio: "ignore" });
       this.app.on("exit", () => (this.app = null));
     }
     this.state = { running: true };
+  }
+
+  private endLeftovers(exe: string) {
+    return new Promise<void>((resolve) => {
+      const k = this.run("/usr/bin/pkill", ["-f", "-x", `${exe} --brain .*`], { stdio: "ignore" });
+      k.on("exit", () => resolve());
+      k.on("error", () => resolve());
+    });
   }
 
   stop() {

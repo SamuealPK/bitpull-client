@@ -57,7 +57,7 @@ import { hubFiles, searchHub } from "./hub.js";
 import { localApi } from "./localapi.js";
 import { Assistant, type AssistantOptions } from "./assistant.js";
 import { ProjectManager, type ProjectOptions } from "./projects.js";
-import { assetType, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
+import { assetType, builtInTranslations, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
 import { Workspace } from "./workspace.js";
 import { PcFiles } from "./pcfiles.js";
 import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, skillUpdatePreview, uninstallSkill, useSkill } from "./skillstore.js";
@@ -123,7 +123,6 @@ import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
 declare const __BITPULL_UI__: string | undefined;
-declare const __BITPULL_UI_I18N__: Record<string, unknown> | undefined;
 declare const __BITPULL_VERSION__: string | undefined;
 const APP_VERSION = typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION__ : "dev";
 
@@ -138,10 +137,8 @@ export const UI_LANGUAGES = ["en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "ru
 /** Dashboard translations: embedded in the packaged app, read from disk in development. */
 async function dashboardStrings(lang: string): Promise<string | null> {
   if (!UI_LANGUAGES.includes(lang)) return null;
-  if (typeof __BITPULL_UI_I18N__ === "object" && __BITPULL_UI_I18N__) {
-    const d = __BITPULL_UI_I18N__[lang];
-    return d ? JSON.stringify(d) : null;
-  }
+  const d = builtInTranslations(lang);
+  if (d !== undefined) return d ? JSON.stringify(d) : null;
   return readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "ui", "i18n", `${lang}.json`), "utf8").catch(() => null);
 }
 async function dashboardHtml(): Promise<string> {

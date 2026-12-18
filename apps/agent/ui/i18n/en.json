@@ -4110,6 +4110,7 @@
   "mac.mic": "BitPull needs the microphone to hear you.",
   "mac.perm.screen": "Allow BitPull to see the screen: System Settings › Privacy › Screen Recording.",
   "mac.perm.access": "Allow BitPull to use mouse and keyboard: System Settings › Privacy › Accessibility.",
+  "mac.wake.cannot": "This Mac cannot hear the name “BitPull” in your language yet: System Settings › Keyboard › Dictation, add the language. The microphone button works.",
   "mac.step.type": "Typing “{text}”",
   "mac.step.open": "Opening {name}",
   "mac.step.click": "Clicking",

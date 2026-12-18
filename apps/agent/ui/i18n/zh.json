@@ -4110,6 +4110,7 @@
   "mac.mic": "BitPull 需要麦克风才能听到您。",
   "mac.perm.screen": "允许 BitPull 查看屏幕：系统设置 › 隐私 › 屏幕录制。",
   "mac.perm.access": "允许 BitPull 使用鼠标和键盘：系统设置 › 隐私 › 辅助功能。",
+  "mac.wake.cannot": "这台 Mac 还听不到你的语言中的“BitPull”：系统设置 › 键盘 › 听写，添加该语言。麦克风按钮可以使用。",
   "mac.step.type": "正在输入“{text}”",
   "mac.step.open": "正在打开 {name}",
   "mac.step.click": "正在点击",

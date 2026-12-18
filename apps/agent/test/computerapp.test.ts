@@ -54,6 +54,32 @@ describe("the brain and the Mac app", () => {
     await cu.sync();
     expect(cu.state).toEqual({ running: false, problem: "unsupported" });
   });
+
+  it("start once when asked twice at the same moment (two circles in 1.69.1)", async () => {
+    const started: string[] = [];
+    const run = ((cmd: string) => {
+      started.push(cmd);
+      return Object.assign(new EventEmitter(), { kill() {} });
+    }) as never;
+    const home = await mkdtemp(join(tmpdir(), "bp-cu-"));
+    const ctx = { config: { ...defaultConfig(), language: "en", computerUse: { enabled: true, model: "auto" } }, home } as unknown as AgentContext;
+    const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "/py", app: "/BitPull Computer" }), run);
+    await Promise.all([cu.sync(), cu.sync(), cu.sync()]);
+    expect(started).toEqual(["/py", "/BitPull Computer"]);
+  });
+});
+
+describe("the translations in the packaged app", () => {
+  it("are read by name like the other files, so the Mac app gets its words", async () => {
+    (globalThis as { __BITPULL_UI_I18N__?: unknown }).__BITPULL_UI_I18N__ = { it: { "mac.ask": "Cosa faccio per te?" } };
+    try {
+      const { uiAsset } = await import("../src/uiassets.js");
+      expect(JSON.parse(String(await uiAsset("i18n/it.json")))).toEqual({ "mac.ask": "Cosa faccio per te?" });
+      expect(await uiAsset("i18n/xx.json")).toBeNull();
+    } finally {
+      delete (globalThis as { __BITPULL_UI_I18N__?: unknown }).__BITPULL_UI_I18N__;
+    }
+  });
 });
 
 describe("the Mac app's words", () => {
