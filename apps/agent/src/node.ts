@@ -4,6 +4,9 @@ import { checkWindow } from "./lendwindow.js";
 import { appVersion } from "./updatenote.js";
 import { managedOllama, managedOllamaExe } from "./ollama.js";
 import { officialOllama } from "./setup.js";
+import { companySlots, followCompany } from "./company.js";
+import { officeNow, officeOffer } from "./office.js";
+import { DEFAULT_LENDING } from "./config.js";
 import { setUpVoice } from "./voice.js";
 import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -90,9 +93,23 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   }, opts.groups);
   ctx.groups = groups;
   groupEngine.chat = (spec, signal) => groups.chat(spec, signal);
+  groupEngine.stream = (spec, signal, onText) => groups.stream({ model: spec.model, messages: spec.messages ?? [], maxTokens: spec.maxTokens, temperature: spec.temperature }, signal, onText);
+  // A computer of a company (2026-12-17) works for its people only: no lending rules, no jobs but questions to models.
+  const company = !!ctx.config.companyComputer;
+  const atOnce = slots.then((n) => (company ? companySlots(n) : n));
   // Lending to others follows the person's rules; their own jobs come anyway ("ownOnly"), unless the computer
   // itself cannot take them (disk or memory nearly full).
+  /** What this computer offers colleagues now (office.ts), beside what it lends to others. */
+  const withOffice = async () => {
+    const own = await lendable();
+    const rule = ctx.config.office;
+    if (company || !rule) return own;
+    const now = await officeNow(ctx.config);
+    const base = own ?? { ...(await detectCapacity({ ...ctx.config.lending, containers: false, serveModels: false }, ctx.config.ollamaUrl, null)), containers: false, models: [], ownOnly: true };
+    return { ...base, ...(now.ok ? { office: await officeOffer(ctx.config) } : { officeWhy: now.why }) };
+  };
   const lendable = async () => {
+    if (company) return { ...(await detectCapacity({ ...ctx.config.lending, enabled: true, containers: false, serveModels: true, models: [], aiLimits: DEFAULT_LENDING.aiLimits, maxMemoryMb: Number.MAX_SAFE_INTEGER }, ctx.config.ollamaUrl, null)), containers: false, ownOnly: true, slots: await atOnce };
     const allowed = await lendingAllowed(ctx.config.lending);
     if (!allowed.ok && !allowed.own) return null;
     const capacity = await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, await sandbox());
@@ -100,7 +117,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   };
 
   ctx.capacity = async () => {
-    const capacity = await lendable();
+    const capacity = await withOffice();
     return capacity ? { ...capacity, privateModels: groups.readyModels() } : capacity;
   };
 
@@ -133,6 +150,11 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
       // Jobs this user submitted and left running: hand their keys to the nodes that took them.
       await deliverPendingKeys(ctx).catch(() => 0);
       groups.sync(hb.groups ?? []);
+      if (hb.office !== undefined && JSON.stringify(hb.office) !== JSON.stringify(ctx.config.office ?? null)) {
+        ctx.config.office = hb.office;
+        await ctx.save();
+      }
+      if (hb.company && company) await followCompany(ctx, hb.company, (await ctx.capacity?.())?.models ?? []).catch((err) => console.error(`Company: ${(err as Error).message}`));
       // A copy of the shared group stopped because a computer went away: this computer starts it again.
       for (const order of hb.teamStarts ?? []) {
         if (!groupModel(order.model)) continue; // a model chosen on Hugging Face is started again by a person
@@ -163,7 +185,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   void checkWindow(ctx.config, () => ctx.save()).catch(() => undefined);
   // The microphone ready with nothing to do: the speech engine and the Whisper that suits this computer are
   // installed in the background, a minute after the start so the app opens at full speed (owner, 2026-11-28).
-  if (opts.voiceSetup !== false && !process.env.VITEST) setTimeout(() => void setUpVoice(ctx).catch(() => undefined), 60_000).unref();
+  if (opts.voiceSetup !== false && !company && !process.env.VITEST) setTimeout(() => void setUpVoice(ctx).catch(() => undefined), 60_000).unref();
   // Skills: BitPull's own the first time, then the catalog's updates (those changed by hand wait for the person).
   if (!process.env.VITEST) {
     const skillsTick = async () => {
@@ -191,11 +213,12 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   // The first use of the graphics card by Blender, prepared once in the background (macOS, 2026-12-09).
   if (!process.env.VITEST) setTimeout(() => warmBlenderGpu(), 60_000).unref();
   const worker = startWorker(ctx, {
-    pollMs: opts.workerPollMs,
-    sandbox,
-    rules: async () => (dockerReady ? lendingAllowed(ctx.config.lending) : { ok: false, reason: "docker_setup", own: false }),
+    // Someone in the office is waiting for each answer.
+    pollMs: opts.workerPollMs ?? (company ? 1000 : undefined),
+    sandbox: company ? async () => null : sandbox,
+    rules: async () => company ? { ok: true } : (dockerReady ? lendingAllowed(ctx.config.lending) : { ok: false, reason: "docker_setup", own: false }),
   });
-  void slots.then((n) => worker.setInferenceSlots(n));
+  void atOnce.then((n) => worker.setInferenceSlots(n));
   status.worker = worker.status;
 
   return {

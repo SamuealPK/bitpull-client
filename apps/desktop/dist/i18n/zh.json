@@ -39,5 +39,13 @@
   "tip.google": "在浏览器中打开 bitpull.cloud，用你的 Google 账户登录。不会在应用中输入密码。",
   "tip.apple": "在浏览器中打开 bitpull.cloud，用你的 Apple 账户登录。不会在应用中输入密码。",
   "tip.microsoft": "在浏览器中打开 bitpull.cloud，用你的 Microsoft 账户登录。不会在应用中输入密码。",
-  "err.two_step": "此帐户已开启两步验证：请在刚打开的浏览器中完成操作，在那里输入验证码，并批准这台电脑…"
+  "err.two_step": "此帐户已开启两步验证：请在刚打开的浏览器中完成操作，在那里输入验证码，并批准这台电脑…",
+  "company.link": "这台电脑属于公司",
+  "company.back": "返回登录",
+  "company.lead": "它将用 AI 为公司人员回答。输入 BitPull Business 控制台中的代码，无需账户。",
+  "company.code": "代码，例如 ABCD-EFGH-JKLM",
+  "company.go": "连接到公司",
+  "tip.company": "适用于使用 BitPull Business 的公司的电脑或服务器，而非个人电脑。",
+  "tip.company.go": "代码只用一次。此后这台电脑只为该公司工作。",
+  "err.company_code": "代码错误、已使用或已过期。请向 IT 人员索取新代码。"
 }

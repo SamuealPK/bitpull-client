@@ -647,7 +647,7 @@ export async function removeVersion(o: { ollamaUrl: string; id: string; n: numbe
 // ---- training on other computers: the group's, the community's (2026-12-12) -------------------------------------------
 
 /** BitPull's training image (Dockerfile.trainer): Soup, PyTorch with CUDA, llama.cpp's converter and quantizer. */
-export const TRAINER_IMAGE = `ghcr.io/samuealpk/bitpull-trainer:${SOUP_VERSION}-2`;
+export const TRAINER_IMAGE = `ghcr.io/samuealpk/bitpull-trainer:${SOUP_VERSION}-3`;
 /** Data up to this size travel inside the encrypted job; larger data as an encrypted job file (the limit is then what
  * the computers online lend, and the person's plan or credits, like every job's files). */
 export const INLINE_DATA_MAX = 1_000_000;
@@ -715,7 +715,7 @@ export async function trainElsewhere(ctx: AgentContext, o: { id: string; dataTex
   const need = gpuFor(weights.bytes);
   let teamId = o.teamId;
   if (o.place === "group" && !teamId) {
-    teamId = (await ctx.client.teams()).teams.find((t) => !t.company)?.id;
+    teamId = (await ctx.client.teams()).teams.find((t) => !t.company || t.office)?.id;
     if (!teamId) throw new ToolError("lab_no_group");
   }
   const v: LabVersion = { n, kind: "train", at: new Date().toISOString(), ollama: null, status: "running", finished: false, place: o.place, base, ...(o.unfilter ? { unfiltered: {} } : {}), data: { file: "data.jsonl", rows: data.rows, sha256: data.sha256 }, task: o.task ?? "sft", epochs: o.epochs ?? 3 };

@@ -27,6 +27,7 @@
   .social button { display:flex; gap:8px; align-items:center; justify-content:center; background:transparent; color:var(--text); border:1px solid var(--line); }
   .or { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:13px; margin:10px 0; }
   .or::before, .or::after { content:""; flex:1; border-top:1px solid var(--line); }
+  .plain { background:none; color:var(--muted); font-weight:400; font-size:13px; padding:10px 0 0; text-decoration:underline; }
   .note { color:var(--muted); font-size:12.5px; margin:2px 0 0; }
   #tip { position:fixed; z-index:50; max-width:300px; padding:8px 10px; border-radius:8px; background:var(--text); color:var(--bg); font-size:13px; line-height:1.45; pointer-events:none; }
 </style>
@@ -51,6 +52,12 @@
     <label class="check"><input type="checkbox" name="register"> <span data-i18n="new"></span></label>
     <button type="submit" data-i18n="continue" data-tip="tip.continue"></button>
   </form>
+  <form id="company" hidden>
+    <p class="note" data-i18n="company.lead"></p>
+    <input name="code" data-i18n-placeholder="company.code" required maxlength="20" autocomplete="off" spellcheck="false" dir="ltr">
+    <button type="submit" data-i18n="company.go" data-tip="tip.company.go"></button>
+  </form>
+  <button type="button" class="plain" id="company-switch" data-tip="tip.company" hidden></button>
   <div class="msg" id="msg"></div>
   <div class="live" id="live" hidden></div>
 </div>
@@ -97,11 +104,39 @@ async function loadLang(l, save = false) {
   document.querySelectorAll("[data-i18n]").forEach((e) => (e.textContent = t(e.dataset.i18n)));
   document.querySelectorAll("[data-i18n-placeholder]").forEach((e) => (e.placeholder = t(e.dataset.i18nPlaceholder)));
   $("lead").textContent = t(leadKey);
+  companyLabel();
   $("lang").value = lang;
   showNetwork();
 }
 $("lang").innerHTML = Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
 $("lang").addEventListener("change", (e) => loadLang(e.target.value, true));
+
+// A computer of a company (BitPull Business): a one-time code instead of an account.
+const companyLabel = () => ($("company-switch").textContent = t($("company").hidden ? "company.link" : "company.back"));
+$("company-switch").addEventListener("click", () => {
+  const on = $("company").hidden;
+  $("company").hidden = !on;
+  $("form").hidden = $("social").hidden = on;
+  $("msg").textContent = "";
+  companyLabel();
+  if (on) $("company").elements.code.focus();
+});
+$("company").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const b = e.target.querySelector("button");
+  b.disabled = true;
+  $("msg").className = "msg"; $("msg").textContent = t("wait");
+  try {
+    await invoke("company_join", { code: e.target.elements.code.value });
+    $("msg").textContent = "";
+    await open();
+  } catch (err) {
+    $("msg").className = "msg error";
+    $("msg").textContent = explain(err);
+  } finally {
+    b.disabled = false;
+  }
+});
 
 function setLead(key) { leadKey = key; $("lead").textContent = t(key); }
 
@@ -115,6 +150,7 @@ function explain(err) {
   if (/second_factor_required/.test(m)) return t("err.two_step");
   if (/denied on the website/.test(m)) return t("err.denied");
   if (/code expired/.test(m)) return t("err.expired");
+  if (/company_code_invalid/.test(m)) return t("err.company_code");
   if (/too_many_attempts/.test(m)) return t("err.too_many");
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|unreachable/i.test(m)) return t("err.network");
   return t("err.generic", { msg: m });
@@ -122,8 +158,7 @@ function explain(err) {
 
 async function open() {
   setLead("starting_agent");
-  $("form").hidden = true;
-  $("social").hidden = true;
+  for (const id of ["form", "social", "company", "company-switch"]) $(id).hidden = true;
   try {
     const url = await invoke("start_agent");
     // The dashboard opens in the same language.
@@ -140,8 +175,7 @@ async function init() {
   const s = await invoke("status");
   if (s.loggedIn) return open();
   setLead(new URLSearchParams(location.search).has("loggedout") ? "loggedout" : "lead");
-  $("form").hidden = false;
-  $("social").hidden = false;
+  for (const id of ["form", "social", "company-switch"]) $(id).hidden = false;
   // Apple and Microsoft only where the website offers them.
   try {
     const base = String(await invoke("coordinator_url")).replace(/\/$/, "");

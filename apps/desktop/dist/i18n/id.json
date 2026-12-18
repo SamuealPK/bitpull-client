@@ -39,5 +39,13 @@
   "tip.google": "Membuka bitpull.cloud di browser untuk masuk dengan akun Google Anda. Tidak ada kata sandi yang diketik di aplikasi.",
   "tip.apple": "Membuka bitpull.cloud di browser untuk masuk dengan akun Apple Anda. Tidak ada kata sandi yang diketik di aplikasi.",
   "tip.microsoft": "Membuka bitpull.cloud di browser untuk masuk dengan akun Microsoft Anda. Tidak ada kata sandi yang diketik di aplikasi.",
-  "err.two_step": "Akun ini menggunakan verifikasi dua langkah: selesaikan di browser yang baru terbuka, tempat kode diminta, lalu setujui komputer ini…"
+  "err.two_step": "Akun ini menggunakan verifikasi dua langkah: selesaikan di browser yang baru terbuka, tempat kode diminta, lalu setujui komputer ini…",
+  "company.link": "Komputer ini milik perusahaan",
+  "company.back": "Kembali ke halaman masuk",
+  "company.lead": "Komputer ini akan menjawab orang di perusahaan dengan AI. Ketik kode dari dasbor BitPull Business: tanpa akun.",
+  "company.code": "Kode, misalnya ABCD-EFGH-JKLM",
+  "company.go": "Hubungkan ke perusahaan",
+  "tip.company": "Untuk komputer atau server perusahaan dengan BitPull Business, bukan milik perorangan.",
+  "tip.company.go": "Kode dipakai sekali. Setelah itu komputer ini hanya bekerja untuk perusahaan tersebut.",
+  "err.company_code": "Kode salah, sudah dipakai, atau kedaluwarsa. Minta yang baru ke tim TI."
 }

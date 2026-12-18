@@ -6,6 +6,8 @@
 import { GROUP_CATALOG } from "./group-catalog.js";
 
 export const GROUP_PREFIX = "group:";
+/** The models on a company's own computers, wherever a model is chosen: "company:qwen3:32b" (BitPull Business, 2026-12-17). */
+export const COMPANY_PREFIX = "company:";
 
 export interface GroupFile {
   url: string;

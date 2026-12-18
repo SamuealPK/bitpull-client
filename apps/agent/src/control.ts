@@ -87,6 +87,9 @@ import { catalogModel } from "@bitpull/core";
 import { aiUsageTotals } from "./aitasks.js";
 import { doctor } from "./doctor.js";
 import { DEFAULT_WAIT_MINUTES } from "./tools.js";
+import { isCompanyModel } from "./company.js";
+import { screenChat, screenModel, screenModels } from "./computeruse.js";
+import { ComputerUse } from "./computerapp.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
 import { RENDER_PLACES, renderPlaces } from "./farrender.js";
@@ -253,6 +256,8 @@ async function labMachine() {
 }
 export function startControlServer(ctx: AgentContext, node: RunningNode, port = ctx.config.controlPort, hooks: { onLogout?: () => void; projects?: ProjectOptions; assistant?: AssistantOptions; scheduler?: SchedulerOptions } = {}): Promise<Server> {
   let boundPort = port;
+  // BitPull using the computer: its brain and its Mac app, on while the person's switch is on (computerapp.ts).
+  const computer = new ComputerUse(ctx, () => boundPort);
   // Only the desktop app updates itself while nobody is looking: its first start on a new version leaves a notice.
   if (inDesktopApp() && noteUpdated(ctx.config, APP_VERSION)) void ctx.save().catch(() => undefined);
   const workspace = new Workspace(ctx);
@@ -431,7 +436,11 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         cacheMax: ctx.config.cacheMax,
         answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES,
         lending: ctx.config.lending,
-        lendingOnNotice: !!ctx.config.lendingOnNotice,
+        lendingOnNotice: !!ctx.config.lendingOnNotice && !ctx.config.companyComputer,
+        // This computer belongs to a company and answers its people (BitPull Business, 2026-12-17).
+        companyComputer: ctx.config.companyComputer?.name ?? null,
+        // The company uses this computer for its colleagues' heavy work, as its IT people chose: always said here.
+        office: ctx.config.office ?? null,
         dockerMemory: ctx.config.dockerMemory ?? null,
         fileLimits,
         lendingNow,
@@ -489,6 +498,21 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { cacheMax: ctx.config.cacheMax, answerWaitMinutes: ctx.config.answerWaitMinutes ?? DEFAULT_WAIT_MINUTES, lending: ctx.config.lending };
     },
     // ---- the person's browser, through the extension ----
+    // BitPull using the computer: which model sees the screen, chosen here or automatic (2026-12-17).
+    "GET /api/computer": async () => {
+      const [models, now] = await Promise.all([screenModels(ctx), screenModel(ctx).catch(() => null)]);
+      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, now, models, state: computer.state };
+    },
+    "POST /api/computer": async (b) => {
+      const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional() }).strict().parse(b);
+      const was = ctx.config.computerUse;
+      ctx.config.computerUse = { enabled: o.enabled ?? !!was?.enabled, model: o.model ?? was?.model ?? "auto", wake: o.wake ?? !!was?.wake };
+      await ctx.save();
+      // A new way of calling it reaches the Mac app at its next start.
+      if (o.wake !== undefined && o.wake !== !!was?.wake) computer.stop();
+      await computer.sync();
+      return { ok: true };
+    },
     "GET /api/browser": async () => ({ ...browser.view(), extensionFolder: extensionFolder() }),
     "POST /api/browser/approve": async (b) => browser.approve(b),
     "POST /api/browser/show-extension": async () => showExtensionFolder(),
@@ -2093,6 +2117,46 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
           const { models } = await ctx.client.models();
           return send(res, 200, { object: "list", data: models.map((m) => ({ id: m.model, object: "model", owned_by: "bitpull-network" })) });
         }
+        // The screen's own address: the model is BitPull's choice, never a computer of the community (computeruse.ts).
+        // Its voice: BitPull's Whisper on this computer only (OpenAI's multipart form, as the brain sends it).
+        if (req.method === "POST" && url.pathname === "/v1/computer/audio/transcriptions") {
+          if (!ctx.config.computerUse?.enabled) return send(res, 403, { error: { message: "computer_use_off" } });
+          const chunks: Buffer[] = [];
+          let size = 0;
+          for await (const c of req) {
+            size += (c as Buffer).length;
+            if (size > 20_000_000) return send(res, 413, { error: { message: "too large" } });
+            chunks.push(c as Buffer);
+          }
+          const form = await new Request("http://local/", { method: "POST", headers: { "content-type": String(req.headers["content-type"] ?? "") }, body: Buffer.concat(chunks) }).formData();
+          const file = form.get("file");
+          if (!(file instanceof Blob)) return send(res, 400, { error: { message: "file missing" } });
+          const language = String(form.get("language") ?? "").slice(0, 2) || undefined;
+          const r = await transcribe(ctx, { audio: Buffer.from(await file.arrayBuffer()).toString("base64"), network: false, ...(language && /^[a-z]{2}$/.test(language) ? { language } : {}) });
+          return send(res, 200, { text: r.text });
+        }
+        if (req.method === "POST" && url.pathname === "/v1/computer/chat/completions") {
+          if (!ctx.config.computerUse?.enabled) return send(res, 403, { error: { message: "computer_use_off" } });
+          const body = (await readJson(req, 40_000_000)) as { stream?: boolean };
+          if (body?.stream) {
+            // Freefall's brain reads the answer as it comes (server-sent events, OpenAI's chunks): the first step starts sooner.
+            const stop = new AbortController();
+            res.on("close", () => !res.writableEnded && stop.abort());
+            const id = `chatcmpl-${Date.now()}`;
+            const created = Math.floor(Date.now() / 1000);
+            const chunk = (o: object) => res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: "auto", ...o })}\n\n`);
+            res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+            try {
+              const r = await screenChat(ctx, body, stop.signal, (text) => chunk({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }));
+              chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: r.usage.promptTokens ?? 0, completion_tokens: r.usage.completionTokens ?? 0 }, bitpull: { place: r.model.place, cost: r.cost } });
+            } catch (err) {
+              res.write(`data: ${JSON.stringify({ error: { message: (err as Error).message } })}\n\n`);
+            }
+            return res.end("data: [DONE]\n\n");
+          }
+          const r = await screenChat(ctx, body);
+          return send(res, 200, { id: `chatcmpl-${Date.now()}`, object: "chat.completion", created: Math.floor(Date.now() / 1000), model: r.model.id, bitpull: { place: r.model.place, cost: r.cost }, choices: [{ index: 0, message: { role: "assistant", content: r.content }, finish_reason: "stop" }], usage: { prompt_tokens: r.usage.promptTokens ?? 0, completion_tokens: r.usage.completionTokens ?? 0, total_tokens: (r.usage.promptTokens ?? 0) + (r.usage.completionTokens ?? 0) } });
+        }
         if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
           const body = ChatBody.parse(await readJson(req));
           const model = body.model && body.model !== "auto" ? body.model : undefined;
@@ -2246,7 +2310,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       }
       if (req.method === "POST" && url.pathname === "/api/chat/stream") {
         const body = (await readJson(req, 40_000_000)) as { model?: string };
-        if (!ctx.groups?.canStream(String(body.model ?? ""))) return send(res, 409, { error: "not_streaming_here" });
+        if (!isCompanyModel(body.model) && !ctx.groups?.canStream(String(body.model ?? ""))) return send(res, 409, { error: "not_streaming_here" });
         const stop = new AbortController();
         const keep = keepTurn(body);
         if (keep?.turn) chatTurns.set(keep.turn, stop);
@@ -2258,10 +2322,10 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
         res.writeHead(200, { "content-type": "application/x-ndjson", "x-content-type-options": "nosniff", "cache-control": "no-store" });
         const started = Date.now();
         let text = "";
-        let finished: { tokensPerSecond?: unknown } | null = null;
+        let finished: { tokensPerSecond?: unknown; cost?: number } | null = null;
         try {
           await streamChat(ctx, body, stop.signal, (line) => {
-            const l = line as { text?: string; done?: boolean; tokensPerSecond?: unknown };
+            const l = line as { text?: string; done?: boolean; tokensPerSecond?: unknown; cost?: number };
             if (l.text) text += l.text;
             if (l.done) return void (finished = l);
             res.write(`${JSON.stringify(line)}\n`);
@@ -2273,8 +2337,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
           if (keep && answering.get(keep.chat)?.since === since) answering.delete(keep.chat);
         }
         // From a phone: the answer is saved here before the page hears it is complete.
-        const last = finished as { tokensPerSecond?: unknown } | null;
-        if (last && !stop.signal.aborted) await keepReply(body, { content: text, free: true, seconds: Math.round((Date.now() - started) / 1000), ...(last.tokensPerSecond ? { tokensPerSecond: last.tokensPerSecond } : {}) }).catch(() => false);
+        const last = finished as { tokensPerSecond?: unknown; cost?: number } | null;
+        if (last && !stop.signal.aborted) await keepReply(body, { content: text, free: !last.cost, ...(last.cost ? { cost: last.cost } : {}), seconds: Math.round((Date.now() - started) / 1000), ...(last.tokensPerSecond ? { tokensPerSecond: last.tokensPerSecond } : {}) }).catch(() => false);
         if (last) res.write(`${JSON.stringify(last)}\n`);
         return res.end();
       }
@@ -2327,6 +2391,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     await (await import("./realistic.js")).resumeRealistic(ctx, await labMachine());
   })().catch(() => undefined);
   server.on("close", () => {
+    computer.stop();
     stopUsage();
     scheduler.stop();
     terminal.close();
@@ -2345,6 +2410,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       boundPort = (server.address() as { port: number }).port;
       setLoginReturn(`http://127.0.0.1:${boundPort}`);
       remote.start();
+      if (!process.env.VITEST) void computer.sync().catch(() => undefined);
       // Tests start many dashboards with made-up accounts: they do not wait on a real server.
       if (!process.env.VITEST) remote.watchRequests();
       resolve(server);

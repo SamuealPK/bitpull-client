@@ -771,6 +771,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <p id="mynet-ask-text"></p>
       <div class="row"><button type="button" id="mynet-ask-yes" data-i18n="mynet.ask.yes" data-tip="tip.mynet.ask.yes"></button> <button type="button" class="secondary" id="mynet-ask-no" data-i18n="mynet.ask.no" data-tip="tip.mynet.ask.no"></button></div>
     </div>
+    <div class="status" id="company-notice" hidden></div>
+    <div class="status" id="office-notice" hidden></div>
     <div class="status missing" id="lend-on-notice" hidden>
       <p data-i18n="lend.on_notice.text"></p>
       <div class="row"><button type="button" id="lend-on-ok" data-i18n="lend.on_notice.ok" data-tip="tip.lend.on_notice.ok"></button> <button type="button" class="secondary" id="lend-on-off" data-i18n="lend.on_notice.off" data-tip="tip.lend.on_notice.off"></button></div>
@@ -979,6 +981,16 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <p class="help"><strong data-i18n="sec.del.title"></strong> <span data-i18n="sec.del.text"></span></p>
     <p class="help" id="file-limits" hidden></p>
     <ul class="list" id="jobs"></ul>
+  </section>
+
+  <section class="full acc" id="computer-card">
+    <h2 data-i18n="cu.title"></h2>
+    <p class="hint" data-i18n="cu.hint"></p>
+    <label data-tip="tip.cu.on"><span data-i18n="cu.on"></span> <input type="checkbox" id="cu-on"></label>
+    <label class="field" data-tip="tip.cu.model"><span data-i18n="cu.model"></span> <select id="cu-model"></select></label>
+    <label data-tip="tip.cu.wake"><span data-i18n="cu.wake"></span> <input type="checkbox" id="cu-wake"></label>
+    <p class="hint" id="cu-where"></p>
+    <div class="msg" id="cu-msg"></div>
   </section>
 
   <section class="full acc" id="browser-card">
@@ -1367,6 +1379,10 @@ function render() {
   if (dm && (dm.result === "restart" || dm.result === "person")) $("docker-memory").textContent = t(dm.result === "restart" ? "lend.docker_memory.restart" : "lend.docker_memory.person", { have: fmt((dm.haveMb || 0) / 1024), want: fmt(dm.wantMb / 1024) });
   // Lending turned on by BitPull (owner's decision, 2026-12-08): said once, with a button to turn it off.
   $("lend-on-notice").hidden = !s.lendingOnNotice;
+  $("office-notice").hidden = !s.office;
+  if (s.office) $("office-notice").textContent = `${t(`of.${s.office.when}`, { name: s.office.name, n: s.office.share })} ${t("of.pause")}`;
+  $("company-notice").hidden = !s.companyComputer;
+  if (s.companyComputer) $("company-notice").innerHTML = `<b>${esc(t("co.here", { name: s.companyComputer }))}</b> ${esc(t("co.here.h"))}`;
   // Linux with plain Docker (2026-12-07): only the person's own container jobs; say what, why and how, in full.
   const linuxPlain = !!(s.lending.enabled && s.capacity.containers && s.capacity.communityContainers === false);
   $("lend-linux").hidden = !linuxPlain;
@@ -1417,7 +1433,7 @@ function explain(err) {
   if (/no_network_computer/.test(m)) return t("mynet.none_ready");
   if (/daily_spend_cap/.test(m)) return t("err.daily_spend_cap");
   // A rule or a limit of the person's company (BitPull Business).
-  { const bz = /\b(business_[a-z_]+|project_company_asks)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); if (/kaggle_company/.test(m)) return t("lab.err.kaggle_company"); }
+  { const bz = /\b(business_[a-z_]+|project_company_asks|company_ai_[a-z_]+)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); if (/kaggle_company/.test(m)) return t("lab.err.kaggle_company"); }
   if (/browser_pair_wrong_code/.test(m)) return t("br.pair.wrong");
   if (/browser_pair_gone/.test(m)) return t("br.pair.gone");
   if (/no_shared_group/.test(m)) return t("chat.err.noshared");
@@ -3070,7 +3086,7 @@ function renderChat() {
 }
 function tickWait() {
   const el = $("chat-wait");
-  if (el && chatBusy && !chatBusy.text) el.textContent = t("chat.thinking", { s: Math.round((Date.now() - chatBusy.since) / 1000) });
+  if (el && chatBusy && !chatBusy.text) el.textContent = chatBusy.ahead != null ? t(chatBusy.ahead ? "co.wait" : "co.next", { n: fmt(chatBusy.ahead) }) : t("chat.thinking", { s: Math.round((Date.now() - chatBusy.since) / 1000) });
 }
 setInterval(tickWait, 1000);
 async function saveCurrentChat() {
@@ -3155,11 +3171,13 @@ async function readLive(res, busy) {
       const d = JSON.parse(line);
       if (d.error) throw new Error(d.error);
       if (d.text) out.content += d.text;
-      if (d.done) out.tokensPerSecond = d.tokensPerSecond;
+      // Every computer of the company is busy: how many questions come first.
+      if (d.ahead !== undefined) { busy.ahead = d.ahead; tickWait(); }
+      if (d.done) { out.tokensPerSecond = d.tokensPerSecond; out.cost = d.cost; out.instead = d.instead; }
     }
     busy.text = out.content;
     const el = $("chat-wait");
-    if (el && chatBusy === busy) { el.className = "m-ai"; el.innerHTML = renderMd(out.content); $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight; }
+    if (el && chatBusy === busy && out.content) { el.className = "m-ai"; el.innerHTML = renderMd(out.content); $("chat-scroll").scrollTop = $("chat-scroll").scrollHeight; }
   }
 }
 async function askChat(plan) {
@@ -3190,10 +3208,10 @@ async function askChat(plan) {
     // (Projects opened, the phone locked).
     keepFor: { chat: chat.id, after: chat.messages.length, modelName: m.name, turn: busy.turn },
   });
-  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, steps: data.steps, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost && !m.rented, rented: !!m.rented, modelName: m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
+  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, steps: data.steps, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost && !m.rented, rented: !!m.rented, modelName: data.instead ? t("co.instead", { model: data.instead }) : m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
   try {
     // The person's own group answers word by word when this computer runs its engine.
-    const live = m.group && task === "chat" && !useControl ? await fetch("/api/chat/stream", { method: "POST", signal: busy.ctrl.signal, headers, body }) : null;
+    const live = (m.group || m.company) && task === "chat" && !useControl ? await fetch("/api/chat/stream", { method: "POST", signal: busy.ctrl.signal, headers, body }) : null;
     if (live && live.ok) {
       reply = done(await readLive(live, busy));
     } else {
@@ -4161,6 +4179,23 @@ $("br-pair").addEventListener("click", async (e) => {
   if (no) await api("/api/browser/deny", { pair: no.dataset.brDeny }).catch(() => null);
   if (yes || no) refreshBrowser();
 });
+// BitPull using the computer (2026-12-17): on or off, and the model that sees the screen.
+async function loadComputer() {
+  const c = await api("/api/computer").catch(() => null);
+  if (!c) return;
+  $("cu-on").checked = c.enabled;
+  $("cu-wake").checked = c.wake;
+  $("cu-msg").textContent = c.enabled && c.state && c.state.problem ? t(`cu.state.${c.state.problem}`) : "";
+  const where = (p) => t(`cu.${p}`);
+  const opt = (v, label) => `<option value="${esc(v)}"${c.model === v ? " selected" : ""}>${esc(label)}</option>`;
+  $("cu-model").innerHTML = opt("auto", c.now ? t("cu.auto", { name: c.now.name }) : t("cu.auto.none")) + c.models.map((m) => opt(m.id, `${m.name} · ${where(m.place)}`)).join("");
+  const shown = c.model === "auto" ? c.now : c.models.find((m) => m.id === c.model) || c.now;
+  $("cu-where").textContent = shown ? `${where(shown.place)}. ${t("cu.never")}` : t("cu.none");
+}
+$("cu-on").addEventListener("change", async () => { await api("/api/computer", { enabled: $("cu-on").checked }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
+$("cu-wake").addEventListener("change", async () => { await api("/api/computer", { wake: $("cu-wake").checked }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
+$("cu-model").addEventListener("change", async () => { await api("/api/computer", { model: $("cu-model").value }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
+loadComputer();
 $("browser-card").addEventListener("click", async (e) => {
   const forget = e.target.closest("[data-br-forget]");
   if (forget) await api("/api/browser/sites/remove", { site: forget.dataset.brForget }).catch(() => null);

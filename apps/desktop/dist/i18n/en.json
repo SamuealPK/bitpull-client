@@ -39,5 +39,13 @@
   "tip.google": "Opens bitpull.cloud in the browser to log in with your Google account. No password is typed in the app.",
   "tip.apple": "Opens bitpull.cloud in the browser to log in with your Apple account. No password is typed in the app.",
   "tip.microsoft": "Opens bitpull.cloud in the browser to log in with your Microsoft account. No password is typed in the app.",
-  "err.two_step": "This account uses two-step verification: finish in the browser that just opened, where the code is asked, and approve this computer…"
+  "err.two_step": "This account uses two-step verification: finish in the browser that just opened, where the code is asked, and approve this computer…",
+  "company.link": "This computer belongs to a company",
+  "company.back": "Back to login",
+  "company.lead": "It will answer the company's people with AI. Type the code from the BitPull Business dashboard: no account needed.",
+  "company.code": "Code, for example ABCD-EFGH-JKLM",
+  "company.go": "Connect to the company",
+  "tip.company": "For a computer or server of a company with BitPull Business, which is not one person's.",
+  "tip.company.go": "Uses the code once. From then on this computer works only for that company.",
+  "err.company_code": "This code is wrong, already used or expired. Ask your IT people for a new one."
 }

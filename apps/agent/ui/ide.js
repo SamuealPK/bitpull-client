@@ -135,7 +135,7 @@
   function explain(err) {
     const m = String((err && err.message) || err).replace(/^Error:\s*/, "");
     for (const p of ["ide.err.", "pj.err.", "ver.err."]) if (dict[p + m] !== undefined || fallback[p + m] !== undefined) return t(p + m);
-    { const bz = /\b(business_[a-z_]+|project_company_asks)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); }
+    { const bz = /\b(business_[a-z_]+|project_company_asks|company_ai_[a-z_]+)\b/.exec(m); if (bz && t(`err.${bz[1]}`) !== `err.${bz[1]}`) return t(`err.${bz[1]}`); }
     // "code: details": the code in words, then the details as they came.
     const code = m.split(":")[0];
     if (code !== m && (dict[`ide.err.${code}`] !== undefined || fallback[`ide.err.${code}`] !== undefined)) return `${t(`ide.err.${code}`)}\n${m.slice(code.length + 1).trim()}`;

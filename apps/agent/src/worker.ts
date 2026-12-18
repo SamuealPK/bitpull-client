@@ -9,6 +9,7 @@ import { decryptJson, encryptJson, GPU_CLASSES_VERSION, gpuCovers, gpuRank, isSh
 import { aiLimitReached, recordAiUsage, runAiTask, type AiJob } from "./aitasks.js";
 import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
+import { officeNow, officeRules, officeSandbox } from "./office.js";
 import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
 import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
@@ -778,7 +779,7 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
   // started (second video test, 2026-12-09: a part waited 2 hours on a Mac that could not run it).
   if (job.kind === "container") await ctx.client.jobProgress(job.jobId, ctx.config.nodeId, "starting").catch(() => null);
   const key = await waitForKey(ctx, job.jobId, outerSignal, keyWaitMs);
-  if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: outerSignal.aborted ? "stopped_by_owner" : "key_timeout" });
+  if (!key) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, error: outerSignal.aborted ? (job.office ? "office_in_use" : "stopped_by_owner") : "key_timeout" });
   let outcome: JobOutcome;
   // The job must not be cut by the computer going to sleep (it would be lost and counted against
   // this computer's reliability): stay awake until it ends, if the owner allows it.
@@ -791,6 +792,8 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
   const signal = local.signal;
   let phase: JobPhase = "starting";
   let tail = "";
+  /** Where this computer can be reached for a direct question (company.ts), while it waits for it. */
+  let said: string | undefined;
   let canceled = false;
   let slept = 0;
   let lastTick = Date.now();
@@ -798,14 +801,14 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     const now = Date.now();
     if (now - lastTick > BEAT_MS * 3) slept += (now - lastTick - BEAT_MS) / 1000;
     lastTick = now;
-    const progress = tail ? encryptJson(key, { tail, at: new Date().toISOString() }) : undefined;
+    const progress = said ?? (tail ? encryptJson(key, { tail, at: new Date().toISOString() }) : undefined);
     const r = await ctx.client.jobProgress(job.jobId, ctx.config.nodeId, phase, progress).catch(() => null);
     if (r && r.continue === false) {
       canceled = true;
       local.abort();
     }
   };
-  const beats = job.kind === "container" ? setInterval(() => void beat(), BEAT_MS) : null;
+  const beats = job.kind === "container" || ctx.config.companyComputer ? setInterval(() => void beat(), BEAT_MS) : null;
   const track = (s: ContainerJob) => {
     s.onPhase = (p) => {
       phase = p;
@@ -837,10 +840,15 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     const secret = decryptJson<Record<string, unknown>>(key, job.payload);
     // What the coordinator checked and bills always wins over the requester's encrypted part.
     const spec = { ...secret, ...job.spec };
+    const announce = async (progress: string | null) => {
+      said = progress ?? undefined;
+      phase = "running";
+      await beat();
+    };
     if (job.kind === "container") {
       // Never someone else's code on a kernel shared with this computer, whatever the server says (2026-12-07).
       if (sandbox?.sharedKernel && job.mine !== true) throw new Error("bad_job: plain Docker on Linux runs only this computer owner's own jobs");
-      const safe = containerJobFrom(job, secret, ctx.config.lending);
+      const safe = containerJobFrom(job, secret, job.office && ctx.config.office ? officeRules(ctx.config.lending, ctx.config.office) : ctx.config.lending);
       if (job.own) safe.own = true;
       if (safe.largeFiles?.length) {
         const need = safe.largeFiles.reduce((s, f) => s + f.bytes, 0);
@@ -870,6 +878,8 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
         : sandbox || process.env.BITPULL_TRAINER === "1"
           ? await runContainer(safe, sandbox as Sandbox, signal)
           : { ok: false, usage: {}, error: "no_sandbox" };
+    } else if (ctx.config.companyComputer && secret.direct === true) {
+      outcome = await (await import("./company.js")).answerDirect(ctx, key, job.spec as unknown as AiJob, job.timeoutSec, signal, announce);
     } else {
       const limit = job.own ? null : await aiLimitReached(ctx.config.lending.aiLimits);
       // Pictures for other people: the safety filter runs here, on this computer, before the model starts (2026-12-11).
@@ -892,6 +902,7 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
     outerSignal.removeEventListener("abort", passAbort);
   }
   if (memoryStopped) return reportWithRetry(ctx, job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "memory_pressure: this computer was running out of memory, the part was stopped before it froze" }).catch(() => undefined);
+  if (job.office && outerSignal.aborted) return reportWithRetry(ctx, job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "office_in_use" });
   if (canceled) return ctx.client.reportJob(job.jobId, { nodeId: ctx.config.nodeId, ok: false, usage: outcome.usage, error: "canceled_by_requester" }).catch(() => undefined);
   // The computer slept during the job: said in the result, so nobody wonders why it took so long.
   if (outcome.ok && slept > 60 && outcome.result && typeof outcome.result === "object") outcome.result = { ...(outcome.result as object), computerSleptSeconds: Math.round(slept) };
@@ -946,12 +957,12 @@ export interface WorkerStatus {
  */
 export function startWorker(
   ctx: AgentContext,
-  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string; own?: boolean }>; sandbox?: () => Promise<Sandbox | null>; inferenceSlots?: number } = {},
+  opts: { pollMs?: number; rules?: () => Promise<{ ok: boolean; reason?: string; own?: boolean }>; sandbox?: () => Promise<Sandbox | null>; inferenceSlots?: number; /** How often a colleague's work checks that the computer is still free. */ officeWatchMs?: number } = {},
 ) {
   const status: WorkerStatus = { state: "off", completed: 0 };
   let stopped = false;
   // Each running job, and whether it is the owner's own (the pause button stops only other people's, 2026-12-09).
-  const running = new Map<AbortController, { mine: boolean; kind: string }>();
+  const running = new Map<AbortController, { mine: boolean; kind: string; office?: boolean }>();
   /** Slot number of the big computers' second render slot (own parts only). */
   const OWN_EXTRA = 100;
   // Several questions at once (2026-12-06): as many as the computer can (hardware.ts inferenceSlots, Ollama's
@@ -972,7 +983,9 @@ export function startWorker(
         // render slot of a big computer), unless the computer itself cannot take them.
         const ownOnly = !allowed.ok && allowed.own === true && (slot === 0 || slot === OWN_EXTRA);
         const extraBusy = slot === OWN_EXTRA && ![...running.values()].some((r) => r.mine && r.kind === "container");
-        if ((!allowed.ok && !ownOnly) || extraBusy) {
+        // The office's power (2026-12-17): a colleague's heavy work, one at a time, when the IT people's rule says so.
+        const office = slot === 0 && !ctx.config.companyComputer && !!ctx.config.office && (await officeNow(ctx.config)).ok;
+        if ((!allowed.ok && !ownOnly && !office) || extraBusy) {
           if (slot !== OWN_EXTRA && !running.size) Object.assign(status, { state: allowed.reason === "lending_off" ? "off" : "waiting", reason: allowed.reason, currentJob: undefined });
         } else {
           const sandbox = await getSandbox();
@@ -981,15 +994,18 @@ export function startWorker(
           // Another slot may be working: the computer is "waiting" only when none is.
           if (!running.size) Object.assign(status, { state: "waiting", reason: ownOnly ? allowed.reason : "no_jobs", currentJob: undefined });
           status.sandbox = sandbox ? `${sandbox.runtime} (${sandbox.isolation})` : "none";
-          const only = slot === OWN_EXTRA ? "own_extra" : ownOnly ? "own" : slot > 0 ? "inference" : undefined;
-          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey, only);
+          const only = slot === OWN_EXTRA ? "own_extra" : !allowed.ok ? "own" : slot > 0 ? "inference" : undefined;
+          const { job } = await ctx.client.claimJob(ctx.config.nodeId, ctx.config.boxKeys.publicKey, only, office);
           if (job) {
             const current = new AbortController();
-            running.set(current, { mine: job.mine === true, kind: job.kind });
+            running.set(current, { mine: job.mine === true, kind: job.kind, ...(job.office ? { office: true } : {}) });
+            // Whoever uses this computer always comes first: the work stops and goes to another one.
+            const watch = job.office ? setInterval(() => void officeNow(ctx.config).then((o) => !o.ok && current.abort("office_in_use")), opts.officeWatchMs ?? 10_000) : null;
             Object.assign(status, { state: "working", reason: undefined, currentJob: { id: job.jobId, kind: job.kind, since: new Date().toISOString() } });
             try {
-              await executeJob(ctx, job, sandbox, current.signal);
+              await executeJob(ctx, job, job.office ? await officeSandbox(ctx.config) : sandbox, current.signal);
             } finally {
+              if (watch) clearInterval(watch);
               running.delete(current);
             }
             status.completed++;

@@ -39,6 +39,7 @@ import {
   type SignedRelease,
 } from "@bitpull/core";
 import { ApiError, isGitHubRepo, type CoordinatorClient, type FileLimits, type GitHubRepoDetail, type GitHubSource, type JobView, type Placement, type RentedCatalog, type RentedStartup, type RepoDetail, type RepoHost, type RepoSummary } from "./client.js";
+import { askCompany, companyModels, companyState, isCompanyModel } from "./company.js";
 import { authorisedFolder, bitpullHome, isInside, nodeAddress, type Config } from "./config.js";
 import { wavSeconds } from "./aitasks.js";
 import { deviceHash } from "./device.js";
@@ -59,6 +60,8 @@ export interface AgentContext {
   groups?: GroupManager;
   /** How long a question waits for a group that is about to be ready. */
   groupReadyWaitMs?: number;
+  /** Tests: where a company's computer listens for a direct question. */
+  directAddresses?: () => string[];
 }
 
 export const MAX_FETCH_FILES = 20;
@@ -97,6 +100,7 @@ export async function heartbeat(ctx: AgentContext) {
     boxKey: ctx.config.boxKeys.publicKey,
     ...(ctx.groups ? { groupStates: ctx.groups.reports() } : {}),
     ...(wakeMac() ? { wakeMac: wakeMac() } : {}),
+    ...(ctx.config.companyComputer && ctx.capacity ? { companyState: companyState() } : {}),
     // Development runs have no version number.
     ...(typeof __BITPULL_VERSION__ === "string" ? { agentVersion: __BITPULL_VERSION__ } : {}),
   });
@@ -838,7 +842,7 @@ const modelName = (id: string) => catalogModel(id)?.name ?? groupModel(id)?.name
 
 /** Everything the person can talk to now: their group, the open models online, the platform's paid ones. */
 export async function chatModels(ctx: AgentContext) {
-  const [{ groups }, network, paid, me, rentedCatalog] = await Promise.all([
+  const [{ groups }, network, paid, me, rentedCatalog, company] = await Promise.all([
     ctx.client.groups().catch(() => ({ groups: [] })),
     openModelsFor(ctx).catch(() => []),
     ctx.client.aiModels().then((r) => r.models, () => []),
@@ -847,6 +851,7 @@ export async function chatModels(ctx: AgentContext) {
     Promise.resolve()
       .then(() => ctx.client.rentedCatalog())
       .catch(() => ({ available: false, models: [] }) as RentedCatalog),
+    companyModels(ctx, true),
   ]);
   const online = (me?.nodes ?? []).filter((n) => n.online);
   const ready = groups.filter((g) => g.states[g.hostNodeId]?.state === "ready");
@@ -861,7 +866,9 @@ export async function chatModels(ctx: AgentContext) {
   const installed = [...new Set(inNetwork.flatMap((n) => n.capacity?.models ?? []))]
     .filter((model) => !model.startsWith(GROUP_PREFIX) && !group.some((g) => g.model === model))
     .map((model) => ({ model, name: modelName(model), tasks: modelTasks(model), group: false, available: true }));
-  const own = [...group, ...installed];
+  // The company's own computers (2026-12-17): free like one's own, the one its IT people prefer first.
+  const ofCompany = company.models.map((m) => ({ model: m.id, name: m.name, tasks: ["chat"], group: false, available: m.ready, company: company.company ?? "", preferred: m.preferred, busy: m.busy, waiting: m.waiting }));
+  const own = [...ofCompany, ...group, ...installed];
   // What only this person's computers offer is not the community's, and a job could not reach it there.
   const balance = me?.balance ?? 0;
   const community = network
@@ -1023,7 +1030,8 @@ export async function useOpenModel(ctx: AgentContext, input: UseInput, waitMs = 
 export interface AskInput {
   /** "mine": never leaves the person's own computers. */
   placement?: Placement;
-  messages: { role: "system" | "user" | "assistant"; content: string }[];
+  /** `images`: base64 pictures for models that see them (BitPull using the computer, 2026-12-17). */
+  messages: { role: "system" | "user" | "assistant"; content: string; images?: string[] }[];
   /** Overrides the person's "wait for answers" setting for this request. */
   waitMinutes?: number;
   model?: string;
@@ -1039,6 +1047,12 @@ export interface AskInput {
   rented?: boolean;
   /** Told how far a rented GPU is in starting, while the question waits for it. */
   onStartup?: (startup: RentedStartup) => void;
+  /** Stops the question (the company's models). */
+  signal?: AbortSignal;
+  /** The answer word by word, where it can be (the company's models on its own network). */
+  onText?: (text: string) => void;
+  /** How many questions come first while every computer of the company is busy. */
+  onWait?: (ahead: number) => void;
   /** Told the job's id as soon as it is submitted (the app's picker cancels a rented GPU's start with it). */
   onJob?: (id: string) => void;
 }
@@ -1074,6 +1088,7 @@ async function whenGroupReady<T>(ctx: AgentContext, submit: () => Promise<T>): P
 }
 
 export async function askOpenModel(ctx: AgentContext, input: AskInput, waitMs = answerWaitMs(ctx, input.waitMinutes)) {
+  if (isCompanyModel(input.model)) return askCompany(ctx, input, waitMs);
   const model = await chooseModel(ctx, input.model, input.tier);
   const promptChars = input.messages.reduce((n, m) => n + m.content.length, 0);
   const submit = () =>

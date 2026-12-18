@@ -39,5 +39,13 @@
   "tip.google": "Apre bitpull.cloud nel browser per accedere con il tuo account Google. Nessuna password viene scritta nell'app.",
   "tip.apple": "Apre bitpull.cloud nel browser per accedere con il tuo account Apple. Nessuna password viene scritta nell'app.",
   "tip.microsoft": "Apre bitpull.cloud nel browser per accedere con il tuo account Microsoft. Nessuna password viene scritta nell'app.",
-  "err.two_step": "Questo account usa la verifica in due passaggi: completa l'accesso nel browser appena aperto, dove ti viene chiesto il codice, e approva questo computer…"
+  "err.two_step": "Questo account usa la verifica in due passaggi: completa l'accesso nel browser appena aperto, dove ti viene chiesto il codice, e approva questo computer…",
+  "company.link": "Questo computer è di un'azienda",
+  "company.back": "Torna all'accesso",
+  "company.lead": "Risponderà con l'AI alle persone dell'azienda. Scrivi il codice del pannello BitPull Business: non serve un account.",
+  "company.code": "Codice, per esempio ABCD-EFGH-JKLM",
+  "company.go": "Collega all'azienda",
+  "tip.company": "Per un computer o server di un'azienda con BitPull Business, che non è di una persona.",
+  "tip.company.go": "Usa il codice una volta. Da quel momento questo computer lavora solo per quell'azienda.",
+  "err.company_code": "Il codice è sbagliato, già usato o scaduto. Chiedine uno nuovo all'IT."
 }

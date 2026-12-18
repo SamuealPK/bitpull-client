@@ -39,5 +39,13 @@
   "tip.google": "Öffnet bitpull.cloud im Browser, um dich mit deinem Google-Konto anzumelden. In der App wird kein Passwort eingegeben.",
   "tip.apple": "Öffnet bitpull.cloud im Browser, um dich mit deinem Apple-Konto anzumelden. In der App wird kein Passwort eingegeben.",
   "tip.microsoft": "Öffnet bitpull.cloud im Browser, um dich mit deinem Microsoft-Konto anzumelden. In der App wird kein Passwort eingegeben.",
-  "err.two_step": "Dieses Konto nutzt die Bestätigung in zwei Schritten: Schließe den Vorgang im gerade geöffneten Browser ab, wo der Code abgefragt wird, und bestätige diesen Computer…"
+  "err.two_step": "Dieses Konto nutzt die Bestätigung in zwei Schritten: Schließe den Vorgang im gerade geöffneten Browser ab, wo der Code abgefragt wird, und bestätige diesen Computer…",
+  "company.link": "Dieser Computer gehört einer Firma",
+  "company.back": "Zurück zur Anmeldung",
+  "company.lead": "Er beantwortet mit KI die Fragen der Firma. Gib den Code aus dem Dashboard von BitPull Business ein: kein Konto nötig.",
+  "company.code": "Code, zum Beispiel ABCD-EFGH-JKLM",
+  "company.go": "Mit der Firma verbinden",
+  "tip.company": "Für einen Computer oder Server einer Firma mit BitPull Business, der keiner Person gehört.",
+  "tip.company.go": "Nutzt den Code einmal. Danach arbeitet dieser Computer nur für diese Firma.",
+  "err.company_code": "Der Code ist falsch, schon benutzt oder abgelaufen. Frag die IT nach einem neuen."
 }

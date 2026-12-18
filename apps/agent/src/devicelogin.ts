@@ -3,6 +3,7 @@ import { hostname, platform } from "node:os";
 import { join } from "node:path";
 import { CoordinatorClient } from "./client.js";
 import { bitpullHome, saveConfig, type Config } from "./config.js";
+import { leaveCompany } from "./company.js";
 
 export interface DeviceStart {
   deviceCode: string;
@@ -21,6 +22,7 @@ export async function logoutComputer(cfg: Config): Promise<{ wasLoggedIn: boolea
   if (!cfg.token) return { wasLoggedIn: false };
   await new CoordinatorClient(cfg.coordinatorUrl, cfg.token).logout().catch(() => undefined);
   delete cfg.token;
+  leaveCompany(cfg);
   await saveConfig(cfg);
   return { wasLoggedIn: true };
 }

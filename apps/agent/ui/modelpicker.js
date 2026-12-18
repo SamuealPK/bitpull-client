@@ -36,6 +36,8 @@
       free: origin === "own",
       unrestricted: typeof x.unrestricted === "boolean" ? x.unrestricted : UNRESTRICTED.test(`${x.model || x.id} ${x.name || ""}`),
       rate: x.creditsPerMillion,
+      company: x.company || "",
+      busy: !!x.busy,
     });
     const list = [
       ...(r.own || []).map((x) => base("own", x)),
@@ -214,7 +216,7 @@
       return "";
     };
     const badges = (m) =>
-      `${m.free ? `<span class="bpm-badge free">${esc(t("mp.badge.free"))}</span>` : `<span class="bpm-badge">${esc(t("mp.badge.credits"))}</span>`}${m.unrestricted ? `<span class="bpm-badge adult">${esc(t("mp.badge.adult"))}</span>` : ""}`;
+      `${m.company ? `<span class="bpm-badge">${esc(m.company)}</span>` : ""}${m.busy ? `<span class="bpm-badge">${esc(t("co.busy"))}</span>` : ""}${m.free ? `<span class="bpm-badge free">${esc(t("mp.badge.free"))}</span>` : `<span class="bpm-badge">${esc(t("mp.badge.credits"))}</span>`}${m.unrestricted ? `<span class="bpm-badge adult">${esc(t("mp.badge.adult"))}</span>` : ""}`;
     const item = (m) => {
       // 18+ and not turned on: a tap asks the person to confirm (when the page can turn them on).
       const off = !m.available || (m.adultOff && !o.adult);

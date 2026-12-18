@@ -740,7 +740,8 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
       // Stopped and started again at once: the new render is not touched by the end of the old one.
       if (runs.get(folder) === run) {
         await saveRun(run);
-        runs.delete(folder);
+        // Started again while this was being saved: that one stays.
+        if (runs.get(folder) === run) runs.delete(folder);
       }
     }
   })();

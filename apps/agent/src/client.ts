@@ -113,6 +113,11 @@ export interface Capacity {
   models: string[];
   /** Only its owner's jobs may use these, such as a group of the owner's computers. */
   privateModels?: string[];
+  /** What this computer gives its colleagues now, or why not (the office's power, 2026-12-17). */
+  office?: { cpus: number; memoryMb: number; communityContainers?: boolean; platforms?: Capacity["platforms"] };
+  officeWhy?: string;
+  /** Questions answered at once, said by a company's computer (2026-12-17). */
+  slots?: number;
   /** Group models whose files are complete here (2026-12-11). */
   groupModelsCached?: string[];
   containers: boolean;
@@ -135,6 +140,14 @@ export interface Capacity {
 
 export type Placement = "auto" | "mine";
 
+/** The models on the computers of the person's company (BitPull Business, 2026-12-17). */
+export interface AgentClientCompany {
+  company: string | null;
+  /** Whether they can be used away from the company's network. */
+  outside: boolean;
+  models: { id: string; name: string; preferred: boolean; ready: boolean; computers: number; busy: boolean; waiting: number }[];
+}
+
 export interface GroupOrder {
   id: string;
   model: string;
@@ -142,6 +155,13 @@ export interface GroupOrder {
   workers: string[];
   sealedKey: string;
   custom?: GroupModel;
+}
+
+/** How this computer helps its colleagues, as the company's IT people chose (2026-12-17). */
+export interface OfficeRule {
+  name: string;
+  when: "idle" | "night" | "always";
+  share: number;
 }
 
 /** A shared group: several people's computers together. */
@@ -155,6 +175,8 @@ export interface TeamView {
   rules?: { instructions?: string; privacy?: boolean; noKaggle?: boolean; agentsAsk?: boolean };
   /** The managed group of the person's company (BitPull Business): its rules count, it is not one of their groups. */
   company?: boolean;
+  /** The office's power (2026-12-17): its colleagues' computers take heavy work, free. */
+  office?: boolean;
   /** Seats the group pays: how many, until when, which plan, and the members they cover. */
   seats?: { count: number; until: string | null; plan: string | null; holders: string[] };
   createdAt: string;
@@ -231,6 +253,8 @@ export interface JobView {
   runs?: { computer: string; mine: boolean; phase: string | null; since: string; lastSeen: string | null; progress?: string }[];
   /** Why a queued job waits, in plain words (2026-12-08). */
   waiting?: string;
+  /** Questions before this one, waiting for the company's computers (2026-12-17). */
+  ahead?: number;
 }
 
 export type RentedStep = "waiting" | "machine" | "image" | "model" | "loading" | "joining";
@@ -279,6 +303,8 @@ export interface ClaimedJob {
   own?: boolean;
   /** Started by this computer's owner themselves (a shared group's job is `own` but not `mine`), from 0.1.61. */
   mine?: boolean;
+  /** A colleague's work, in the company whose computers help each other (2026-12-17). */
+  office?: boolean;
 }
 
 export interface NetworkStats {
@@ -555,8 +581,8 @@ export class CoordinatorClient {
     return this.call<{ entries: { delta: number; reason: string; created_at: string }[] }>("GET", "/v1/ledger");
   }
 
-  heartbeat(body: { nodeId: string; address: string; publicKey: string; cacheMax: number; capacity?: Capacity | null; deviceHash?: string; name?: string; agentVersion?: string; boxKey?: string; groupStates?: Record<string, { state: string; detail?: string }>; wakeMac?: string }) {
-    return this.call<{ ok: true; cache: { repoId: string; version: string }[]; groups?: GroupOrder[]; teamStarts?: { teamId: string; model: string; custom?: unknown }[] }>("POST", "/v1/nodes/heartbeat", body);
+  heartbeat(body: { nodeId: string; address: string; publicKey: string; cacheMax: number; capacity?: Capacity | null; deviceHash?: string; name?: string; agentVersion?: string; boxKey?: string; companyState?: Record<string, { state: "downloading" | "failed"; percent?: number; detail?: string }>; groupStates?: Record<string, { state: string; detail?: string }>; wakeMac?: string }) {
+    return this.call<{ ok: true; cache: { repoId: string; version: string }[]; groups?: GroupOrder[]; office?: OfficeRule | null; company?: { name: string; models: string[]; start?: { model: string; workers: { id: string; boxKey: string }[] } }; teamStarts?: { teamId: string; model: string; custom?: unknown }[] }>("POST", "/v1/nodes/heartbeat", body);
   }
 
   publish(nodeId: string, release: SignedRelease) {
@@ -795,6 +821,9 @@ export class CoordinatorClient {
   setUnrestricted(body: { allowed: true; adult: true; acceptRules: true } | { allowed: false }) {
     return this.call<{ ok: true; allowed: boolean }>("POST", "/v1/rented/unrestricted", body);
   }
+  companyModels() {
+    return this.call<AgentClientCompany>("GET", "/v1/business/models");
+  }
   aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean; tools?: { name: string; description: string; parameters: Record<string, unknown> }[] }) {
     return this.call<{ model: string; content: string; toolCalls?: { name: string; arguments: Record<string, unknown> }[]; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
       "POST", "/v1/ai/chat", body, 300_000);
@@ -875,8 +904,8 @@ export class CoordinatorClient {
   deleteFile(id: string) {
     return this.call<{ ok: true }>("DELETE", `/v1/files/${encodeURIComponent(id)}`);
   }
-  claimJob(nodeId: string, boxKey: string, only?: "inference" | "own" | "own_extra") {
-    return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey, ...(only ? { only } : {}) });
+  claimJob(nodeId: string, boxKey: string, only?: "inference" | "own" | "own_extra", office?: boolean) {
+    return this.call<{ job: ClaimedJob | null }>("POST", "/v1/jobs/claim", { nodeId, boxKey, ...(only ? { only } : {}), ...(office ? { office } : {}) });
   }
   /** The computer running a job: still at it, its phase, the last output encrypted with the job's key (0.1.62). */
   jobProgress(jobId: string, nodeId: string, phase: string, progress?: string) {

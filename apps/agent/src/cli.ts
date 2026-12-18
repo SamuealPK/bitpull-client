@@ -39,6 +39,7 @@ Account
   bitpull login <email>           log in with email and password
   bitpull logout                  log this computer out (to log in again with another account)
   bitpull balance                 credits, plan and recent movements
+  bitpull company-computer <code> this computer belongs to a company (BitPull Business): it answers its people's questions
 
 Shared knowledge
   bitpull allow <folder>          authorise BitPull to read a folder
@@ -692,6 +693,14 @@ async function main(argv: string[]): Promise<void> {
       console.log(cmd === "register" ? "Account created, logged in. You received 10 welcome credits." : "Logged in.");
       return;
     }
+    // The one-time code comes from the company's dashboard: no account and no password on this computer (2026-12-17).
+    case "company-computer": {
+      if (!arg) throw new Error("Usage: bitpull company-computer <code from your company's BitPull dashboard>");
+      const { company } = await (await import("./company.js")).joinCompany(cfg, arg);
+      await restartRunningAgent();
+      console.log(`This computer now works for ${company}. Keep BitPull running (the app, or "bitpull start"): the AI models are chosen in the company's dashboard.`);
+      return;
+    }
     case "logout": {
       const { wasLoggedIn } = await logoutComputer(cfg);
       // The background agent stops; the app shows its login page and does not restart it.
@@ -1110,7 +1119,7 @@ async function main(argv: string[]): Promise<void> {
   }
 }
 
-const COMMANDS = ["acp", "ai-mark", "allow", "ask", "balance", "blender", "remote", "web-projects", "chat", "code", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
+const COMMANDS = ["acp", "ai-mark", "allow", "ask", "balance", "blender", "remote", "web-projects", "chat", "code", "company-computer", "connect", "doctor", "draft", "env", "folders", "help", "install", "lend", "limits", "login", "logout", "mcp", "models", "network", "publish", "pull", "register", "run", "schedule", "set", "start", "status", "ui", "unpublish", "version", "video", "job", "render", "trust-repo"];
 
 function editDistance(a: string, b: string): number {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);

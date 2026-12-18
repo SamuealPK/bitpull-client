@@ -145,7 +145,7 @@ async function lemon(path: string, body: unknown, signal: AbortSignal): Promise<
 
 /** Runs one AI job on this computer's runtimes (Ollama or Lemonade). */
 /** Set while the app runs: answers jobs for a group of the owner's computers. */
-export const groupEngine: { chat?: (spec: AiJob, signal: AbortSignal) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond?: number; toolCalls?: ToolCall[] }> } = {};
+export const groupEngine: { stream?: (spec: AiJob, signal: AbortSignal, onText: (text: string) => void) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond: number | null }>; chat?: (spec: AiJob, signal: AbortSignal) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond?: number; toolCalls?: ToolCall[] }> } = {};
 
 export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: string, signal: AbortSignal): Promise<TaskOutcome> {
   const started = Date.now();
@@ -328,4 +328,64 @@ export async function aiLimitReached(limits: AiLimits | undefined, now = Date.no
     if (l?.tokens != null && totals[period].tokens >= l.tokens) return `${period}_tokens`;
   }
   return null;
+}
+
+/**
+ * The same, word by word where the engine can: Ollama's models and a group's, for plain conversations. Anything else
+ * (tools, other tasks) arrives whole, through the same `onText`.
+ */
+export async function streamAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: string, signal: AbortSignal, onText: (text: string) => void): Promise<TaskOutcome> {
+  const whole = async () => {
+    const r = await runAiTask(spec, timeoutSec, ollamaUrl, signal);
+    const text = (r.result as { content?: string } | undefined)?.content;
+    if (r.ok && text) onText(text);
+    return r;
+  };
+  const group = spec.model.startsWith(GROUP_PREFIX);
+  const live = (spec.task ?? "chat") === "chat" && !spec.tools?.length && !spec.think && (group ? !!groupEngine.stream : (catalogModel(spec.model)?.runtime ?? "ollama") === "ollama");
+  if (!live) return whole();
+  const started = Date.now();
+  const sig = AbortSignal.any([signal, AbortSignal.timeout(timeoutSec * 1000)]);
+  const done = (content: string, promptTokens: number, completionTokens: number, tokensPerSecond?: number | null): TaskOutcome => ({
+    ok: true,
+    result: { content, usage: { promptTokens, completionTokens, ...(tokensPerSecond ? { tokensPerSecond } : {}) } },
+    usage: { seconds: (Date.now() - started) / 1000, promptTokens, completionTokens },
+  });
+  let content = "";
+  const say = (text: string) => {
+    content += text;
+    onText(text);
+  };
+  try {
+    if (group) {
+      const r = await groupEngine.stream!(spec, sig, say);
+      return done(r.content, r.promptTokens, r.completionTokens, r.tokensPerSecond);
+    }
+    const body = { model: spec.model, messages: spec.messages ?? [], stream: true, think: false, options: { num_predict: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) } };
+    const res = await fetch(new URL("/api/chat", ollamaUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: sig });
+    // Models without a reasoning mode may refuse "think": the whole answer knows how to ask them.
+    if (!res.ok || !res.body) return whole();
+    let buf = "";
+    const decoder = new TextDecoder();
+    let last: Record<string, any> = {};
+    const take = (line: string) => {
+      if (!line.trim()) return;
+      const d = JSON.parse(line) as Record<string, any>;
+      if (d.error) throw new Error(`ollama: ${d.error}`);
+      if (d.message?.content) say(d.message.content);
+      if (d.done) last = d;
+    };
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buf += decoder.decode(chunk, { stream: true });
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        take(buf.slice(0, nl));
+        buf = buf.slice(nl + 1);
+      }
+    }
+    // The last line may come without its line break.
+    take(buf + decoder.decode());
+    return done(content, last.prompt_eval_count ?? 0, last.eval_count ?? 0, last.eval_duration ? Math.round((last.eval_count / (last.eval_duration / 1e9)) * 10) / 10 : null);
+  } catch (err) {
+    return { ok: false, usage: { seconds: (Date.now() - started) / 1000 }, error: (err as Error).message.slice(0, 300) };
+  }
 }

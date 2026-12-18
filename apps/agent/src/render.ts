@@ -237,7 +237,7 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   let teamId = input.teamId;
   let helpers: string[] = [];
   if (placement === "group") {
-    const teams = (await ctx.client.teams()).teams.filter((t) => !t.company);
+    const teams = (await ctx.client.teams()).teams.filter((t) => !t.company || t.office);
     const team = teamId ? teams.find((t) => t.id === teamId) : (teams.find((t) => t.computers.some((c) => c.online && !c.mine)) ?? teams[0]);
     if (!team) throw new ToolError("You are not in a shared group yet (Panel › Groups).");
     teamId = team.id;

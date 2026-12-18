@@ -419,6 +419,29 @@ async fn login_browser(via: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// This computer belongs to a company (BitPull Business): it joins with the one-time code of the company's dashboard.
+#[tauri::command]
+async fn company_join(code: String) -> Result<(), String> {
+    let code: String = code.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if code.len() != 12 {
+        return Err("company_code_invalid".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = agent_command(&["company-computer", &code])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("Could not start the agent: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&output.stderr);
+            Err(err.lines().rev().find(|l| l.contains("Error")).unwrap_or("company_code_invalid").replace("Error: ", ""))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Set when the user chose "Quit": the watchdog then stops restarting the agent.
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -842,7 +865,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![status, login, login_browser, start_agent, coordinator_url])
+        .invoke_handler(tauri::generate_handler![status, login, login_browser, company_join, start_agent, coordinator_url])
         .build(tauri::generate_context!())
         .expect("error while building BitPull");
 

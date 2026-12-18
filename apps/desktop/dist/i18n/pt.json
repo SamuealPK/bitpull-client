@@ -39,5 +39,13 @@
   "tip.google": "Abre bitpull.cloud no navegador para entrar com sua conta Google. Nenhuma senha é digitada no app.",
   "tip.apple": "Abre bitpull.cloud no navegador para entrar com sua conta Apple. Nenhuma senha é digitada no app.",
   "tip.microsoft": "Abre bitpull.cloud no navegador para entrar com sua conta Microsoft. Nenhuma senha é digitada no app.",
-  "err.two_step": "Esta conta usa verificação em duas etapas: termine no navegador que acabou de abrir, onde o código é pedido, e aprove este computador…"
+  "err.two_step": "Esta conta usa verificação em duas etapas: termine no navegador que acabou de abrir, onde o código é pedido, e aprove este computador…",
+  "company.link": "Este computador é de uma empresa",
+  "company.back": "Voltar ao login",
+  "company.lead": "Vai responder com IA às pessoas da empresa. Digite o código do painel do BitPull Business: não precisa de conta.",
+  "company.code": "Código, por exemplo ABCD-EFGH-JKLM",
+  "company.go": "Conectar à empresa",
+  "tip.company": "Para um computador ou servidor de uma empresa com BitPull Business, que não é de uma pessoa.",
+  "tip.company.go": "Usa o código uma vez. Depois este computador trabalha só para essa empresa.",
+  "err.company_code": "O código está errado, já foi usado ou venceu. Peça um novo à equipe de TI."
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { bitpullHome } from "./config.js";
 import { askOpenModel, ToolError, useOpenModel, type AgentContext } from "./tools.js";
+import { isCompanyModel } from "./company.js";
 
 /** Conversations stay on this computer: only what is sent to a model ever leaves it. */
 const dir = () => join(bitpullHome(), "chats");
@@ -195,6 +196,10 @@ async function media(files: string[] = []) {
 export async function streamChat(ctx: AgentContext, body: unknown, signal: AbortSignal, write: (line: unknown) => void) {
   const t = Turn.parse(body);
   const messages = [...(t.system ? [{ role: "system" as const, content: t.system }] : []), ...t.messages];
+  if (isCompanyModel(t.model)) {
+    const r = await askOpenModel(ctx, { model: t.model, messages, temperature: t.temperature, signal, onText: (text) => write({ text }), onWait: (ahead) => write({ ahead }) });
+    return write({ done: true, tokensPerSecond: r.usage?.tokensPerSecond, usage: r.usage, cost: r.cost, ...("instead" in r && r.instead ? { instead: r.instead } : {}) });
+  }
   const r = await ctx.groups!.stream({ model: t.model, messages, temperature: t.temperature }, signal, (text) => write({ text }));
   write({ done: true, tokensPerSecond: r.tokensPerSecond, usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens } });
 }

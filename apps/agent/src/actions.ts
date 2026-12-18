@@ -1824,6 +1824,8 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/teams/audit": "A group's activity log: for the people who manage it, in the panel.",
   "POST /api/teams/usage": "A group's usage: for the people who manage it, in the panel.",
   "POST /api/teams/seats": "Paying for seats is the person's own step.",
+  "GET /api/computer": "Using the computer is shown and set by the person in the panel only.",
+  "POST /api/computer": "Turning on BitPull using the computer, or choosing who sees the screen, is the person's own choice: never an AI's.",
   "POST /api/ui/session": "Lets the page load its own files; not a setting.",
   "GET /api/projects/docs": "Projects' own list, shown in its @ menu.",
   "POST /api/projects/agents": "Projects' own list of agent files.",

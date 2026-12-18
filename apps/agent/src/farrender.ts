@@ -36,7 +36,7 @@ export async function renderPlaces(ctx: AgentContext): Promise<PlaceChoice[]> {
   const { kaggleAllowed } = await import("./kaggle.js");
   const [me, teams, net, blocked, quote] = await Promise.all([
     ctx.client.me().catch(() => null),
-    ctx.client.teams().then((r) => (r.teams ?? []).filter((t) => !t.company), () => []),
+    ctx.client.teams().then((r) => (r.teams ?? []).filter((t) => !t.company || t.office), () => []),
     ctx.client.network().catch(() => null),
     kaggleAllowed(ctx).then(() => false, () => true),
     ctx.client.rentedTrainQuote(RENTED_CARD).catch(() => null),

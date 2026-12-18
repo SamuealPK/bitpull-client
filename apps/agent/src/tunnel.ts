@@ -500,3 +500,152 @@ export async function startTunnel(o: TunnelOptions): Promise<{ port: number; sto
     },
   };
 }
+
+// ---- a direct link for one question (the company's computers, 2026-12-17) ----------------------------------------
+// The same proofs and encryption as a group's direct link, with the question's own key: only the person who asked and
+// the computer that answers have it. The computer that answers listens for a few seconds, on local addresses only.
+
+const PART = 10;
+const END = 11;
+/** The longest message one side may send: a long conversation with pictures. */
+const MAX_MESSAGE = 24_000_000;
+
+export interface QuestionLink {
+  send(message: unknown): void;
+  /** Messages in the order they were sent; null once the link is closed. */
+  next(): Promise<unknown>;
+  closed(): boolean;
+  close(): void;
+}
+
+function questionLink(socket: net.Socket, cipher: TunnelCipher, first: Buffer): QuestionLink {
+  const ready: unknown[] = [];
+  const waiting: ((m: unknown) => void)[] = [];
+  let parts: Buffer[] = [];
+  let size = 0;
+  let closed = false;
+  const give = (m: unknown) => (waiting.length ? waiting.shift()!(m) : ready.push(m));
+  const end = () => {
+    closed = true;
+    for (const w of waiting.splice(0)) w(null);
+  };
+  let link: DirectLink | null = null;
+  const onFrame = (plain: Buffer) => {
+    const type = plain[0];
+    if (type !== PART && type !== END) return;
+    parts.push(plain.subarray(5));
+    size += plain.length - 5;
+    if (size > MAX_MESSAGE) return socket.destroy() as unknown as void;
+    if (type === PART) return;
+    const text = Buffer.concat(parts).toString("utf8");
+    parts = [];
+    size = 0;
+    try {
+      give(JSON.parse(text));
+    } catch {
+      socket.destroy();
+    }
+  };
+  link = new DirectLink(socket, cipher, first, onFrame, end, KEEPALIVE_MS);
+  return {
+    send(message) {
+      if (closed) return;
+      const data = Buffer.from(JSON.stringify(message), "utf8");
+      for (let i = 0; i + CHUNK < data.length; i += CHUNK) link!.send(frame(PART, 0, data.subarray(i, i + CHUNK)));
+      link!.send(frame(END, 0, data.subarray(Math.floor(Math.max(0, data.length - 1) / CHUNK) * CHUNK)));
+    },
+    next: () => (ready.length ? Promise.resolve(ready.shift()) : closed ? Promise.resolve(null) : new Promise((done) => waiting.push(done))),
+    closed: () => closed,
+    close: () => {
+      link!.close();
+      end();
+    },
+  };
+}
+
+/** The computer that answers: where it can be reached for this question, and the link once the other side proved itself. */
+export async function offerLink(key: Buffer, o: { addresses?: string[]; waitMs?: number; signal?: AbortSignal } = {}): Promise<{ offers: { host: string; port: number }[]; link: Promise<QuestionLink | null>; stop: () => void }> {
+  const servers: net.Server[] = [];
+  const offers: { host: string; port: number }[] = [];
+  let done: (l: QuestionLink | null) => void = () => undefined;
+  let settled = false;
+  const link = new Promise<QuestionLink | null>((resolve) => (done = resolve));
+  const settle = (l: QuestionLink | null) => {
+    if (settled) return l?.close();
+    settled = true;
+    clearTimeout(limit);
+    for (const s of servers) s.close();
+    done(l);
+  };
+  const limit = setTimeout(() => settle(null), o.waitMs ?? 10_000);
+  o.signal?.addEventListener("abort", () => settle(null), { once: true });
+  const accept = (socket: net.Socket) => {
+    socket.on("error", () => socket.destroy());
+    const slow = setTimeout(() => socket.destroy(), DIRECT_DIAL_MS);
+    const r = reader(socket);
+    void (async () => {
+      const hello = await r.read(36);
+      if (!same(hello.subarray(0, 4), MAGIC)) return socket.destroy();
+      const hostSalt = Buffer.from(hello.subarray(4));
+      const workerSalt = randomBytes(32);
+      socket.write(Buffer.concat([workerSalt, proof(key, "worker", hostSalt, workerSalt)]));
+      if (!same(await r.read(32), proof(key, "host", hostSalt, workerSalt)) || settled) return socket.destroy();
+      clearTimeout(slow);
+      settle(questionLink(socket, new TunnelCipher(key, hostSalt, workerSalt, "worker"), r.finish()));
+    })();
+  };
+  for (const host of o.addresses ?? localAddresses()) {
+    const server = net.createServer(accept);
+    server.maxConnections = 8;
+    const ok = await new Promise<boolean>((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(0, host, () => resolve(true));
+    });
+    if (!ok) continue;
+    servers.push(server);
+    offers.push({ host, port: (server.address() as net.AddressInfo).port });
+  }
+  if (!offers.length) settle(null);
+  return { offers, link, stop: () => settle(null) };
+}
+
+/** The person who asks: reaches the computer on the local network, or null. `anyAddress` is for tests. */
+export async function reachLink(key: Buffer, offered: unknown, o: { anyAddress?: boolean } = {}): Promise<QuestionLink | null> {
+  const list = (Array.isArray(offered) ? (offered as { host: unknown; port: unknown }[]) : [])
+    .filter((a) => typeof a?.host === "string" && net.isIPv4(a.host) && Number.isInteger(a.port) && (a.port as number) > 0 && (a.port as number) < 65536)
+    .filter((a) => o.anyAddress || isLanAddress(a.host as string))
+    .slice(0, 8) as { host: string; port: number }[];
+  let won = false;
+  const dial = (to: { host: string; port: number }) =>
+    new Promise<QuestionLink | null>((resolve) => {
+      const socket = net.connect(to.port, to.host);
+      const fail = () => {
+        clearTimeout(limit);
+        socket.destroy();
+        resolve(null);
+      };
+      const limit = setTimeout(fail, DIRECT_DIAL_MS);
+      socket.on("error", fail);
+      socket.on("close", fail);
+      socket.on("connect", async () => {
+        const hostSalt = randomBytes(32);
+        const r = reader(socket);
+        socket.write(Buffer.concat([MAGIC, hostSalt]));
+        const answer = await r.read(64);
+        const workerSalt = Buffer.from(answer.subarray(0, 32));
+        if (won || !same(answer.subarray(32), proof(key, "worker", hostSalt, workerSalt))) return fail();
+        won = true;
+        clearTimeout(limit);
+        socket.off("error", fail);
+        socket.off("close", fail);
+        socket.write(proof(key, "host", hostSalt, workerSalt));
+        resolve(questionLink(socket, new TunnelCipher(key, hostSalt, workerSalt, "host"), r.finish()));
+      });
+    });
+  // The first that answers with the right proof; the others close by themselves.
+  return new Promise((resolve) => {
+    let left = list.length;
+    if (!left) return resolve(null);
+    for (const a of list) void dial(a).then((l) => (l ? resolve(l) : --left === 0 && resolve(null)));
+  });
+}

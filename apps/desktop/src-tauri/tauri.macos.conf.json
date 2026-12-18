@@ -1,0 +1,11 @@
+{
+  "build": {
+    "beforeBuildCommand": "bash ../computer/build-mac.sh ../computer/dist/mac"
+  },
+  "bundle": {
+    "resources": {
+      "../../agent/dist/pty/": "pty/",
+      "../../computer/dist/mac/": "computer/"
+    }
+  }
+}
