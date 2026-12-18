@@ -16,10 +16,10 @@ describe("the brain and the Mac app", () => {
   });
 
   it("start with the switch, stop with it, and say when this computer cannot run them", async () => {
-    const started: { cmd: string; args: string[]; env: NodeJS.ProcessEnv; child: EventEmitter & { kill: () => void; killed?: boolean } }[] = [];
-    const run = ((cmd: string, args: string[], o: { env: NodeJS.ProcessEnv }) => {
+    const started: { cmd: string; args: string[]; env: NodeJS.ProcessEnv; stdio: unknown; child: EventEmitter & { kill: () => void; killed?: boolean } }[] = [];
+    const run = ((cmd: string, args: string[], o: { env: NodeJS.ProcessEnv; stdio: unknown }) => {
       const child = Object.assign(new EventEmitter(), { kill() { (child as { killed?: boolean }).killed = true; child.emit("exit"); } });
-      started.push({ cmd, args, env: o.env, child });
+      started.push({ cmd, args, env: o.env, stdio: o.stdio, child });
       return child;
     }) as never;
     const home = await mkdtemp(join(tmpdir(), "bp-cu-"));
@@ -32,6 +32,8 @@ describe("the brain and the Mac app", () => {
     await cu.sync();
     expect(started.map((s) => s.cmd)).toEqual(["/py", "/BitPull Computer"]);
     expect(started[0]!.args.slice(0, 3)).toEqual(["-m", "freefall", "serve"]);
+    // The brain stops when its stdin closes: it must get a pipe that stays open, never "ignore" (1.69.0 stopped at once).
+    expect((started[0]!.stdio as unknown[])[0]).toBe("pipe");
     const port = started[0]!.args.at(-1);
     expect(started[1]!.args).toEqual(["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", "it", "--panel", "http://127.0.0.1:47801"]);
     // The Mac app never gets the key to the model, only what it needs to reach the brain.

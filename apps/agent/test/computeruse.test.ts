@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { readParts, screenChat, screenModels } from "../src/computeruse.js";
+import { machine, readParts, screenChat, screenModels } from "../src/computeruse.js";
 import type { AgentContext } from "../src/tools.js";
 
 /** BitPull using the computer (2026-12-17): where a picture of the screen may go. */
@@ -11,6 +11,7 @@ let url = "";
 let models = ["qwen3-vl:4b", "qwen2.5-coder:1.5b"];
 const seen: any[] = [];
 beforeAll(async () => {
+  machine.memory = () => 16 * 1024 ** 3;
   engine = createServer((req, res) => {
     let b = "";
     req.on("data", (d) => (b += d));

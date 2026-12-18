@@ -21,7 +21,9 @@ export interface ScreenModel {
 
 /** Models that see the screen well enough to act on it, best first, with the memory they need. */
 const SEE = (m: string) => supportsTask(m, "vision");
-const roomFor = (m: string) => (catalogModel(m)?.minRamGb ?? 8) * 1024 ** 3 <= totalmem();
+/** This computer's memory (tests set it: a build machine has less than the Macs this runs on). */
+export const machine = { memory: () => totalmem() };
+const roomFor = (m: string) => (catalogModel(m)?.minRamGb ?? 8) * 1024 ** 3 <= machine.memory();
 /** Paid models that answer quickly and cheaply, which a screen needs many times a minute. */
 const FAST_PAID = /flash|haiku|mini|nano|lite/i;
 

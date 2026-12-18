@@ -203,7 +203,8 @@ describe("a render on a rented machine", () => {
     expect(m.seen[0]).toMatchObject({ rented: true, trainer: true, timeoutSec: Math.round(1.6 * 3600) });
     expect(readdirSync(join(folder, "shots/s2-render/frames"))).toHaveLength(10);
     await renderFilm(c, folder, { placement: "rented", maxCredits: 60 });
-    expect((await rendered()).state).toBe("done");
+    const second = await rendered();
+    expect(second.state, second.error).toBe("done");
     // The first scene was complete: one scene sent, with the frames from 11 on.
     expect((m.seen[1] as { files: string[] }).files).toHaveLength(1);
     expect(readdirSync(join(folder, "shots/s2-render/frames"))).toHaveLength(24);

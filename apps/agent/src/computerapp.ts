@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
@@ -100,7 +100,15 @@ export class ComputerUse {
     const language = (this.ctx.config.language ?? "en").slice(0, 2);
     const env = brainEnvironment({ controlPort: this.controlPort(), key: localApiKey(this.ctx.config), ownerToken, dataDir, language });
     this.stopping = false;
-    this.brain = this.run(p.python, ["-m", "freefall", "serve", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: "ignore" });
+    // The brain stops when its stdin closes (FREEFALL_EXIT_WITH_APP), so it gets a pipe that BitPull keeps open: it
+    // goes away with BitPull, even after a crash. With no stdin it stopped at once (1.69.0, "Si è fermato").
+    // What it prints goes to brain.log in its folder, written again at each start, to say why if it stops.
+    const log = openSync(join(dataDir, "brain.log"), "w", 0o600);
+    try {
+      this.brain = this.run(p.python, ["-m", "freefall", "serve", "--host", "127.0.0.1", "--port", String(port)], { env, stdio: ["pipe", log, log] });
+    } finally {
+      closeSync(log);
+    }
     this.brain.on("exit", () => {
       this.brain = null;
       this.app?.kill();
