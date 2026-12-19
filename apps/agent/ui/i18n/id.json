@@ -4112,6 +4112,7 @@
   "mac.perm.screen2": "Izinkan BitPull melihat layar: Pengaturan Sistem › Privasi › Perekaman Layar. Jika BitPull tidak ada di daftar, tekan + dan pilih BitPull di Aplikasi (atau seret dari jendela Finder yang terbuka).",
   "mac.perm.access": "Izinkan BitPull memakai mouse dan keyboard: Pengaturan Sistem › Privasi › Aksesibilitas.",
   "mac.wake.cannot": "Mac ini belum bisa mendengar nama “BitPull” dalam bahasa Anda: Pengaturan Sistem › Papan Ketik › Dikte, tambahkan bahasanya. Tombol mikrofon berfungsi.",
+  "mac.wake.speech": "Agar Mac mendengar nama “BitPull”, Mac perlu Pengenalan Ucapan: tekan di sini, lalu aktifkan BitPull di Pengaturan Sistem › Privasi › Pengenalan Ucapan. Tombol mikrofon tetap berfungsi.",
   "mac.step.type": "Mengetik “{text}”",
   "mac.step.open": "Membuka {name}",
   "mac.step.click": "Mengeklik",

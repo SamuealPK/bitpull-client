@@ -117,8 +117,9 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
     // What the person asks for runs without a confirmation, quitting an app included (owner's decision, 2026-12-18):
     // a timer that ended in "no" stopped even "open Safari". The brain's deny rules still hold.
     FREEFALL_NEVER_ASK: "1",
-    // Long, many-step requests: a run may take up to 10 minutes (Freefall's own limit, 120 s, cut them off).
-    FREEFALL_MAX_SECONDS: "600",
+    // Long, many-step requests up to a whole video edited (owner, 2026-12-19): a run may take up to 30 minutes
+    // (10 before; Freefall's own limit, 120 s, cut them off). The repeat guard still stops a run that goes nowhere.
+    FREEFALL_MAX_SECONDS: "1800",
     FREEFALL_STT_LANGUAGE: o.language,
     FREEFALL_DATA_DIR: o.dataDir,
     FREEFALL_OWNER_TOKEN: o.ownerToken,
@@ -129,8 +130,11 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
     // "Is it done?" asked to the screen's model, which sees the screen (the local decider answered 0.5 without
     // looking: every "done" passed, owner's test 2026-12-18); the safety gate keeps the local decider.
     FREEFALL_VERIFY_DECIDER: "structured:openai-compatible:auto",
-    // Long requests: up to 40 turns within the 10 minutes (Freefall's own 6 to 10 cut them off half way).
-    FREEFALL_MAX_TURNS: "40",
+    // Long requests: up to 150 turns within the 30 minutes (40 before; Freefall's own 6 to 10 cut them off half way).
+    FREEFALL_MAX_TURNS: "150",
+    // The models know the computer they work on: system, machine, default browser, installed apps (computer_profile.py).
+    // The brain always runs on the same computer as BitPull's app.
+    FREEFALL_COMPUTER_PROFILE: "1",
     PYTHONDONTWRITEBYTECODE: "1",
     ...(o.live
       ? {

@@ -4112,6 +4112,7 @@
   "mac.perm.screen2": "允许 BitPull 查看屏幕：系统设置 › 隐私 › 屏幕录制。如果列表中没有 BitPull，请点按 + 并在“应用程序”中选择 BitPull（或从打开的访达窗口中把它拖进去）。",
   "mac.perm.access": "允许 BitPull 使用鼠标和键盘：系统设置 › 隐私 › 辅助功能。",
   "mac.wake.cannot": "这台 Mac 还听不到你的语言中的“BitPull”：系统设置 › 键盘 › 听写，添加该语言。麦克风按钮可以使用。",
+  "mac.wake.speech": "要听到“BitPull”这个名字，Mac 需要语音识别权限：点这里，然后在系统设置 › 隐私 › 语音识别中打开 BitPull。麦克风按钮可以正常使用。",
   "mac.step.type": "正在输入“{text}”",
   "mac.step.open": "正在打开 {name}",
   "mac.step.click": "正在点击",
