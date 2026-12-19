@@ -4175,5 +4175,20 @@
   "tip.cu.speak": "BitPull says aloud what it did and why it stopped, in your language. Off: it only writes it.",
   "tip.cu.voices": "Installs free natural voices on this computer to read answers (nothing is sent anywhere).",
   "tip.cu.mic": "Say the request instead of writing it. It starts by itself when the app is chosen.",
-  "tip.cu.mic.stop": "Stop listening and write what you said."
+  "tip.cu.mic.stop": "Stop listening and write what you said.",
+  "cu.live": "Live: always listening, like a conversation",
+  "tip.cu.live": "BitPull hears you all the time and sees the screen: no name to say, and you can interrupt it. Your voice and the screen go to OpenAI's realtime model through BitPull, paid with credits you bought or welcome credits. The microphone button on the circle pauses it.",
+  "cu.live.price": "About {credits} credits per minute of talking; it costs only while you talk to it.",
+  "cu.live.live_needs_credits": "Live needs credits you bought or welcome credits: buy a recharge, then turn it on again.",
+  "cu.live.live_not_available": "Live is not available right now. The microphone button and “BitPull” still work.",
+  "cu.live.live_forbidden": "Live is off for your account (your group's or company's rules).",
+  "cu.live.live_failed": "Live could not connect. It tries again by itself.",
+  "mac.live.credits": "Live needs credits you bought: buy a recharge on bitpull.cloud, then press the microphone.",
+  "mac.live.unavailable": "Live is not available for your account yet. The microphone button and “BitPull” still work.",
+  "mac.live.failed": "Live could not start. Press the microphone to try again.",
+  "video.studio.text": "Want a video straight away, without Blender? BitPull Studio makes it with Kling, Veo, Seedance and more, with every camera move and a Director for whole films.",
+  "video.studio.open": "Open BitPull Studio",
+  "tip.video.studio": "Opens BitPull Studio in the browser: paid models, price shown before",
+  "act.video_studio": "Make a video, picture or sound in BitPull Studio (credits)",
+  "act.video_director": "Plan or make a film with the Studio's Director (credits)"
 }

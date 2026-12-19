@@ -4175,5 +4175,20 @@
   "tip.cu.speak": "BitPull dice en voz alta lo que hizo y por qué se detuvo, en tu idioma. Apagado: solo lo escribe.",
   "tip.cu.voices": "Instala en este ordenador voces naturales gratuitas para leer las respuestas (no se envía nada).",
   "tip.cu.mic": "Di la petición en lugar de escribirla. Empieza sola cuando la app está elegida.",
-  "tip.cu.mic.stop": "Deja de escuchar y escribe lo que dijiste."
+  "tip.cu.mic.stop": "Deja de escuchar y escribe lo que dijiste.",
+  "cu.live": "Live: siempre escuchando, como una conversación",
+  "tip.cu.live": "BitPull te oye todo el tiempo y ve la pantalla: no hace falta decir su nombre y puedes interrumpirlo. Tu voz y la pantalla van al modelo en tiempo real de OpenAI a través de BitPull, pagados con créditos comprados o de bienvenida. El botón del micrófono del círculo lo pausa.",
+  "cu.live.price": "Unos {credits} créditos por minuto de conversación; solo cuesta mientras le hablas.",
+  "cu.live.live_needs_credits": "Live necesita créditos comprados o de bienvenida: compra una recarga y vuelve a activarlo.",
+  "cu.live.live_not_available": "Live no está disponible ahora. El botón del micrófono y «BitPull» siguen funcionando.",
+  "cu.live.live_forbidden": "Live está desactivado para tu cuenta (reglas de tu grupo o de tu empresa).",
+  "cu.live.live_failed": "Live no pudo conectarse. Lo vuelve a intentar solo.",
+  "mac.live.credits": "Live necesita créditos comprados: compra una recarga en bitpull.cloud y pulsa el micrófono.",
+  "mac.live.unavailable": "Live aún no está disponible para tu cuenta. El botón del micrófono y «BitPull» siguen funcionando.",
+  "mac.live.failed": "Live no pudo empezar. Pulsa el micrófono para volver a intentarlo.",
+  "video.studio.text": "¿Quieres un vídeo ya, sin Blender? BitPull Studio lo hace con Kling, Veo, Seedance y más, con todos los movimientos de cámara y un Director para películas enteras.",
+  "video.studio.open": "Abrir BitPull Studio",
+  "tip.video.studio": "Abre BitPull Studio en el navegador: modelos de pago, precio mostrado antes",
+  "act.video_studio": "Crear un vídeo, imagen o sonido en BitPull Studio (créditos)",
+  "act.video_director": "Planificar o crear una película con el Director del Studio (créditos)"
 }

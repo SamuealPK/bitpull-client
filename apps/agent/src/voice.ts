@@ -88,7 +88,9 @@ const MIN_FREE_FOR_VOICE = 6e9;
  */
 export function voiceModelFor(os: string, cpu: string, ramBytes: number): string | null {
   if (!lemonadeAsset(os as NodeJS.Platform, cpu)) return null;
-  return ramBytes >= 12 * 1024 ** 3 ? "Whisper-Large-v3-Turbo" : "Whisper-Base";
+  // 8 GB is enough for the large one (catalogue: minRamGb 8), which understands Italian and the other languages far
+  // better than Base: on 8 GB Macs Base got many words wrong (owner's test, 2026-12-18).
+  return ramBytes >= 7.5 * 1024 ** 3 ? "Whisper-Large-v3-Turbo" : "Whisper-Base";
 }
 
 const waitTask = async (t: Task) => {
@@ -106,7 +108,9 @@ export async function setUpVoice(ctx: AgentContext, o: { os?: string; cpu?: stri
   if (cfg.voiceAuto === false || voiceSetup.state === "preparing") return voiceSetup;
   const model = voiceModelFor(o.os ?? process.platform, o.cpu ?? process.arch, o.ram ?? totalmem());
   if (!model) return Object.assign(voiceSetup, { state: "unsupported" as const });
-  if ((await voiceRoute(ctx, true)).local) return Object.assign(voiceSetup, { state: "ready" as const, model });
+  // Ready when the right model (or a better one) is here; a smaller one already installed is replaced by the better.
+  const here = (await voiceRoute(ctx, true)).local;
+  if (here && rank(here) <= rank(model)) return Object.assign(voiceSetup, { state: "ready" as const, model });
   const tries = cfg.voiceSetupTries ?? 0;
   if (tries >= 3) return Object.assign(voiceSetup, { state: "failed" as const, detail: "gave up after three tries" });
   const free = await freeDiskBytes(ctx.home);

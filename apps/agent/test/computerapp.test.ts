@@ -11,8 +11,14 @@ import type { AgentContext } from "../src/tools.js";
 describe("the brain and the Mac app", () => {
   it("give the brain BitPull's local address for model and voice, and none of the person's keys", () => {
     const env = brainEnvironment({ controlPort: 47801, key: "bp-local-x", ownerToken: "t", dataDir: "/d", language: "it", base: { PATH: "/bin", HOME: "/h", OPENAI_API_KEY: "sk-own", ANTHROPIC_API_KEY: "a", GEMINI_API_KEY: "g" } });
-    expect(env).toMatchObject({ FREEFALL_PROVIDER: "openai-compatible:auto", FREEFALL_OPENAI_COMPATIBLE_BASE_URL: "http://127.0.0.1:47801/v1/computer", OPENAI_COMPATIBLE_API_KEY: "bp-local-x", FREEFALL_STT: "whisper-local", FREEFALL_WHISPER_LOCAL_BASE_URL: "http://127.0.0.1:47801/v1/computer", FREEFALL_WHISPER_LOCAL_API_KEY: "bp-local-x", FREEFALL_DECIDER: "local", FREEFALL_STT_LANGUAGE: "it", FREEFALL_DATA_DIR: "/d", PATH: "/bin" });
+    expect(env).toMatchObject({ FREEFALL_PROVIDER: "openai-compatible:auto", FREEFALL_OPENAI_COMPATIBLE_BASE_URL: "http://127.0.0.1:47801/v1/computer", OPENAI_COMPATIBLE_API_KEY: "bp-local-x", FREEFALL_STT: "whisper-local", FREEFALL_WHISPER_LOCAL_BASE_URL: "http://127.0.0.1:47801/v1/computer", FREEFALL_WHISPER_LOCAL_API_KEY: "bp-local-x", FREEFALL_DECIDER: "local", FREEFALL_STT_LANGUAGE: "it", FREEFALL_DATA_DIR: "/d", PATH: "/bin", FREEFALL_VERIFY_DECIDER: "structured:openai-compatible:auto", FREEFALL_MAX_TURNS: "40" });
     expect(Object.keys(env).filter((k) => /OPENAI_API_KEY$|ANTHROPIC|GEMINI/.test(k) && k !== "OPENAI_COMPATIBLE_API_KEY")).toEqual([]);
+    expect(env.FREEFALL_LIVE_PROVIDER).toBeUndefined();
+  });
+
+  it("with Live, send the realtime session to BitPull's bridge with the local key, never a key of OpenAI", () => {
+    const env = brainEnvironment({ controlPort: 47801, key: "bp-local-x", ownerToken: "t", dataDir: "/d", language: "it", base: { OPENAI_API_KEY: "sk-own" }, live: "gpt-realtime-2.1" });
+    expect(env).toMatchObject({ FREEFALL_LIVE_PROVIDER: "openai-realtime:gpt-realtime-2.1", FREEFALL_OPENAI_BASE_URL: "http://127.0.0.1:47801/v1/computer/openai", OPENAI_API_KEY: "bp-local-x", FREEFALL_LIVE_VIA_BITPULL: "1", FREEFALL_LIVE_CHECK: "structured:openai-compatible:auto", FREEFALL_DECIDER: "local", FREEFALL_LIVE_FPS: "2", FREEFALL_LIVE_BURST_FPS: "5" });
   });
 
   it("start with the switch, stop with it, and say when this computer cannot run them", async () => {

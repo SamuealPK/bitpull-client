@@ -23,6 +23,7 @@ import { BrowserBridge } from "./browser.js";
 import { extensionFolder, showExtensionFolder } from "./browserext.js";
 import { checkWindow, endWindow, MAX_WINDOW_HOURS, startWindow } from "./lendwindow.js";
 import { runCommand } from "./computer.js";
+import { LiveBridge } from "./computerlive.js";
 import { createProject } from "./projectkit.js";
 import { countUse, setUsageStats, startUsageReports, usageOn } from "./usage.js";
 import { machineInfo } from "./hardware.js";
@@ -50,7 +51,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as netServer } from "node:net";
 import { createRequire } from "node:module";
 import { loadPty, ptyLoadError, terminalSocket, Terminals } from "./terminal.js";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { GPU_CLASSES, GROUP_MODELS, MANIFEST_FILE, maskSecrets } from "@bitpull/core";
 import { hubFiles, searchHub } from "./hub.js";
@@ -201,6 +202,33 @@ const ChatBody = z.object({
   stream: z.boolean().nullish(),
 });
 
+/**
+ * A Studio request from an AI assistant: pictures may be https links or files of folders authorised in BitPull (read
+ * here and sent as data URLs, 12 MB at most each). Nothing outside those folders is read.
+ */
+async function studioInput(b: Record<string, unknown>, cfg = currentConfig): Promise<Record<string, unknown>> {
+  const picture = async (v: unknown): Promise<string | undefined> => {
+    if (typeof v !== "string" || !v) return undefined;
+    if (/^https:\/\//.test(v) || v.startsWith("data:image/")) return v;
+    if (!cfg) throw new Error("not ready");
+    const dir = await authorisedFolder(cfg, dirname(v));
+    if (!dir) throw new Error(`${v} is not inside a folder you authorised in BitPull.`);
+    const bytes = await readFile(join(dir, basename(v)));
+    if (bytes.length > 12_000_000) throw new Error(`${v} is larger than 12 MB.`);
+    const ext = extname(v).slice(1).toLowerCase();
+    const type = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+    return `data:${type};base64,${bytes.toString("base64")}`;
+  };
+  const { image, endImage, references, ...rest } = b;
+  return {
+    ...rest,
+    ...(image ? { image: await picture(image) } : {}),
+    ...(endImage ? { endImage: await picture(endImage) } : {}),
+    ...(Array.isArray(references) ? { references: (await Promise.all(references.slice(0, 8).map(picture))).filter(Boolean) } : {}),
+  };
+}
+let currentConfig: import("./config.js").Config | null = null;
+
 function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
   const y = Buffer.from(b);
@@ -255,7 +283,10 @@ async function labMachine() {
 export function startControlServer(ctx: AgentContext, node: RunningNode, port = ctx.config.controlPort, hooks: { onLogout?: () => void; projects?: ProjectOptions; assistant?: AssistantOptions; scheduler?: SchedulerOptions } = {}): Promise<Server> {
   let boundPort = port;
   // BitPull using the computer: its brain and its Mac app, on while the person's switch is on (computerapp.ts).
+  currentConfig = ctx.config;
   const computer = new ComputerUse(ctx, () => boundPort);
+  // Live (computerlive.ts): the brain's realtime session, through BitPull's server.
+  const liveBridge = new LiveBridge(ctx);
   // Only the desktop app updates itself while nobody is looking: its first start on a new version leaves a notice.
   if (inDesktopApp() && noteUpdated(ctx.config, APP_VERSION)) void ctx.save().catch(() => undefined);
   const workspace = new Workspace(ctx);
@@ -499,7 +530,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // BitPull using the computer: which model sees the screen, chosen here or automatic (2026-12-17).
     "GET /api/computer": async () => {
       const [models, now] = await Promise.all([screenModels(ctx), screenModel(ctx).catch(() => null)]);
-      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, speak: ctx.config.computerUse?.speak !== false, now, models, state: computer.state, last: computer.last, platform: process.platform };
+      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, speak: ctx.config.computerUse?.speak !== false, live: ctx.config.computerUse?.live !== false, liveOffer: computer.liveOffer ?? (await ctx.client.aiLive().catch(() => null)), liveCredits: liveBridge.creditsLeft, liveProblem: liveBridge.problem, now, models, state: computer.state, last: computer.last, platform: process.platform };
     },
     // Windows and Linux: a request written in the panel, on one app; the panel reads how it went from GET /api/computer.
     // "How are you finding BitPull?" (2026-12-18): asked only to people signed in, sent with where they were (rating.ts).
@@ -522,12 +553,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "POST /api/computer/task/stop": async () => (computer.stopTask(), { ok: true }),
     "POST /api/computer": async (b) => {
-      const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional(), speak: z.boolean().optional() }).strict().parse(b);
+      const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional(), speak: z.boolean().optional(), live: z.boolean().optional() }).strict().parse(b);
       const was = ctx.config.computerUse;
-      ctx.config.computerUse = { enabled: o.enabled ?? !!was?.enabled, model: o.model ?? was?.model ?? "auto", wake: o.wake ?? !!was?.wake, speak: o.speak ?? was?.speak !== false };
+      ctx.config.computerUse = { enabled: o.enabled ?? !!was?.enabled, model: o.model ?? was?.model ?? "auto", wake: o.wake ?? !!was?.wake, speak: o.speak ?? was?.speak !== false, live: o.live ?? was?.live !== false };
       await ctx.save();
       // A new way of calling it reaches the Mac app at its next start.
-      if ((o.wake !== undefined && o.wake !== !!was?.wake) || (o.speak !== undefined && o.speak !== (was?.speak !== false))) computer.stop();
+      if ((o.wake !== undefined && o.wake !== !!was?.wake) || (o.speak !== undefined && o.speak !== (was?.speak !== false)) || (o.live !== undefined && o.live !== (was?.live !== false))) computer.stop();
       await computer.sync();
       return { ok: true };
     },
@@ -1469,6 +1500,36 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await ensureVideoFolders();
       return item;
     },
+    // ---- BitPull Studio (2026-12-19), for AI assistants: the server's models, generations and the Director ----
+    "GET /api/studio/models": async () => {
+      const r = await ctx.client.studioModels();
+      // Short, for an assistant: what each model does and its lowest price; camera moves and apps by name.
+      return { available: r.available, models: r.models.map((m) => ({ id: m.id, name: m.name, task: m.task, modes: m.modes, durations: m.durations, resolutions: m.resolutions, aspects: m.aspects, fromCredits: m.from, tags: m.tags })), camera: r.camera.map((c) => c.id), apps: r.apps.map((a) => ({ id: a.id, name: a.name, kind: a.kind, photos: a.photos })) };
+    },
+    "POST /api/studio/quote": async (b) => ctx.client.studioQuote(await studioInput(b)),
+    "POST /api/studio/generate": async (b) => ctx.client.studioGenerate(await studioInput(b)),
+    "POST /api/studio/status": async (b) => (b.id ? ctx.client.studioJob(String(b.id)) : ctx.client.studioJobs()),
+    "POST /api/studio/director": async (b) => {
+      const id = typeof b.id === "string" ? b.id : null;
+      const common = { ...(b.seconds ? { seconds: Number(b.seconds) } : {}), ...(b.aspect ? { aspect: String(b.aspect) } : {}), ...(b.quality ? { quality: String(b.quality) } : {}) };
+      // "Click to Ad": a product's page becomes an ad's plan.
+      if (!id && typeof b.productUrl === "string") return ctx.client.studioAd({ url: b.productUrl, ...common, ...(typeof b.style === "string" ? { style: b.style } : {}) });
+      // Dubbing: a video of an authorised folder, sent to the file store, then translated with lip-sync.
+      if (!id && typeof b.dubVideo === "string") {
+        const dir = await authorisedFolder(ctx.config, dirname(b.dubVideo));
+        if (!dir) throw new Error(`${b.dubVideo} is not inside a folder you authorised in BitPull.`);
+        const bytes = await readFile(join(dir, basename(b.dubVideo)));
+        const up = await ctx.client.studioUpload(bytes.length);
+        const put = await fetch(up.url, { method: "PUT", body: new Uint8Array(bytes) });
+        if (!put.ok) throw new Error("The video could not be sent.");
+        return ctx.client.studioDub({ video: up.ref, seconds: Number(b.seconds ?? 30), language: String(b.language ?? ""), ...(typeof b.words === "string" ? { words: b.words } : {}) });
+      }
+      if (!id) return ctx.client.studioDirector({ request: String(b.request ?? ""), ...common, ...(b.storyboard ? { storyboard: true } : {}) });
+      if (b.approve) return ctx.client.studioDirectorDo(id, "approve");
+      if (b.stop) return ctx.client.studioDirectorDo(id, "stop");
+      if (b.redo) return ctx.client.studioDirectorDo(id, "redo", b.redo as Record<string, unknown>);
+      return ctx.client.studioDirectorState(id);
+    },
     "POST /api/video/media/update": async (b) => updateMedia(String(b.id ?? ""), { name: typeof b.name === "string" ? b.name : undefined, note: typeof b.note === "string" ? b.note : undefined }),
     "POST /api/video/media/remove": async (b) => removeMedia(String(b.id ?? "")),
     "POST /api/video/new": async (b) => {
@@ -2397,7 +2458,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     }
   });
   server.on("upgrade", (req, socket, head) => {
-    if (!browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
+    if (!liveBridge.handleUpgrade(req, socket, head) && !browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
   });
   const stopUsage = startUsageReports(ctx);
   // Work left at the person's Kaggle when BitPull was closed: followed again, its results come home.

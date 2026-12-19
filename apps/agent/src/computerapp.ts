@@ -99,7 +99,7 @@ const freePort = () =>
   });
 
 /** The brain's settings: everything goes to BitPull on this computer; nothing of Freefall's own services. */
-export function brainEnvironment(o: { controlPort: number; key: string; ownerToken: string; dataDir: string; language: string; base?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
+export function brainEnvironment(o: { controlPort: number; key: string; ownerToken: string; dataDir: string; language: string; base?: NodeJS.ProcessEnv; /** Live's realtime model, when the server offers it (computerlive.ts). */ live?: string | null }): NodeJS.ProcessEnv {
   const local = `http://127.0.0.1:${o.controlPort}/v1/computer`;
   // Only what the brain needs: never the person's own keys that may be in the environment.
   const keep = Object.fromEntries(Object.entries(o.base ?? process.env).filter(([k]) => /^(PATH|HOME|USER|LANG|LC_ALL|TMPDIR|SHELL|SYSTEMROOT|SystemRoot|WINDIR|windir|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|COMSPEC|ComSpec|PATHEXT|Path)$/.test(k)));
@@ -124,7 +124,33 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
     FREEFALL_OWNER_TOKEN: o.ownerToken,
     FREEFALL_EXIT_WITH_APP: "1",
     FREEFALL_RUNS_DIR: join(o.dataDir, "runs"),
+    // One timing log per session, in BitPull's folder on this computer only: what each step did and how long it took.
+    FREEFALL_LOG_SESSIONS: "1",
+    // "Is it done?" asked to the screen's model, which sees the screen (the local decider answered 0.5 without
+    // looking: every "done" passed, owner's test 2026-12-18); the safety gate keeps the local decider.
+    FREEFALL_VERIFY_DECIDER: "structured:openai-compatible:auto",
+    // Long requests: up to 40 turns within the 10 minutes (Freefall's own 6 to 10 cut them off half way).
+    FREEFALL_MAX_TURNS: "40",
     PYTHONDONTWRITEBYTECODE: "1",
+    ...(o.live
+      ? {
+          // Live (2026-12-18): OpenAI's realtime model hears and sees, through BitPull's bridge on this computer
+          // (computerlive.ts), which goes to BitPull's server: the key here is BitPull's local one, never OpenAI's.
+          FREEFALL_LIVE_PROVIDER: `openai-realtime:${o.live}`,
+          FREEFALL_OPENAI_BASE_URL: `${local}/openai`,
+          OPENAI_API_KEY: o.key,
+          FREEFALL_LIVE_VIA_BITPULL: "1",
+          // Speed first (owner, 2026-12-18: "deve essere molto più veloce"): 2 screens a second while talking or
+          // working, 5 right after an action, 1 when quiet; the last 3 stay in the model's mind (Freefall: 0.5/2.5/3 s/2).
+          FREEFALL_LIVE_FPS: "2",
+          FREEFALL_LIVE_BURST_FPS: "5",
+          FREEFALL_LIVE_IDLE_GAP: "1",
+          FREEFALL_LIVE_KEEP_IMAGES: "3",
+          // "Is it done?" and "where is it?" are answered by the screen's model, which sees the screen.
+          FREEFALL_LIVE_CHECK: "structured:openai-compatible:auto",
+          FREEFALL_GROUNDER: "openai-compatible:auto",
+        }
+      : {}),
   };
 }
 
@@ -148,6 +174,15 @@ export class ComputerUse {
   ) {}
 
   private starting: Promise<void> | null = null;
+  /** What BitPull's server offers for live use (computerlive.ts), as last asked; shown in the panel. */
+  liveOffer: { available: boolean; model?: string; creditsPerMinute?: number; reason?: string } | null = null;
+
+  /** The realtime model for Live, or null: only on a Mac, signed in, with the switch on and the server offering it. */
+  private async liveModel(): Promise<string | null> {
+    if (process.platform !== "darwin" || this.ctx.config.computerUse?.live === false || !this.ctx.client?.loggedIn) return null;
+    this.liveOffer = await this.ctx.client.aiLive().catch(() => null);
+    return this.liveOffer?.available ? (this.liveOffer.model ?? "gpt-realtime-2.1") : null;
+  }
 
   /** Follows the person's switch: starts what is missing, stops everything when it is off. Two calls close together
    * (the dashboard starting and the switch) wait for one start: each used to start its own app, so two circles. */
@@ -169,7 +204,8 @@ export class ComputerUse {
     this.ownerToken = ownerToken;
     this.brainURL = `ws://127.0.0.1:${port}/v1/session`;
     const language = (this.ctx.config.language ?? "en").slice(0, 2);
-    const env = brainEnvironment({ controlPort: this.controlPort(), key: localApiKey(this.ctx.config), ownerToken, dataDir, language });
+    const live = await this.liveModel();
+    const env = brainEnvironment({ controlPort: this.controlPort(), key: localApiKey(this.ctx.config), ownerToken, dataDir, language, live });
     this.stopping = false;
     // The brain stops when its stdin closes (FREEFALL_EXIT_WITH_APP), so it gets a pipe that BitPull keeps open: it
     // goes away with BitPull, even after a crash. With no stdin it stopped at once (1.69.0, "Si è fermato").
@@ -189,7 +225,7 @@ export class ComputerUse {
       // A copy left by an earlier BitPull (an update, a crash) kept its circle on the screen: before 1.69.2 it did not
       // go away with BitPull. Only this exact program, by its full path.
       if (this.ctx.config.computerUse?.enabled && !process.env.VITEST) await this.endLeftovers(p.app);
-      const args = ["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", language, "--panel", `http://127.0.0.1:${this.controlPort()}`, ...(this.ctx.config.computerUse?.wake ? ["--wake"] : []), ...(this.ctx.config.computerUse?.speak === false ? ["--quiet"] : [])];
+      const args = ["--brain", `ws://127.0.0.1:${port}/v1/session`, "--lang", language, "--panel", `http://127.0.0.1:${this.controlPort()}`, ...(this.ctx.config.computerUse?.wake ? ["--wake"] : []), ...(this.ctx.config.computerUse?.speak === false ? ["--quiet"] : []), ...(live ? ["--live"] : [])];
       this.app = this.run(p.app, args, { env: { ...env, OPENAI_COMPATIBLE_API_KEY: "", BITPULL_WORDS: await macWords(language).catch(() => "{}") }, stdio: "ignore" });
       this.app.on("exit", () => (this.app = null));
     }

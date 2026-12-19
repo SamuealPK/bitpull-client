@@ -4175,5 +4175,20 @@
   "tip.cu.speak": "BitPull mengucapkan apa yang dilakukannya dan mengapa berhenti, dalam bahasamu. Mati: hanya menuliskannya.",
   "tip.cu.voices": "Memasang suara alami gratis di komputer ini untuk membacakan jawaban (tidak ada yang dikirim).",
   "tip.cu.mic": "Ucapkan permintaan alih-alih menulisnya. Mulai sendiri jika aplikasi sudah dipilih.",
-  "tip.cu.mic.stop": "Berhenti mendengarkan dan tulis yang kamu ucapkan."
+  "tip.cu.mic.stop": "Berhenti mendengarkan dan tulis yang kamu ucapkan.",
+  "cu.live": "Live: selalu mendengarkan, seperti percakapan",
+  "tip.cu.live": "BitPull mendengarmu sepanjang waktu dan melihat layar: tidak perlu menyebut nama, dan kamu bisa memotongnya. Suara dan layarmu dikirim ke model real-time OpenAI melalui BitPull, dibayar dengan kredit yang dibeli atau kredit sambutan. Tombol mikrofon di lingkaran menjedanya.",
+  "cu.live.price": "Sekitar {credits} kredit per menit percakapan; hanya berbiaya saat kamu berbicara dengannya.",
+  "cu.live.live_needs_credits": "Live butuh kredit yang dibeli atau kredit sambutan: beli isi ulang, lalu nyalakan lagi.",
+  "cu.live.live_not_available": "Live sedang tidak tersedia. Tombol mikrofon dan “BitPull” tetap berfungsi.",
+  "cu.live.live_forbidden": "Live dimatikan untuk akunmu (aturan grup atau perusahaanmu).",
+  "cu.live.live_failed": "Live tidak bisa terhubung. Ia mencoba lagi sendiri.",
+  "mac.live.credits": "Live butuh kredit yang dibeli: beli isi ulang di bitpull.cloud, lalu tekan mikrofon.",
+  "mac.live.unavailable": "Live belum tersedia untuk akunmu. Tombol mikrofon dan “BitPull” tetap berfungsi.",
+  "mac.live.failed": "Live tidak bisa dimulai. Tekan mikrofon untuk mencoba lagi.",
+  "video.studio.text": "Mau video sekarang juga, tanpa Blender? BitPull Studio membuatnya dengan Kling, Veo, Seedance, dan lainnya, dengan semua gerakan kamera dan Sutradara untuk film utuh.",
+  "video.studio.open": "Buka BitPull Studio",
+  "tip.video.studio": "Membuka BitPull Studio di browser: model berbayar, harga ditampilkan dulu",
+  "act.video_studio": "Buat video, gambar, atau suara di BitPull Studio (kredit)",
+  "act.video_director": "Rencanakan atau buat film dengan Sutradara Studio (kredit)"
 }

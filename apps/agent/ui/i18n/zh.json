@@ -4175,5 +4175,20 @@
   "tip.cu.speak": "BitPull 用你的语言说出它做了什么以及为什么停下。关闭时：只显示文字。",
   "tip.cu.voices": "在这台电脑上安装免费的自然语音来朗读回答（不会发送任何内容）。",
   "tip.cu.mic": "说出请求而不是输入。选好应用后会自动开始。",
-  "tip.cu.mic.stop": "停止聆听并写下你说的话。"
+  "tip.cu.mic.stop": "停止聆听并写下你说的话。",
+  "cu.live": "Live：一直在听，像对话一样",
+  "tip.cu.live": "BitPull 一直听你说话并能看到屏幕：不用喊名字，也可以随时打断它。你的声音和屏幕通过 BitPull 发送到 OpenAI 的实时模型，用购买的积分或欢迎积分支付。圆圈上的麦克风按钮可以暂停它。",
+  "cu.live.price": "每分钟对话约 {credits} 积分；只有在你对它说话时才收费。",
+  "cu.live.live_needs_credits": "Live 需要购买的积分或欢迎积分：请充值后再打开。",
+  "cu.live.live_not_available": "Live 现在不可用。麦克风按钮和“BitPull”仍然可用。",
+  "cu.live.live_forbidden": "你的账户已关闭 Live（你的群组或公司的规定）。",
+  "cu.live.live_failed": "Live 无法连接。它会自动重试。",
+  "mac.live.credits": "Live 需要购买的积分：请在 bitpull.cloud 充值，然后按麦克风。",
+  "mac.live.unavailable": "你的账户暂时还不能使用 Live。麦克风按钮和“BitPull”仍然可用。",
+  "mac.live.failed": "Live 无法启动。按麦克风重试。",
+  "video.studio.text": "想马上做视频，不用 Blender？BitPull Studio 用 Kling、Veo、Seedance 等模型来做，支持所有运镜，还有能完成整部影片的导演。",
+  "video.studio.open": "打开 BitPull Studio",
+  "tip.video.studio": "在浏览器中打开 BitPull Studio：付费模型，事先显示价格",
+  "act.video_studio": "在 BitPull Studio 中制作视频、图片或声音（积分）",
+  "act.video_director": "用 Studio 的导演规划或制作影片（积分）"
 }

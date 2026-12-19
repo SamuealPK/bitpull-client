@@ -6,7 +6,8 @@ const GB = 1024 ** 3;
 describe("the voice set up by itself", () => {
   it("chooses the Whisper that suits the computer", () => {
     expect(voiceModelFor("darwin", "arm64", 16 * GB)).toBe("Whisper-Large-v3-Turbo");
-    expect(voiceModelFor("darwin", "arm64", 8 * GB)).toBe("Whisper-Base");
+    expect(voiceModelFor("darwin", "arm64", 8 * GB)).toBe("Whisper-Large-v3-Turbo");
+    expect(voiceModelFor("darwin", "arm64", 6 * GB)).toBe("Whisper-Base");
     expect(voiceModelFor("win32", "x64", 32 * GB)).toBe("Whisper-Large-v3-Turbo");
     expect(voiceModelFor("linux", "x64", 4 * GB)).toBe("Whisper-Base");
   });

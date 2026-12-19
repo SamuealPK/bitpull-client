@@ -787,6 +787,44 @@ export class CoordinatorClient {
   aiModels() {
     return this.call<{ models: AiModel[] }>("GET", "/v1/ai/models");
   }
+  // ---- BitPull Studio (2026-12-19): pictures, videos, avatars, sounds and the Director, through BitPull's server ----
+  studioModels() {
+    return this.call<{ available: boolean; models: { id: string; name: string; maker: string; task: string; modes: string[]; durations: number[] | null; resolutions: string[] | null; aspects: string[] | null; from: number; tags: string[] }[]; camera: { id: string; name: string; group: string }[]; apps: { id: string; name: string; collection: string; kind: string; photos: number }[] }>("GET", "/v1/studio/models");
+  }
+  studioQuote(input: Record<string, unknown>) {
+    return this.call<{ credits: number; usable: number }>("POST", "/v1/studio/quote", input);
+  }
+  studioGenerate(input: Record<string, unknown>) {
+    return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/studio/generate", input);
+  }
+  studioJob(id: string) {
+    return this.call<{ id: string; status: string; files: { kind: string; url: string }[]; cost: number | null; error: string | null }>("GET", `/v1/studio/jobs/${encodeURIComponent(id)}`);
+  }
+  studioJobs() {
+    return this.call<{ items: { id: string; status: string; model: string; prompt: string; files: { kind: string; url: string }[] }[] }>("GET", "/v1/studio/jobs");
+  }
+  studioDirector(body: Record<string, unknown>) {
+    return this.call<Record<string, unknown>>("POST", "/v1/studio/director", body, 300_000);
+  }
+  studioAd(body: Record<string, unknown>) {
+    return this.call<Record<string, unknown>>("POST", "/v1/studio/ad", body, 300_000);
+  }
+  studioDub(body: Record<string, unknown>) {
+    return this.call<Record<string, unknown>>("POST", "/v1/studio/dub", body, 300_000);
+  }
+  studioUpload(bytes: number) {
+    return this.call<{ ref: string; url: string }>("POST", "/v1/studio/upload", { bytes });
+  }
+  studioDirectorState(id: string) {
+    return this.call<Record<string, unknown>>("GET", `/v1/studio/director/${encodeURIComponent(id)}`);
+  }
+  studioDirectorDo(id: string, what: "approve" | "stop" | "redo" | "plan", body?: Record<string, unknown>) {
+    return this.call<Record<string, unknown>>("POST", `/v1/studio/director/${encodeURIComponent(id)}/${what}`, body ?? {});
+  }
+  /** Whether BitPull's server offers live use of the computer (OpenAI realtime, paid in credits), and its price. */
+  aiLive() {
+    return this.call<{ available: boolean; model?: string; creditsPerMinute?: number; reason?: string }>("GET", "/v1/ai/live");
+  }
   // ---- skills: BitPull's catalog (2026-11-30) ----
   skillCatalog(q: string, kind?: string, sort?: "rating") {
     return this.call<{ skills: CatalogSkill[] }>("GET", `/v1/skills/catalog?q=${encodeURIComponent(q)}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${sort ? `&sort=${sort}` : ""}`);

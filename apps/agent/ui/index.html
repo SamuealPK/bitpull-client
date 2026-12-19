@@ -697,6 +697,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
   </section>
   <section id="vv-main">
     <div id="vv-list">
+      <p class="hint vv-studio"><span data-i18n="video.studio.text"></span> <button type="button" class="secondary" id="vv-studio" data-i18n="video.studio.open" data-tip="tip.video.studio"></button></p>
       <div class="vv-row"><h2 data-i18n="video.title" style="margin:0"></h2><span><button type="button" class="secondary" id="vv-assets-btn" data-i18n="as.open" data-tip="as.tip.openpage"></button> <button type="button" id="vv-new-btn" data-i18n="video.new" data-tip="tip.video.new"></button></span></div>
       <p class="hint" data-i18n="video.hint"></p>
       <div id="vv-videos"></div>
@@ -989,6 +990,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <label data-tip="tip.cu.on"><span data-i18n="cu.on"></span> <input type="checkbox" id="cu-on"></label>
     <label class="field" data-tip="tip.cu.model"><span data-i18n="cu.model"></span> <select id="cu-model"></select></label>
     <label data-tip="tip.cu.wake" id="cu-wake-row"><span data-i18n="cu.wake"></span> <input type="checkbox" id="cu-wake"></label>
+    <label data-tip="tip.cu.live" id="cu-live-row" hidden><span data-i18n="cu.live"></span> <input type="checkbox" id="cu-live"></label>
+    <p class="hint" id="cu-live-note" hidden></p>
     <label data-tip="tip.cu.speak"><span data-i18n="cu.speak"></span> <input type="checkbox" id="cu-speak"></label>
     <p class="hint" id="cu-speak-note" hidden><span data-i18n="cu.speak.none"></span> <button class="btn secondary" id="cu-voices" data-i18n="cu.voices" data-tip="tip.cu.voices"></button></p>
     <p class="hint" id="cu-where"></p>
@@ -3463,6 +3466,8 @@ $("view-chat").addEventListener("click", () => showView("chat"));
 $("view-projects").addEventListener("click", () => showView("projects"));
 $("view-panel").addEventListener("click", () => showView("panel"));
 $("view-video").addEventListener("click", () => showView("video"));
+// BitPull Studio (2026-12-19): videos made straight away by paid models, opened in the browser.
+$("vv-studio").addEventListener("click", () => api("/api/open", { url: "https://app.bitpull.cloud/studio" }).catch(() => window.open("https://app.bitpull.cloud/studio", "_blank", "noopener")));
 $("view-lab").addEventListener("click", () => showView("lab"));
 // ---- the panel's Kaggle section (2026-12-15): kagglepanel.js, when the panel is first shown ----------------------------
 let kagglePanel = null;
@@ -4212,6 +4217,13 @@ async function loadComputer() {
   cuSpeak = c.speak;
   // The name "BitPull" is heard by the Mac's circle only.
   $("cu-wake-row").hidden = c.platform !== "darwin";
+  // Live (2026-12-18): on a Mac, when BitPull's server offers it; always listening, paid in credits.
+  const live = c.platform === "darwin" && !!(c.liveOffer && c.liveOffer.available);
+  $("cu-live-row").hidden = !live;
+  $("cu-live").checked = !!c.live;
+  const liveNote = !live || !c.live ? "" : c.liveProblem ? t(`cu.live.${c.liveProblem}`) : t("cu.live.price", { credits: c.liveOffer.creditsPerMinute ?? "?" });
+  $("cu-live-note").textContent = liveNote;
+  $("cu-live-note").hidden = !liveNote;
   $("cu-msg").textContent = c.enabled && c.state && c.state.problem ? t(`cu.state.${c.state.problem}`) : "";
   const where = (p) => t(`cu.${p}`);
   const opt = (v, label) => `<option value="${esc(v)}"${c.model === v ? " selected" : ""}>${esc(label)}</option>`;
@@ -4302,6 +4314,7 @@ $("cu-voices").addEventListener("click", async () => {
   loadComputer();
 });
 $("cu-on").addEventListener("change", async () => { await api("/api/computer", { enabled: $("cu-on").checked }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
+$("cu-live").addEventListener("change", async () => { await api("/api/computer", { live: $("cu-live").checked }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
 $("cu-wake").addEventListener("change", async () => { await api("/api/computer", { wake: $("cu-wake").checked }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
 $("cu-model").addEventListener("change", async () => { await api("/api/computer", { model: $("cu-model").value }).catch((e) => ($("cu-msg").textContent = explain(e))); loadComputer(); });
 loadComputer();
