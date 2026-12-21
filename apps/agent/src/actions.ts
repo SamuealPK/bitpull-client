@@ -622,12 +622,28 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "video_realistic",
     mcp: "bitpull_video_realistic",
-    description: "\"Make it realistic\": once the Blender video is rendered, an AI makes the same scenes photorealistic, following the render's camera and movements; the sound and the cuts stay, and the Blender video stays beside it. First call with quote: true: the paid models with the whole price in credits (follows: true keeps the movements best), and the open model Wan VACE (model \"open\") with the places where it can run (mine: this computer's NVIDIA card, network, kaggle: free; rented: bought credits an hour). Tell the person the choices and prices; then call with the model they chose (and place, shots, note: what they want to add). It runs in the background: follow it with video_wait or video_status. stop: true stops it. The result is output/<name>-realistic.mp4.",
+    description: "\"Make it realistic\": once the Blender video is rendered, an AI makes the same scenes photorealistic, following the render's camera and movements; the sound (voices, music) and the cuts stay exactly as they are, and the Blender video stays beside it. First call with quote: true: the paid models of BitPull Studio (from 1.73.0) with their price as a range (low usually, credits at most, for all the scenes; follows: true keeps every movement best), and the open model Wan VACE (model \"open\") with the places where it can run (mine: this computer's NVIDIA card, network, kaggle: free; rented: bought credits). With Studio each scene is looked at beside its render before it is kept and made again once if it still looks 3D, the framing or movement changed, people differ or faces or hands are wrong; it never goes over the price. shots makes only some scenes, also one at a time: scenes already made realistic are sent as references, so the people look the same. Tell the person the price and ask before starting. stop: true stops it; what is ready stays.",
     level: "change",
     input: z.object({ folder: z.string().min(1).max(4000), quote: z.boolean().optional(), stop: z.boolean().optional(), model: z.string().max(120).optional(), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional() }).strict(),
     exposes: (a) => !(a as { quote?: boolean; stop?: boolean }).quote && !(a as { stop?: boolean }).stop,
     routes: ["POST /api/video/realistic", "POST /api/video/realistic/choices", "POST /api/video/realistic/stop"],
     run: ({ quote, stop, ...a }, call) => (quote ? call("POST /api/video/realistic/choices", { folder: a.folder }) : stop ? call("POST /api/video/realistic/stop", { folder: a.folder }) : call("POST /api/video/realistic", a)),
+  },
+  {
+    name: "video_audio",
+    mcp: "bitpull_video_audio",
+    description: "The video's sound with BitPull Studio (from 1.73.0), separately from the pictures: with only folder, the film's sounds (index, role voice/music/sound, start, words, replaced). A voice made again: kind voice, index, text (the words), voice (a Studio voice: system name, bp:<id> of BitPull or my:<id> of the person's cloned voice), language, emotion, speed. Music or a sound effect added: kind music or sound, prompt, seconds, startSec, volume. voices: true (with language) lists the voices to choose from. Always quote: true first, tell the person the price, then call again with maxCredits. The old voice is kept: undo: true with index puts it back (free); remove: true with index takes a sound away. After a new voice, the answer lists scenes already made realistic whose lips followed the old one (redo): make them again with video_realistic and shots.",
+    level: "change",
+    input: z.object({ folder: z.string().min(1).max(4000), voices: z.boolean().optional(), quote: z.boolean().optional(), undo: z.boolean().optional(), remove: z.boolean().optional(), kind: z.enum(["voice", "music", "sound"]).optional(), index: z.number().int().min(0).max(999).optional(), text: z.string().max(5000).optional(), voice: z.string().max(120).optional(), language: z.string().max(10).optional(), emotion: z.string().max(30).optional(), speed: z.number().min(0.5).max(2).optional(), prompt: z.string().max(2000).optional(), seconds: z.number().min(1).max(300).optional(), startSec: z.number().min(0).max(36_000).optional(), volume: z.number().min(0).max(4).optional(), maxCredits: z.number().positive().optional() }).strict(),
+    exposes: (a) => !(a as { quote?: boolean }).quote && !!(a as { kind?: string; undo?: boolean; remove?: boolean }).kind,
+    routes: ["POST /api/video/audio", "POST /api/video/audio/voices", "POST /api/video/audio/quote", "POST /api/video/audio/make", "POST /api/video/audio/undo", "POST /api/video/audio/remove"],
+    run: ({ folder, voices, quote, undo, remove, maxCredits, ...a }, call) => {
+      if (voices) return call("POST /api/video/audio/voices", { language: a.language });
+      if (undo) return call("POST /api/video/audio/undo", { folder, index: a.index });
+      if (remove) return call("POST /api/video/audio/remove", { folder, index: a.index });
+      if (!a.kind) return call("POST /api/video/audio", { folder });
+      return quote ? call("POST /api/video/audio/quote", { folder, ask: a }) : call("POST /api/video/audio/make", { folder, ask: a, maxCredits });
+    },
   },
   // ---- BitPull Studio (2026-12-19): the paid models of the platform, no Blender needed ----
   {
@@ -668,9 +684,9 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "video_publish_social",
     mcp: "bitpull_video_publish_social",
-    description: "Publishes a finished video (made with make_video) on TikTok, Instagram (Reels) or YouTube with the person's own account, connected once on bitpull.cloud (account page). The video goes straight from this computer to the service; each post is marked as made with AI. privacy: private (default), unlisted (YouTube) or public: ALWAYS ask the person before public. TikTok posts stay private until TikTok approves BitPull's app. Without arguments but folder, call GET first to see which accounts are connected.",
+    description: "Publishes a finished video (made with make_video) on TikTok, Instagram (Reels) or YouTube with the person's own account, connected once on bitpull.cloud (account page). The video goes straight from this computer to the service; each post is marked as made with AI, and its description starts with the line Made with BitPull Studio · bitpull.cloud/studio #BitPullStudio (in language, one of the 12; signature false leaves it out). privacy: private (default), unlisted (YouTube) or public: ALWAYS ask the person before public. TikTok posts stay private until TikTok approves BitPull's app. Without arguments but folder, call GET first to see which accounts are connected.",
     level: "change",
-    input: z.object({ folder: z.string().min(1).max(4000), platform: z.enum(["tiktok", "instagram", "youtube"]), title: z.string().max(100).optional(), description: z.string().max(4000).optional(), privacy: z.enum(["private", "unlisted", "public"]).optional() }).strict(),
+    input: z.object({ folder: z.string().min(1).max(4000), platform: z.enum(["tiktok", "instagram", "youtube"]), title: z.string().max(100).optional(), description: z.string().max(4000).optional(), privacy: z.enum(["private", "unlisted", "public"]).optional(), signature: z.boolean().optional(), language: z.string().max(5).optional() }).strict(),
     routes: ["POST /api/video/publish", "GET /api/social"],
     run: (a, call) => call("POST /api/video/publish", a),
   },

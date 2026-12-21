@@ -18,7 +18,7 @@ const OLD_TOOLS = [
       // The person's own Kaggle account (0.1.67).
       "bitpull_kaggle", "bitpull_kaggle_connect", "bitpull_kaggle_run", "bitpull_kaggle_stop",
       // BitPull Studio (2026-12-19): paid models straight away, and the Director.
-      "bitpull_video_studio", "bitpull_video_studio_status", "bitpull_video_director",
+      "bitpull_video_studio", "bitpull_video_studio_status", "bitpull_video_director", "bitpull_video_audio",
       // Automatic updates on or off (1.68.0).
       "bitpull_auto_update",
       // Leaving a rented GPU before its 10 quiet minutes (after 1.68.0).

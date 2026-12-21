@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { postInstagram, postTikTok, postYouTube } from "../src/socialpublish.js";
+import { postInstagram, postTikTok, postYouTube, signedDescription } from "../src/socialpublish.js";
 
 // Videos published on TikTok, Instagram and YouTube from the person's computer (gap analysis, 2026-12-11).
 describe("social publishing", () => {
@@ -31,5 +31,15 @@ describe("social publishing", () => {
     const init = calls.find((c) => c.url.endsWith("video/init/"))!;
     expect(JSON.parse(String(init.init!.body)).post_info).toMatchObject({ privacy_level: "SELF_ONLY", is_aigc: true });
     expect(await postInstagram("t", "42", { file, title: "My video" }, http, async () => {})).toBe("https://instagram.com/reel/x");
+  });
+});
+
+describe("posts say where they were made (owner's visibility plan, 2026-12-21)", () => {
+  it("starts the description with the signature and its link, in the language asked, once, unless turned off", () => {
+    expect(signedDescription({ description: "My first film" })).toBe("Made with BitPull Studio · bitpull.cloud/studio #BitPullStudio\n\nMy first film");
+    expect(signedDescription({})).toBe("Made with BitPull Studio · bitpull.cloud/studio #BitPullStudio");
+    expect(signedDescription({ description: "Il mio film", language: "it" })).toBe("Fatto con BitPull Studio · bitpull.cloud/studio #BitPullStudio\n\nIl mio film");
+    expect(signedDescription({ description: "Made with BitPull Studio · bitpull.cloud/studio — again" })).toBe("Made with BitPull Studio · bitpull.cloud/studio — again");
+    expect(signedDescription({ description: "Nothing added", signature: false })).toBe("Nothing added");
   });
 });

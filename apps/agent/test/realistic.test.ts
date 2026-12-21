@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import { hoursFor, renderPlaces, unpackFrames } from "../src/farrender.js";
 import { REALISTIC_SCRIPT, RENDERALL_SCRIPT } from "../src/farscripts.js";
-import { createFilm, filmStatus, makeVideo, makeVideos, readFilm, renderFilm, resumeFilms, saveFilm } from "../src/films.js";
+import { addMedia, createFilm, filmStatus, makeVideo, makeVideos, readFilm, renderFilm, resumeFilms, saveFilm } from "../src/films.js";
 import { PACKAGE } from "../src/kaggle.js";
 import { PIP, realisticChoices, realisticForTests, realisticRun, startRealistic } from "../src/realistic.js";
 import { planRender } from "../src/render.js";
@@ -17,6 +17,17 @@ let dir = "";
 let folder = "";
 let asked: any[] = [];
 let jobs: Record<string, { status: string; video?: string; cost?: number; error?: string }> = {};
+let uploads: { bytes: Buffer; type: string }[] = [];
+let stopped: string[] = [];
+/** Scenes that fail on Studio (by id), for the next runs. */
+let failing = new Set<string>();
+/** What Studio answers about a run: every scene done (5 credits each), except the failing ones. */
+function remakeView(id: string) {
+  const b = asked.find((x) => x.id === id);
+  const scenes = (b?.scenes ?? []).map((s: { id: string }) => (failing.has(s.id) ? { id: s.id, status: "failed", url: null, tries: 1, note: null, error: "busy" } : { id: s.id, status: "done", url: `https://v3.fal.media/${s.id}.mp4`, tries: 0, note: null, error: null }));
+  const bad = scenes.some((s: { status: string }) => s.status === "failed");
+  return { id, status: bad ? "failed" : "done", model: b?.model ?? "seed", cap: b?.max_credits ?? 0, estimate: 12, spent: 5 * scenes.filter((s: { status: string }) => s.status === "done").length, error: bad ? "busy" : null, scenes, done: 0, total: scenes.length };
+}
 const NONE = { hasNvidia: false, freeDiskBytes: 100e9 };
 const old = process.env.BITPULL_BLENDER;
 
@@ -26,9 +37,13 @@ function ctx(over: Record<string, unknown> = {}): AgentContext {
     client: {
       me: async () => ({ nodes: [], plan: "free" }), teams: async () => ({ teams: [] }), network: async () => ({ computersLending: 0 }), plans: async () => ({ plans: [] }),
       rentedTrainQuote: async () => ({ available: true, creditsPerHour: 30 }),
-      aiVideoOptions: async (b: { scenes: number[] }) => ({ models: [{ id: "seed", name: "Seedance", follows: true, resolution: "480p", ok: true, credits: 12, lengths: b.scenes.map(() => 4) }, { id: "short", name: "Short", follows: true, resolution: "480p", ok: false, why: "length", longest: 2 }] }),
-      aiVideo: async (b: unknown) => (asked.push(b), { id: `j${asked.length}`, status: "pending", estimate: 6 }),
-      aiVideoStatus: async (id: string) => jobs[id] ?? { status: "done", video: Buffer.from("CLIP").toString("base64"), cost: 5 },
+      // BitPull Studio (1.73.0): options as a range, files uploaded, one run per start, followed until done.
+      remakeOptions: async (b: { scenes: number[] }) => ({ models: [{ id: "seed", name: "Seedance", follows: true, resolution: "480p", ok: true, low: 10, credits: 12, lengths: b.scenes.map(() => 4) }, { id: "short", name: "Short", follows: true, resolution: "480p", ok: false, why: "length", longest: 2 }] }),
+      studioPutFile: async (bytes: Buffer, type: string) => (uploads.push({ bytes, type }), `upload:00000000-0000-4000-8000-${String(uploads.length).padStart(12, "0")}/0`),
+      remakeStart: async (b: any) => (asked.push(b), remakeView(b.id)),
+      remakeState: async (id: string) => remakeView(id),
+      remakeStop: async (id: string) => (stopped.push(id), remakeView(id)),
+      studioDownload: async () => Buffer.from("CLIP"),
       ...over,
     },
   } as never;
@@ -46,6 +61,9 @@ beforeEach(async () => {
   realisticForTests(10);
   asked = [];
   jobs = {};
+  uploads = [];
+  stopped = [];
+  failing = new Set();
   dir = realpathSync(mkdtempSync(join(tmpdir(), "bp-real-")));
   process.env.BITPULL_VIDEOS_DIR = join(dir, "videos");
   process.env.BITPULL_MEDIA_DIR = join(dir, "media");
@@ -61,6 +79,7 @@ if (process.argv.includes("--python-expr")) {
 }
 const a = JSON.parse(last.startsWith("{") ? last : fs.readFileSync(last, "utf8"));
 if (a.pictures) { for (const [, out] of a.pictures) fs.writeFileSync(out, "SMALL"); process.exit(0); }
+if (a.voices) { if (a.voices.some((v) => v.frame <= a.frames && v.frame > -48)) fs.writeFileSync(a.out, JSON.stringify(a)); process.exit(0); }
 if (a.movie) for (let i = 1; i <= a.frames; i++) fs.writeFileSync(path.join(a.out, "frame_" + String(i).padStart(4, "0") + ".jpg"), "R");
 else fs.writeFileSync(a.out, JSON.stringify(a));
 `);
@@ -104,18 +123,24 @@ describe("make it realistic", () => {
     await expect(startRealistic(ctx(), folder, { model: "seed" }, NONE)).rejects.toThrow("realistic_needs_render");
   });
 
-  it("makes every scene following its render, as many frames as it had, beside the first video", async () => {
+  it("makes every scene on BitPull Studio following its render, as many frames as it had, beside the first video", async () => {
     await makeVideo(folder, { look: "render" });
     await startRealistic(ctx(), folder, { model: "seed", note: "at sunset" }, NONE);
     await expect(startRealistic(ctx(), folder, { model: "seed" }, NONE)).rejects.toThrow("realistic_running");
     const r = await ended();
     expect(r).toMatchObject({ state: "done", spent: 10 });
-    expect(asked).toHaveLength(2);
-    expect(asked[0]).toMatchObject({ model: "seed", seconds: 4, resolution: "480p" });
-    expect(asked[0].prompt).toContain("at sunset");
-    expect(asked[0].firstFrame).toBeUndefined();
-    // The clip sent is as long as the video asked, the last picture held.
-    expect(JSON.parse(Buffer.from(asked[0].clip.split(",")[1], "base64").toString()).total).toBe(4 * (await readFilm(folder)).format.fps);
+    // One run on Studio for the whole video, with the most approved, each scene with its clip and three moments.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ model: "seed", resolution: "480p", aspect: "16:9", max_credits: 12 });
+    expect(asked[0].scenes).toHaveLength(2);
+    expect(asked[0].scenes[0]).toMatchObject({ id: "s1", seconds: 1 });
+    expect(asked[0].scenes[0].stills).toHaveLength(3);
+    expect(asked[0].scenes[0].video).toMatch(/^upload:/);
+    expect(asked[0].scenes[0].prompt).toContain("at sunset");
+    // The clip sent is as long as the model makes, the last picture held.
+    const clips = uploads.filter((u) => u.type === "video/mp4");
+    expect(clips).toHaveLength(2);
+    expect(JSON.parse(clips[0]!.bytes.toString()).total).toBe(4 * (await readFilm(folder)).format.fps);
     expect(readdirSync(join(folder, "shots", "s1-realistic"))).toHaveLength(24);
     const st = await filmStatus(folder);
     expect(st.video).toMatch(/cat\.mp4$/);
@@ -124,20 +149,55 @@ describe("make it realistic", () => {
     expect(JSON.parse(readFileSync(st.video!, "utf8")).shots[0]).toContain("s1-render");
   });
 
-  it("stopped halfway: what is ready stays and a clip already being made is not paid twice", async () => {
-    jobs.j2 = { status: "failed", error: "busy" };
+  it("a scene where the film's voice is heard is sent with that voice, cut to the scene, so the lips follow it", async () => {
+    const voice = await addMedia(ctx(), { data: `data:audio/mpeg;base64,${Buffer.from("mp3").toString("base64")}`, fileName: "line.mp3" }, { chosenByPerson: true });
+    const film = await readFilm(folder);
+    // Each scene lasts 1 second: the line starts 0.25 s into the second scene.
+    film.sounds.push({ mediaId: voice.id, role: "voice", startSec: 1.25, volume: 1 });
+    await saveFilm(folder, film);
+    const c = await realisticChoices(ctx({ remakeOptions: async (b: any) => (asked.push({ options: b }), { models: [{ id: "seed", name: "S", follows: true, resolution: "480p", ok: true, low: 10, credits: 12, lengths: b.scenes.map(() => 4) }] }) }), folder, NONE);
+    expect(c.paid[0]).toMatchObject({ id: "seed" });
+    expect(asked[0].options.voices).toEqual([false, true]);
+    asked = [];
+    await startRealistic(ctx(), folder, { model: "seed" }, NONE);
+    expect((await ended()).state).toBe("done");
+    const [s1, s2] = asked[0].scenes;
+    expect(s1.voice).toBeUndefined();
+    expect(s2.voice).toMatch(/^upload:/);
+    // The voice of the second scene: 24 frames long, the line placed at its frame 7 (0.25 s at 24 fps, from 1).
+    const wav = JSON.parse(uploads.find((u) => u.type === "audio/wav")!.bytes.toString());
+    expect(wav.frames).toBe(24);
+    expect(wav.voices[0].frame).toBeCloseTo(7, 5);
+  });
+
+  it("makes one scene at a time, with the scenes already made as references for the same people", async () => {
+    await startRealistic(ctx(), folder, { model: "seed", shots: ["s1"] }, NONE);
+    expect((await ended()).state).toBe("done");
+    expect(asked[0].scenes.map((x: { id: string }) => x.id)).toEqual(["s1"]);
+    expect(asked[0].references).toHaveLength(0);
+    // The second scene alone: the first one, already realistic, goes with it as a reference.
+    await startRealistic(ctx(), folder, { model: "seed", shots: ["s2"] }, NONE);
+    expect((await ended()).state).toBe("done");
+    expect(asked[1].scenes.map((x: { id: string }) => x.id)).toEqual(["s2"]);
+    expect(asked[1].references).toHaveLength(1);
+    expect(readdirSync(join(folder, "shots", "s2-realistic"))).toHaveLength(24);
+  });
+
+  it("a scene that fails: what is ready stays, the next start asks only the rest; never twice; stop stops it on Studio", async () => {
+    failing.add("s2");
     await startRealistic(ctx(), folder, { model: "seed" }, NONE);
     expect(await ended()).toMatchObject({ state: "failed", error: expect.stringContaining("realistic_failed") });
-    const before = asked.length;
+    expect(readdirSync(join(folder, "shots", "s1-realistic"))).toHaveLength(24);
+    failing.clear();
     await startRealistic(ctx(), folder, { model: "seed" }, NONE);
     expect((await ended()).state).toBe("done");
     // Only the scene that failed was asked again.
-    expect(asked.length - before).toBe(1);
+    expect(asked.at(-1).scenes.map((x: { id: string }) => x.id)).toEqual(["s2"]);
     await expect(startRealistic(ctx(), folder, { model: "short" }, NONE)).rejects.toThrow("realistic_too_long");
     // Not enough credits for every scene: none is started.
     const asks = asked.length;
-    const poor = ctx({ aiVideoOptions: async () => ({ usable: 7, models: [{ id: "seed", name: "S", follows: true, resolution: "480p", ok: true, credits: 12, lengths: [4, 4] }] }) });
-    await expect(startRealistic(poor, folder, { model: "seed" }, NONE)).rejects.toThrow("realistic_credits");
+    const poor = ctx({ remakeOptions: async () => ({ usable: 7, models: [{ id: "seed", name: "S", follows: true, resolution: "480p", ok: true, low: 10, credits: 12, lengths: [4, 4] }] }) });
+    await expect(startRealistic(poor, folder, { model: "seed", shots: ["s1", "s2"] }, NONE)).rejects.toThrow("realistic_credits");
     expect(asked).toHaveLength(asks);
     // Two starts at the same moment: one run.
     const both = await Promise.allSettled([startRealistic(ctx(), folder, { model: "seed" }, NONE), startRealistic(ctx(), folder, { model: "seed" }, NONE)]);
@@ -158,6 +218,8 @@ function machine(make: (asked: { ranges: [number, number][] }[]) => [number, num
     for (const [n, f] of files) {
       mkdirSync(join(src, String(n)), { recursive: true });
       writeFileSync(join(src, String(n), `frame_${String(f).padStart(4, "0")}.png`), "NEW");
+      // Dated by the far machine's clock, behind ours: kept frames must still count as new (2026-12-21, CI).
+      utimesSync(join(src, String(n), `frame_${String(f).padStart(4, "0")}.png`), new Date("2001-01-01"), new Date("2001-01-01"));
     }
     execFileSync("tar", ["-cf", join(src, "frames.tar"), "-C", src, ...new Set(files.map(([n]) => String(n)))]);
     return readFileSync(join(src, "frames.tar")).toString("base64");

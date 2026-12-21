@@ -40,3 +40,26 @@ export function markPng(png: Buffer): Buffer {
   return Buffer.concat([png.subarray(0, ihdrEnd), itxt, text, png.subarray(ihdrEnd)]);
 }
 
+
+/**
+ * The signature of what BitPull Studio makes (owner's visibility plan, 2026-12-21), in the 12 languages: the name
+ * always with the address, because another "Bitpull" exists. One system with the AI mark above: the MP4's metadata
+ * says both "AI-generated" and "made with BitPull Studio"; posts and films carry this line.
+ */
+export const STUDIO_SIGNATURE: Record<string, string> = {
+  en: "Made with BitPull Studio · bitpull.cloud/studio",
+  zh: "由 BitPull Studio 制作 · bitpull.cloud/studio",
+  hi: "BitPull Studio से बनाया गया · bitpull.cloud/studio",
+  es: "Hecho con BitPull Studio · bitpull.cloud/studio",
+  ar: "صُنع باستخدام BitPull Studio · bitpull.cloud/studio",
+  fr: "Fait avec BitPull Studio · bitpull.cloud/studio",
+  bn: "BitPull Studio দিয়ে তৈরি · bitpull.cloud/studio",
+  pt: "Feito com BitPull Studio · bitpull.cloud/studio",
+  ru: "Сделано в BitPull Studio · bitpull.cloud/studio",
+  id: "Dibuat dengan BitPull Studio · bitpull.cloud/studio",
+  de: "Erstellt mit BitPull Studio · bitpull.cloud/studio",
+  it: "Fatto con BitPull Studio · bitpull.cloud/studio",
+};
+export const STUDIO_HASHTAG = "#BitPullStudio";
+/** The line under a post: the signature in its language and the hashtag. */
+export const signatureLine = (lang?: string) => `${STUDIO_SIGNATURE[lang ?? ""] ?? STUDIO_SIGNATURE.en} ${STUDIO_HASHTAG}`;

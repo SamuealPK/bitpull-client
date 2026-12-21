@@ -205,7 +205,10 @@ export async function unpackFrames(tar: string, into: string[]): Promise<number[
   if (list.some((f) => !/^\d{1,3}\/frame_\d+\.[a-z0-9]{2,4}$/i.test(f))) throw new ToolError("The frames came back with unexpected names.");
   const tmp = join(tar, "..", "unpacked");
   await mkdir(tmp, { recursive: true });
-  await exec("tar", ["-xf", tar, "-C", tmp], { maxBuffer: 64 * 1024 * 1024 });
+  // -m: each frame dated when it arrived, not when the archive says (2026-12-21: the far machine's clock, rounded to
+  // the second, made frames look older than the scene, and "render only the missing ones" made them all again; it
+  // also made CI fail).
+  await exec("tar", ["-xmf", tar, "-C", tmp], { maxBuffer: 64 * 1024 * 1024 });
   const counts: number[] = [];
   for (const [n, dest] of into.entries()) {
     const from = join(tmp, String(n));

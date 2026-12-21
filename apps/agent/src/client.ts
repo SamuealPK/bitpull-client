@@ -1,6 +1,9 @@
 import type { DomainState, GpuClass, GroupModel, SiteVersion } from "@bitpull/core";
 import type { Manifest, SignedRelease } from "@bitpull/core";
 
+/** A "Make it realistic" run on BitPull Studio, as the server says it is going. */
+export interface RemakeView { id: string; status: string; model: string; cap: number; estimate: number; spent?: number; error: string | null; scenes: { id: string; status: string; url: string | null; tries: number; note: string | null; error: string | null }[]; done: number; total: number }
+
 export interface AiModel {
   id: string;
   name: string;
@@ -906,6 +909,39 @@ export class CoordinatorClient {
   /** The video models to choose from for scenes of these lengths, with the whole price (1.68.0). */
   aiVideoOptions(body: { scenes: number[]; resolution?: "480p" | "720p" | "1080p" }) {
     return this.call<{ usable?: number; models: { id: string; name: string; follows: boolean; resolution: string; ok: boolean; credits?: number; lengths?: number[]; why?: string; longest?: number | null }[] }>("POST", "/v1/ai/video/options", body);
+  }
+  // ---- "Make it realistic" through BitPull Studio (1.73.0): each scene made again by a Studio model and checked ----
+  /** A file for Studio (a scene's clip, a frame, a reference picture): uploaded straight to the store, its reference back. */
+  async studioPutFile(bytes: Buffer, type: string) {
+    const r = await this.call<{ ref: string; url: string }>("POST", "/v1/studio/upload", { bytes: bytes.length });
+    const put = await fetch(r.url, { method: "PUT", body: new Uint8Array(bytes), headers: { "content-type": type, "content-length": String(bytes.length) }, signal: AbortSignal.timeout(600_000) });
+    if (!put.ok) throw new Error(`studio_upload_failed: ${put.status}`);
+    return r.ref;
+  }
+  /** A finished file of Studio (https), downloaded. */
+  async studioDownload(url: string) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(600_000) });
+    if (!res.ok) throw new Error(`studio_download_failed: ${res.status}`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+  /** One of BitPull Studio's tools, the same as the remote connector's (bitpull.cloud/mcp): voices, prices… */
+  studioTool<T = Record<string, unknown>>(name: string, args: Record<string, unknown> = {}) {
+    return this.call<{ result?: T; error?: string; message?: string }>("POST", "/v1/studio/ai-tools/call", { name, arguments: args }, 120_000).then((r) => {
+      if (r.error) throw new Error(`${r.error}: ${r.message ?? ""}`);
+      return r.result as T;
+    });
+  }
+  remakeOptions(body: { scenes: number[]; resolution: "480p" | "720p" | "1080p" | "4k"; aspect: string; references?: number; voices?: boolean[] }) {
+    return this.call<{ usable?: number; models: { id: string; name: string; follows: boolean; ok: boolean; credits?: number; low?: number; lengths?: number[]; resolution?: string; why?: string; longest?: number | null }[] }>("POST", "/v1/studio/remake/options", body, 60_000);
+  }
+  remakeStart(body: { id: string; model: string; resolution: string; aspect: string; references: string[]; scenes: { id: string; seconds: number; video?: string; stills: string[]; prompt: string; voice?: string }[]; max_credits: number }) {
+    return this.call<RemakeView>("POST", "/v1/studio/remake", body, 120_000);
+  }
+  remakeState(id: string) {
+    return this.call<RemakeView>("GET", `/v1/studio/remake/${encodeURIComponent(id)}`, undefined, 120_000);
+  }
+  remakeStop(id: string) {
+    return this.call<RemakeView>("POST", `/v1/studio/remake/${encodeURIComponent(id)}/stop`, {});
   }
   aiVideoStatus(id: string) {
     return this.call<{ id: string; status: string; progress?: number | null; cost?: number; video?: string; error?: string }>("GET", `/v1/ai/video/${encodeURIComponent(id)}`, undefined, 360_000);

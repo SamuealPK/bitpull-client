@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { signatureLine, STUDIO_SIGNATURE } from "@bitpull/core";
 import { ToolError, type AgentContext } from "./tools.js";
 
 /**
@@ -15,6 +16,20 @@ export interface PostInput {
   description?: string;
   /** public, unlisted (YouTube), private. TikTok uses what the account allows (private until TikTok approves BitPull's app). */
   privacy?: "public" | "unlisted" | "private";
+  /** "Made with BitPull Studio · bitpull.cloud/studio #BitPullStudio" at the start of the description (default true; the person may turn it off). */
+  signature?: boolean;
+  /** The signature's language (the 12 of the site; default English). */
+  language?: string;
+}
+
+/**
+ * The description as posted (owner's visibility plan, 2026-12-21): it starts with the signature line and its link,
+ * which search engines and AI assistants read (YouTube descriptions are public and indexed); once only.
+ */
+export function signedDescription(o: Pick<PostInput, "description" | "signature" | "language">): string {
+  const text = (o.description ?? "").trim();
+  if (o.signature === false || Object.values(STUDIO_SIGNATURE).some((s) => text.includes(s))) return text;
+  return text ? `${signatureLine(o.language)}\n\n${text}` : signatureLine(o.language);
 }
 
 const json = async (res: Response) => {
@@ -81,7 +96,8 @@ export async function postInstagram(token: string, igUser: string, o: PostInput,
   return String(link.permalink ?? `instagram:${pub.id}`);
 }
 
-export async function publishVideo(ctx: AgentContext, platform: Platform, o: PostInput) {
+export async function publishVideo(ctx: AgentContext, platform: Platform, input: PostInput) {
+  const o = { ...input, description: signedDescription(input) };
   const t = await ctx.client.socialToken(platform);
   if (platform === "youtube") return { url: await postYouTube(t.token, o) };
   if (platform === "tiktok") return { url: await postTikTok(t.token, o) };

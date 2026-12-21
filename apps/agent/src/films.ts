@@ -16,7 +16,7 @@ import { markFile } from "./aimark.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
 import { promisify } from "node:util";
@@ -77,7 +77,8 @@ export interface FilmFile {
   brief: string;
   /** Pictures and videos to follow; with `shot`, only for that scene (2026-12-16). */
   references: FilmReference[];
-  sounds: { mediaId: string; role: SoundRole; startSec: number; volume: number; note?: string }[];
+  /** With `original`: the voice made again with BitPull Studio (1.73.0), the first one kept to be put back. */
+  sounds: { mediaId: string; role: SoundRole; startSec: number; volume: number; note?: string; original?: string }[];
   /** Picture and length the person asked for. */
   format: { width: number; height: number; fps: number; seconds: number };
   /** Written by the AI as it builds the film (make-film skill): one Blender scene per shot. */
@@ -269,7 +270,16 @@ export async function withLibraryIds(film: FilmFile): Promise<FilmFile> {
 
 export async function saveFilm(folder: string, film: FilmFile) {
   film.updated = new Date().toISOString();
-  await writeFile(join(folder, "film.json"), JSON.stringify(film, null, 2));
+  // Written whole, then put in place (2026-12-21): a reader at the same moment (the status, the panel) found it empty
+  // and said "not a BitPull video".
+  const tmp = join(folder, `.film.json.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`);
+  await writeFile(tmp, JSON.stringify(film, null, 2));
+  try {
+    await rename(tmp, join(folder, "film.json"));
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 /** One change at a time: two scenes that end together must not write over each other (2026-12-16). */

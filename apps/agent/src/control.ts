@@ -123,6 +123,12 @@ const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.arr
 const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(RENDER_PLACES).optional() }).strict();
 import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
+/** What may be asked of the video's sound (realaudio.ts). */
+const AudioAskSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("voice"), index: z.number().int().min(0).max(999), text: z.string().min(1).max(5000), voice: z.string().min(1).max(120), language: z.string().max(10).optional(), emotion: z.string().max(30).optional(), speed: z.number().min(0.5).max(2).optional(), model: z.string().max(80).optional() }),
+  z.object({ kind: z.enum(["music", "sound"]), prompt: z.string().min(1).max(2000), seconds: z.number().min(1).max(300), startSec: z.number().min(0).max(36_000), volume: z.number().min(0).max(4).optional(), model: z.string().max(80).optional() }),
+]);
+
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
 declare const __BITPULL_UI__: string | undefined;
 declare const __BITPULL_VERSION__: string | undefined;
@@ -1636,6 +1642,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return startRealistic(ctx, await filmFolder(ctx, o.folder), o, await labMachine());
     },
     "POST /api/video/realistic/choices": async (b) => (await import("./realistic.js")).realisticChoices(ctx, await filmFolder(ctx, String(b.folder ?? "")), await labMachine()),
+    // The video's sound with BitPull Studio (realaudio.ts, 1.73.0): list, price, make, put back, take away.
+    "POST /api/video/audio": async (b) => (await import("./realaudio.js")).audioList(await filmFolder(ctx, String(b.folder ?? ""))),
+    "POST /api/video/audio/voices": async (b) => ctx.client.studioTool<{ system: { id: string; lang: string; sex: string; age: string; style?: string }[]; bitpull: { id: string; name?: string }[]; own: { id: string; name: string }[] }>("studio_voices", typeof b.language === "string" && b.language ? { language: b.language.slice(0, 10) } : {}),
+    "POST /api/video/audio/quote": async (b) => (await import("./realaudio.js")).audioQuote(ctx, await filmFolder(ctx, String(b.folder ?? "")), AudioAskSchema.parse(b.ask)),
+    "POST /api/video/audio/make": async (b) => {
+      const { audioMake } = await import("./realaudio.js");
+      const max = z.number().positive().parse(b.maxCredits);
+      return audioMake(ctx, await filmFolder(ctx, String(b.folder ?? "")), { ...AudioAskSchema.parse(b.ask), maxCredits: max });
+    },
+    "POST /api/video/audio/undo": async (b) => (await import("./realaudio.js")).audioUndo(await filmFolder(ctx, String(b.folder ?? "")), z.number().int().min(0).parse(b.index)),
+    "POST /api/video/audio/remove": async (b) => (await import("./realaudio.js")).audioRemove(await filmFolder(ctx, String(b.folder ?? "")), z.number().int().min(0).parse(b.index)),
     "POST /api/video/realistic/stop": async (b) => ({ stopped: await (await import("./realistic.js")).stopRealistic(ctx, await filmFolder(ctx, String(b.folder ?? ""))) }),
     // Where a video can be rendered now (2026-12-16): own computers, a group, the community, Kaggle, a rented GPU.
     "POST /api/video/cost": async (b) => renderCost(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.enum(["auto", "rented"]).parse(b.placement)),
@@ -1649,7 +1666,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const platform = String(b.platform ?? "");
       if (platform !== "tiktok" && platform !== "instagram" && platform !== "youtube") throw new ToolError("invalid_request");
       const { publishVideo } = await import("./socialpublish.js");
-      return publishVideo(ctx, platform, { file: join(folder, film.video), title: String(b.title ?? film.title).slice(0, 100), description: typeof b.description === "string" ? b.description.slice(0, 4000) : undefined, privacy: b.privacy === "public" || b.privacy === "unlisted" ? b.privacy : "private" });
+      return publishVideo(ctx, platform, { file: join(folder, film.video), title: String(b.title ?? film.title).slice(0, 100), description: typeof b.description === "string" ? b.description.slice(0, 4000) : undefined, privacy: b.privacy === "public" || b.privacy === "unlisted" ? b.privacy : "private", signature: b.signature !== false, language: typeof b.language === "string" ? b.language.slice(0, 5) : undefined });
     },
     "GET /api/social": async () => ctx.client.socialAccounts(),
     // A model that learns the project's code (private LoRA, 2026-12-11): trained on this computer only.
