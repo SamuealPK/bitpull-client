@@ -6,6 +6,7 @@ import { cpus, platform, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { decryptJson, encryptJson, GPU_CLASSES_VERSION, gpuCovers, gpuRank, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
+import { fastEnough } from "./modelspeed.js";
 import { aiLimitReached, recordAiUsage, runAiTask, type AiJob } from "./aitasks.js";
 import type { Capacity, ClaimedJob } from "./client.js";
 import { bitpullHome, type LendingRules } from "./config.js";
@@ -209,7 +210,7 @@ export async function ollamaModels(ollamaUrl: string): Promise<string[]> {
 /** Memory left to Docker's own virtual machine, beside the job. */
 const DOCKER_MEMORY_MARGIN_MB = 384;
 
-export async function detectCapacity(rules: LendingRules, ollamaUrl: string, sandbox: Sandbox | null): Promise<Capacity> {
+export async function detectCapacity(rules: LendingRules, ollamaUrl: string, sandbox: Sandbox | null, anySpeed = false): Promise<Capacity> {
   // What jobs can really get: never more than Docker's virtual machine has (2026-12-08: 2 GB on a Windows PC while
   // BitPull offered 6, and every render was killed while saving its image).
   const dockerMb = rules.containers && sandbox?.cli === "docker" ? await dockerMemoryMb() : null;
@@ -219,7 +220,13 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   const serving = rules.serveModels && !(await aiLimitReached(rules.aiLimits));
   // CLM (decisions, 2026-12-12) is lent like any open model once it is on this computer.
   const clm = await import("./clm.js").then((c) => (c.clmInstalled() ? [c.CLM_MODEL] : [])).catch(() => [] as string[]);
-  const installed = serving ? [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models()), ...clm].filter(isShareable) : [];
+  const here = [...(await ollamaModels(ollamaUrl)), ...(await lemonade.models()), ...clm].filter(isShareable);
+  // Models of the Models tab are lent only when their owner chose it (and their licence allows it), 2026-12-12; the
+  // others only when they write fast enough for who waits (2026-12-22). What is not lent stays usable by its owner.
+  const hidden = serving ? await import("./modellab.js").then(({ notLent }) => notLent()).catch(() => new Set<string>()) : new Set<string>();
+  const allowed = serving ? here.filter((m) => !hidden.has(m) && (!rules.models.length || rules.models.includes(m))) : [];
+  // A company's computer answers its own people only: how fast is their choice.
+  const lent = anySpeed ? allowed : await fastEnough(allowed, ollamaUrl);
   const free = await freeDiskBytes();
   const room = free === null ? 0 : Math.max(0, Math.floor((free - MIN_FREE_DISK_BYTES) / 1024 / 1024));
   const limits = { rules: rules.maxMemoryMb, share: Math.floor((totalmem() / 1024 / 1024) * LENDABLE_MEMORY_SHARE), docker: dockerMb ? Math.max(0, dockerMb - DOCKER_MEMORY_MARGIN_MB) : Number.POSITIVE_INFINITY };
@@ -235,8 +242,8 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     diskMb: rules.maxDiskGb ? Math.min(rules.maxDiskGb * 1024, room) : room,
     gpu: rules.gpu,
     gpuClasses: GPU_CLASSES_VERSION,
-    // Models of the Models tab are lent only when their owner chose it (and their licence allows it), 2026-12-12.
-    models: await import("./modellab.js").then(({ notLent }) => notLent()).then((hidden) => (rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed).filter((m) => !hidden.has(m))).catch(() => (rules.models.length ? installed.filter((m) => rules.models.includes(m)) : installed)),
+    models: lent,
+    ownModels: here.filter((m) => !lent.includes(m)),
     // Docker that does not answer now (stopped, asleep) offers no containers, whatever the sandbox check said hours
     // ago: a computer must never take a part it cannot run (second video test, 2026-12-09).
     // A GPU BitPull rents for training runs its jobs itself (runTrainerHere), without Docker.

@@ -138,6 +138,11 @@ const APP_VERSION = typeof __BITPULL_VERSION__ === "string" ? __BITPULL_VERSION_
 const inDesktopApp = () => /bitpull-agent(\.exe)?$/i.test(process.execPath);
 
 /** "0.1.10" > "0.1.9" */
+const stretchOf = (ctx: AgentContext) => {
+  if (!ctx.stretch) throw new ToolError("app_not_running");
+  return ctx.stretch;
+};
+
 export { newerVersion };
 
 export const UI_LANGUAGES = ["en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "ru", "id", "de", "it"];
@@ -1724,6 +1729,20 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const { installedWithWeights, weightsOf } = await import("./unfilter.js");
       return { models: (await lab.labModels()).map((m) => ({ ...m, lendable: lab.lendable(m.license), canUnfilter: !!weightsOf(m) && !m.versions.find((v) => v.n === m.current)?.unfiltered })), unfilterAccepted: !!ctx.config.unfilterAccepted, tasks: lab.labTasks(), installed: await installedWithWeights(ctx.config.ollamaUrl).catch(() => []), soup: lab.SOUP_VERSION, hfToken: !!(await lab.hfToken()) };
     },
+    // Every model on this computer and its complete removal; BitPull Stretch (2026-12-22).
+    "GET /api/models/stored": async () => (await import("./modelstore.js")).storedModels(ctx),
+    "POST /api/models/remove": async (b) => (await import("./modelstore.js")).removeModel(ctx, String(b.key ?? "")),
+    "GET /api/stretch": async () => stretchOf(ctx).list(),
+    "POST /api/stretch/start": async (b) => stretchOf(ctx).start(String(b.model ?? ""), b.accept === true),
+    "POST /api/stretch/stop": async () => {
+      stretchOf(ctx).stop();
+      return stretchOf(ctx).state();
+    },
+    "POST /api/stretch/lend": async (b) => {
+      ctx.config.stretchLend = b.on === true;
+      await ctx.save();
+      return { lend: ctx.config.stretchLend };
+    },
     "POST /api/lab/search": async (b) => ({ models: await (await import("./modellab.js")).searchModels(String(b.q ?? "").slice(0, 100)) }),
     "POST /api/lab/files": async (b) => (await import("./modellab.js")).modelFiles(String(b.repo ?? "")),
     "POST /api/lab/download": async (b) => (await import("./modellab.js")).downloadModel({ ollamaUrl: ctx.config.ollamaUrl, repo: String(b.repo ?? ""), file: String(b.file ?? ""), name: typeof b.name === "string" ? b.name : undefined, scope: b.scope === "group" ? "group" : "me", accept: b.accept === true }),
@@ -2407,7 +2426,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       }
       if (req.method === "POST" && url.pathname === "/api/chat/stream") {
         const body = (await readJson(req, 40_000_000)) as { model?: string };
-        if (!isCompanyModel(body.model) && !ctx.groups?.canStream(String(body.model ?? ""))) return send(res, 409, { error: "not_streaming_here" });
+        if (!isCompanyModel(body.model) && !ctx.groups?.canStream(String(body.model ?? "")) && !ctx.stretch?.canStream(String(body.model ?? ""))) return send(res, 409, { error: "not_streaming_here" });
         const stop = new AbortController();
         const keep = keepTurn(body);
         if (keep?.turn) chatTurns.set(keep.turn, stop);

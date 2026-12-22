@@ -631,6 +631,8 @@ export async function removeVersion(o: { ollamaUrl: string; id: string; n: numbe
   if (!m || !v) throw new ToolError("lab_model_not_found");
   if (v.status === "running") throw new ToolError("lab_busy");
   if (m.current === o.n && m.versions.length > 1) throw new ToolError("lab_current_version");
+  // The name Hugging Face's download had: the same files, which would stay on the disk (2026-12-22).
+  if (v.kind === "download" && m.file) await ollamaDelete(o.ollamaUrl, `hf.co/${m.repo}:${quantOf(m.file) ?? "latest"}`, http);
   if (v.ollama) await ollamaDelete(o.ollamaUrl, v.ollama, http);
   await rm(join(root(), m.id, `v${o.n}`), { recursive: true, force: true });
   m.versions = m.versions.filter((x) => x.n !== o.n);

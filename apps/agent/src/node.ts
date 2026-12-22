@@ -11,12 +11,13 @@ import { setUpVoice } from "./voice.js";
 import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import { join } from "node:path";
-import { groupModel, MANIFEST_FILE, validateManifest } from "@bitpull/core";
+import { groupModel, isStretchModel, MANIFEST_FILE, validateManifest } from "@bitpull/core";
 import { cachedRepos, syncCache } from "./cache.js";
 import type { PublishedRepo } from "./config.js";
 import { startFileServer } from "./fileserver.js";
 import { startRelayClient } from "./relayclient.js";
 import { groupEngine } from "./aitasks.js";
+import { StretchManager, type StretchOptions } from "./stretch.js";
 import { GroupManager, type GroupOptions } from "./group.js";
 import { lemonade } from "./lemonade.js";
 import { selectSandbox } from "./sandbox.js";
@@ -62,7 +63,7 @@ export async function republishIfChanged(ctx: AgentContext): Promise<string[]> {
 }
 
 /** Starts everything this computer does for the network. */
-export async function startNode(ctx: AgentContext, home: string, opts: { heartbeatMs?: number; workerPollMs?: number; bindHost?: string; groups?: GroupOptions; voiceSetup?: boolean } = {}): Promise<RunningNode> {
+export async function startNode(ctx: AgentContext, home: string, opts: { heartbeatMs?: number; workerPollMs?: number; bindHost?: string; groups?: GroupOptions; stretch?: StretchOptions; voiceSetup?: boolean } = {}): Promise<RunningNode> {
   if (!ctx.config.token) throw new Error('Not logged in on this computer. Run "bitpull login --device" and approve the code on the website (or open the BitPull app and log in there).');
   let cache: PublishedRepo[] = await cachedRepos(home);
   const servedRepos = () => [...ctx.config.repos, ...cache];
@@ -92,8 +93,15 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     }, 4000);
   }, opts.groups);
   ctx.groups = groups;
-  groupEngine.chat = (spec, signal) => groups.chat(spec, signal);
-  groupEngine.stream = (spec, signal, onText) => groups.stream({ model: spec.model, messages: spec.messages ?? [], maxTokens: spec.maxTokens, temperature: spec.temperature }, signal, onText);
+  const stretch = new StretchManager(ctx, () => {
+    reportSoon ??= setTimeout(() => {
+      reportSoon = null;
+      void heartbeat(ctx).catch(() => undefined);
+    }, 4000);
+  }, opts.stretch);
+  ctx.stretch = stretch;
+  groupEngine.chat = (spec, signal) => (isStretchModel(spec.model) ? stretch.chat(spec, signal) : groups.chat(spec, signal));
+  groupEngine.stream = (spec, signal, onText) => (isStretchModel(spec.model) ? stretch : groups).stream({ model: spec.model, messages: spec.messages ?? [], maxTokens: spec.maxTokens, temperature: spec.temperature }, signal, onText);
   // A computer of a company (2026-12-17) works for its people only: no lending rules, no jobs but questions to models.
   const company = !!ctx.config.companyComputer;
   const atOnce = slots.then((n) => (company ? companySlots(n) : n));
@@ -109,7 +117,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     return { ...base, ...(now.ok ? { office: await officeOffer(ctx.config) } : { officeWhy: now.why }) };
   };
   const lendable = async () => {
-    if (company) return { ...(await detectCapacity({ ...ctx.config.lending, enabled: true, containers: false, serveModels: true, models: [], aiLimits: DEFAULT_LENDING.aiLimits, maxMemoryMb: Number.MAX_SAFE_INTEGER }, ctx.config.ollamaUrl, null)), containers: false, ownOnly: true, slots: await atOnce };
+    if (company) return { ...(await detectCapacity({ ...ctx.config.lending, enabled: true, containers: false, serveModels: true, models: [], aiLimits: DEFAULT_LENDING.aiLimits, maxMemoryMb: Number.MAX_SAFE_INTEGER }, ctx.config.ollamaUrl, null, true)), containers: false, ownOnly: true, slots: await atOnce };
     const allowed = await lendingAllowed(ctx.config.lending);
     if (!allowed.ok && !allowed.own) return null;
     const capacity = await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, await sandbox());
@@ -118,7 +126,12 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
 
   ctx.capacity = async () => {
     const capacity = await withOffice();
-    return capacity ? { ...capacity, privateModels: groups.readyModels() } : capacity;
+    if (!capacity) return capacity;
+    const ready = groups.readyModels();
+    // BitPull Stretch: always its owner's; lent while it runs, when it is fast enough.
+    const lent = company || !ctx.config.lending.serveModels || !capacity.models ? [] : await stretch.lent();
+    const own = [...(capacity.ownModels ?? []), ...stretch.installed().filter((m) => !lent.includes(m))];
+    return { ...capacity, models: [...capacity.models, ...lent], ownModels: own.slice(0, 100), privateModels: ready };
   };
 
   let server: Server | null = null;
@@ -237,6 +250,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
       lemonade.stop();
       managedOllama.stop();
       groups.stop();
+      stretch.stop();
       if (reportSoon) clearTimeout(reportSoon);
       await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
     },

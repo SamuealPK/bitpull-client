@@ -116,6 +116,8 @@ export interface Capacity {
   models: string[];
   /** Only its owner's jobs may use these, such as a group of the owner's computers. */
   privateModels?: string[];
+  /** Models on this computer that are not lent (too slow, or their owner's choice): only its owner's questions. */
+  ownModels?: string[];
   /** What this computer gives its colleagues now, or why not (the office's power, 2026-12-17). */
   office?: { cpus: number; memoryMb: number; communityContainers?: boolean; platforms?: Capacity["platforms"] };
   officeWhy?: string;
@@ -628,7 +630,7 @@ export class CoordinatorClient {
 
   /** Hours lent by all the person's computers and the next goal (2026-12-11). */
   lendingGoal() {
-    return this.call<{ hours: number; goalHours: number; credits: number; reached: number }>("GET", "/v1/lending-goal");
+    return this.call<{ hours: number; goalHours: number; credits: number; reached: number; work?: number; goalWork?: number; workFrom?: string; workNeeded?: boolean }>("GET", "/v1/lending-goal");
   }
 
   /** "Ready by" of a group's model, for the morning warm-up (null turns it off). */

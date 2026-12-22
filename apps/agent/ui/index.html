@@ -488,6 +488,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]):not([type=file]), select, textarea, [contenteditable="true"], [contenteditable=""] { font-size: 16px !important; }
   }
   
+  #lend-goal-work { margin-top: 8px; }
   #lend-goal .bar { height: 6px; border-radius: 3px; background: var(--line, #ddd); margin-top: 6px; overflow: hidden; }
   #lend-goal .bar > div { height: 100%; background: var(--accent, #0b6bcb); }
 </style>
@@ -763,7 +764,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <h2 data-i18n="lend.title"></h2>
     <p class="hint" data-i18n="lend.hint"></p>
     <div class="status" id="lend-score" hidden><strong data-i18n="score.title"></strong> <span id="lend-score-text"></span></div>
-    <div class="status" id="lend-goal" hidden><strong data-i18n="goal.title"></strong> <span id="lend-goal-text"></span><div class="bar"><div id="lend-goal-bar" style="width:0%"></div></div></div>
+    <div class="status" id="lend-goal" hidden><strong data-i18n="goal.title"></strong> <span id="lend-goal-text"></span><div class="bar"><div id="lend-goal-bar" style="width:0%"></div></div><div id="lend-goal-work" hidden><span id="lend-goal-work-text"></span><div class="bar"><div id="lend-goal-work-bar" style="width:0%"></div></div></div></div>
     <div class="stat" id="worker-state">–</div>
     <p class="hint" id="worker-detail"></p>
     <p class="status" id="worker-visible"></p>
@@ -1633,6 +1634,13 @@ async function renderGoal() {
     $("lend-goal-text").textContent = t("goal.text", { h: fmt(g.hours), goal: fmt(g.goalHours), n: g.credits });
     const prev = g.goalHours - 1000;
     $("lend-goal-bar").style.width = `${Math.max(2, Math.min(100, ((g.hours - prev) / 1000) * 100))}%`;
+    // The second condition (2026-12-22): work done for others and paid with bought credits, from its date.
+    $("lend-goal-work").hidden = !g.goalWork;
+    if (g.goalWork) {
+      const from = g.workNeeded ? "" : ` (${t("goal.from", { date: new Date(`${g.workFrom}T00:00:00Z`).toLocaleDateString(lang, { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }) })})`;
+      $("lend-goal-work-text").textContent = t("goal.work", { w: fmt(Math.min(g.work, g.goalWork)), goal: fmt(g.goalWork) }) + from;
+      $("lend-goal-work-bar").style.width = `${Math.max(2, Math.min(100, ((g.work - (g.goalWork - 1000)) / 1000) * 100))}%`;
+    }
   } catch {}
 }
 async function renderGroups(s) {

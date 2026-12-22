@@ -3,6 +3,7 @@ import { readToolCalls, type ToolDef } from "./aitasks.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { noteSpeed } from "./modelspeed.js";
 import { request } from "node:http";
 import net from "node:net";
 import { arch, freemem, platform } from "node:os";
@@ -81,7 +82,7 @@ async function listDevices(exe: string): Promise<Record<string, number>> {
     execFile(exe, ["--list-devices"], { cwd: dir, timeout: 30_000, windowsHide: true, env: { ...process.env, LD_LIBRARY_PATH: dir } }, (_err, stdout, stderr) => resolve(parseDevices(`${stdout}\n${stderr}`)));
   });
 }
-const modelDir = () => join(bitpullHome(), "group-models");
+export const modelDir = () => join(bitpullHome(), "group-models");
 
 export async function sha256File(file: string): Promise<string> {
   const h = createHash("sha256");
@@ -204,7 +205,7 @@ export async function findExe(dir: string, name: string): Promise<string | null>
   return null;
 }
 
-const exeName = (name: string) => (platform() === "win32" ? `${name}.exe` : name);
+export const exeName = (name: string) => (platform() === "win32" ? `${name}.exe` : name);
 
 const run = (cmd: string, args: string[]) =>
   new Promise<void>((resolve, reject) => {
@@ -268,7 +269,7 @@ export function chosenModel(o: Pick<GroupOrder, "model" | "custom">): GroupModel
 }
 
 /** Folder BitPull uses inside a folder the person chose. */
-const inChosenFolder = (folder: string) => join(folder, "bitpull-group-models");
+export const inChosenFolder = (folder: string) => join(folder, "bitpull-group-models");
 
 /**
  * The model file on the host, after checking there is room for it. A model already (even partly) in
@@ -296,7 +297,15 @@ export function cachedGroupModels(folders: string[] = []): string[] {
   ).map((m) => m.id);
 }
 
-export async function ensureModel(model: GroupModel, onProgress: (percent: number) => void, folders: string[] = [], free = freeDiskBytes): Promise<string> {
+/** Where a model's files are, or would be: the file, or the folder of a model in several parts, and what is left of a download. */
+export function groupFileOf(m: GroupModel, folders: string[] = []): string[] {
+  return [...folders.filter((f) => existsSync(f)).map(inChosenFolder), modelDir()].flatMap((root) => {
+    const p = m.files.length > 1 ? join(root, m.files[0]!.sha256) : join(root, `${m.files[0]!.sha256}.gguf`);
+    return m.files.length > 1 ? [p] : [p, `${p}.part`];
+  });
+}
+
+export async function ensureModel(model: GroupModel, onProgress: (percent: number) => void, folders: string[] = [], free = freeDiskBytes, signal?: AbortSignal): Promise<string> {
   const { files } = model;
   const roots = [...folders.filter((f) => existsSync(f)).map(inChosenFolder), modelDir()];
   // The engine finds the parts of a model by their names, so those stay as they are, in their own folder.
@@ -335,13 +344,13 @@ export async function ensureModel(model: GroupModel, onProgress: (percent: numbe
   let done = model.bytes - left.reduce((n, f) => n + f.bytes, 0);
   for (const f of left) {
     const before = done;
-    await downloadVerified(f.url, pathOf(chosen, f), f.sha256, (p) => onProgress(Math.floor(((before + (f.bytes * p) / 100) / model.bytes) * 100)));
+    await downloadVerified(f.url, pathOf(chosen, f), f.sha256, (p) => onProgress(Math.floor(((before + (f.bytes * p) / 100) / model.bytes) * 100)), signal);
     done += f.bytes;
   }
   return pathOf(chosen, files[0]!);
 }
 
-const freePort = () =>
+export const freePort = () =>
   new Promise<number>((resolve, reject) => {
     const s = net.createServer();
     s.on("error", reject);
@@ -397,12 +406,14 @@ const commandOf = (pid: number) =>
  * Engines left by an app that was killed: they would hold their memory for nothing, and a new one
  * would double it. A number can be reused by another program, so only what is really ours is stopped.
  */
-export async function stopLeftovers() {
+export async function stopLeftovers(who: "group" | "stretch" = "group") {
   const names = await readdir(pidDir()).catch(() => [] as string[]);
   for (const name of names) {
+    // BitPull Stretch's engine has its own mark: a group that starts does not stop it, nor the other way round.
+    if (name.endsWith("-stretch") !== (who === "stretch")) continue;
     const file = join(pidDir(), name);
     const mark = await readFile(file, "utf8").catch(() => "");
-    const pid = Number(name);
+    const pid = Number(name.replace("-stretch", ""));
     if (mark && pid && (await commandOf(pid)).includes(platform() === "win32" ? basename(mark) : mark)) {
       try {
         process.kill(pid, "SIGKILL");
@@ -414,18 +425,19 @@ export async function stopLeftovers() {
   }
 }
 
-function startEngine(exe: string, args: string[], onExit: (detail: string) => void, mark = exe): ChildProcess {
+export function startEngine(exe: string, args: string[], onExit: (detail: string) => void, mark = exe, who: "group" | "stretch" = "group"): ChildProcess {
   const dir = dirname(exe);
   const env = { ...process.env, LD_LIBRARY_PATH: dir, DYLD_LIBRARY_PATH: dir, LLAMA_CACHE: join(bitpullHome(), "group-cache") };
   const child = spawn(exe, args, { cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"], env });
   let tail = "";
+  const tag = who === "stretch" ? "-stretch" : "";
   child.stderr?.on("data", (d: Buffer) => (tail = (tail + d.toString()).slice(-4000)));
   child.on("error", (err) => onExit(err.message));
   child.on("close", (code) => {
-    if (child.pid) void rm(join(pidDir(), String(child.pid)), { force: true });
+    if (child.pid) void rm(join(pidDir(), `${child.pid}${tag}`), { force: true });
     onExit(`engine stopped (${code}): ${engineReason(tail)}`);
   });
-  if (child.pid) void mkdir(pidDir(), { recursive: true }).then(() => writeFile(join(pidDir(), String(child.pid)), mark)).catch(() => undefined);
+  if (child.pid) void mkdir(pidDir(), { recursive: true }).then(() => writeFile(join(pidDir(), `${child.pid}${tag}`), mark)).catch(() => undefined);
   return child;
 }
 
@@ -507,6 +519,51 @@ const CONTEXT_TOO_LONG = "bad_job: context_too_long";
 /** After this many failures a group stops trying, until the person starts it again. */
 const MAX_FAILURES = 3;
 
+/** llama-server running on this computer: a group's, or BitPull Stretch's. */
+export interface EngineAt {
+  url: string;
+  apiKey: string;
+  context?: number;
+}
+
+/** One answer from the engine, whole. */
+export async function askEngine(e: EngineAt, spec: { messages?: unknown[]; maxTokens?: number; temperature?: number; tools?: ToolDef[] }, signal: AbortSignal) {
+  const ask = (withTools: boolean) =>
+    postLocal(`${e.url}/v1/chat/completions`, e.apiKey, JSON.stringify({
+      messages: spec.messages ?? [],
+      max_tokens: answerRoom(e.context, spec.messages, spec.maxTokens ?? 1024),
+      ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}),
+      ...(withTools ? { tools: spec.tools!.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
+    }), signal);
+  let res = await ask(!!spec.tools?.length);
+  // An engine or model without tools (llama.cpp without its chat template's tools): answered in words instead.
+  if (spec.tools?.length && res.status >= 400 && res.status < 500 && /tool|jinja/i.test(res.text)) res = await ask(false);
+  if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
+  if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
+  const d = JSON.parse(res.text) as { choices?: { message?: { content?: string; tool_calls?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
+  const toolCalls = readToolCalls(d.choices?.[0]?.message?.tool_calls);
+  return { content: d.choices?.[0]?.message?.content ?? "", promptTokens: d.usage?.prompt_tokens ?? 0, completionTokens: d.usage?.completion_tokens ?? 0, tokensPerSecond: d.timings?.predicted_per_second, ...(toolCalls.length ? { toolCalls } : {}) };
+}
+
+/** The same, word by word. */
+export async function streamEngine(e: EngineAt, spec: { messages: unknown[]; maxTokens?: number; temperature?: number }, signal: AbortSignal, onText: (text: string) => void) {
+  const out = { content: "", promptTokens: 0, completionTokens: 0, tokensPerSecond: null as number | null };
+  const body = JSON.stringify({ messages: spec.messages, max_tokens: answerRoom(e.context, spec.messages, spec.maxTokens ?? 1024), stream: true, stream_options: { include_usage: true }, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
+  const res = await streamLocal(`${e.url}/v1/chat/completions`, e.apiKey, body, signal, (data) => {
+    const d = JSON.parse(data) as { choices?: { delta?: { content?: string | null } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
+    const text = d.choices?.[0]?.delta?.content;
+    if (text) {
+      out.content += text;
+      onText(text);
+    }
+    if (d.usage) Object.assign(out, { promptTokens: d.usage.prompt_tokens ?? 0, completionTokens: d.usage.completion_tokens ?? 0 });
+    if (d.timings?.predicted_per_second) out.tokensPerSecond = Math.round(d.timings.predicted_per_second * 10) / 10;
+  });
+  if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
+  if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
+  return out;
+}
+
 export class GroupManager {
   private running = new Map<string, Running>();
   private states = new Map<string, GroupState>();
@@ -536,6 +593,11 @@ export class GroupManager {
   /** Group models this computer can answer with now: only its owner's jobs may use them. */
   readyModels(): string[] {
     return [...this.running.values()].filter((r) => r.url && this.states.get(r.order.id)?.state === "ready").map((r) => r.order.model);
+  }
+
+  /** Models of the groups running here, ready or not: their files are in use. */
+  runningModels(): string[] {
+    return [...this.running.values()].map((r) => r.order.model);
   }
 
   /** Last day each group's computers were woken, and the "ready by" already given to the system (warm-up). */
@@ -713,28 +775,14 @@ export class GroupManager {
   async chat(spec: { model: string; messages?: unknown[]; maxTokens?: number; temperature?: number; tools?: ToolDef[] }, signal: AbortSignal) {
     const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
     if (!r) throw new Error(this.notReady(spec.model));
-    const ask = async (withTools: boolean) => {
-      const body = JSON.stringify({
-        messages: spec.messages ?? [],
-        max_tokens: answerRoom(r.context, spec.messages, spec.maxTokens ?? 1024),
-        ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}),
-        ...(withTools ? { tools: spec.tools!.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })) } : {}),
-      });
-      return postLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal).catch((err: Error) => {
-        // The engine went away during the answer: say what the group is doing now, if it has changed.
-        if (this.running.get(r.order.id) !== r) throw new Error(this.notReady(spec.model));
-        throw err;
-      });
-    };
-    let res = await ask(!!spec.tools?.length);
-    // An engine or model without tools (llama.cpp without its chat template's tools): answered in words instead.
-    if (spec.tools?.length && res.status >= 400 && res.status < 500 && /tool|jinja/i.test(res.text)) res = await ask(false);
-    if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
-    if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
-    const d = JSON.parse(res.text) as { choices?: { message?: { content?: string; tool_calls?: unknown } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
-    this.lastSpeed = d.timings?.predicted_per_second ?? this.lastSpeed;
-    const toolCalls = readToolCalls(d.choices?.[0]?.message?.tool_calls);
-    return { content: d.choices?.[0]?.message?.content ?? "", promptTokens: d.usage?.prompt_tokens ?? 0, completionTokens: d.usage?.completion_tokens ?? 0, tokensPerSecond: d.timings?.predicted_per_second, ...(toolCalls.length ? { toolCalls } : {}) };
+    const answer = await askEngine({ url: r.url!, apiKey: r.apiKey!, context: r.context }, spec, signal).catch((err: Error) => {
+      // The engine went away during the answer: say what the group is doing now, if it has changed.
+      if (this.running.get(r.order.id) !== r) throw new Error(this.notReady(spec.model));
+      throw err;
+    });
+    this.lastSpeed = answer.tokensPerSecond ?? this.lastSpeed;
+    await noteSpeed(spec.model, answer.completionTokens, answer.tokensPerSecond).catch(() => undefined);
+    return answer;
   }
 
   /** Tokens per second of the last answer, as the engine measured it. */
@@ -751,21 +799,9 @@ export class GroupManager {
   async stream(spec: { model: string; messages: unknown[]; maxTokens?: number; temperature?: number }, signal: AbortSignal, onText: (text: string) => void) {
     const r = [...this.running.values()].find((x) => x.order.model === spec.model && x.url);
     if (!r) throw new Error(this.notReady(spec.model));
-    const out = { content: "", promptTokens: 0, completionTokens: 0, tokensPerSecond: null as number | null };
-    const body = JSON.stringify({ messages: spec.messages, max_tokens: answerRoom(r.context, spec.messages, spec.maxTokens ?? 1024), stream: true, stream_options: { include_usage: true }, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) });
-    const res = await streamLocal(`${r.url}/v1/chat/completions`, r.apiKey!, body, signal, (data) => {
-      const d = JSON.parse(data) as { choices?: { delta?: { content?: string | null } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number }; timings?: { predicted_per_second?: number } };
-      const text = d.choices?.[0]?.delta?.content;
-      if (text) {
-        out.content += text;
-        onText(text);
-      }
-      if (d.usage) Object.assign(out, { promptTokens: d.usage.prompt_tokens ?? 0, completionTokens: d.usage.completion_tokens ?? 0 });
-      if (d.timings?.predicted_per_second) out.tokensPerSecond = Math.round(d.timings.predicted_per_second * 10) / 10;
-    });
-    if (res.status === 400 && /exceed_context_size|context size|context length/i.test(res.text)) throw new Error(CONTEXT_TOO_LONG);
-    if (res.status < 200 || res.status >= 300) throw new Error(`engine answered ${res.status}`);
+    const out = await streamEngine({ url: r.url!, apiKey: r.apiKey!, context: r.context }, spec, signal, onText);
     this.lastSpeed = out.tokensPerSecond ?? this.lastSpeed;
+    await noteSpeed(spec.model, out.completionTokens, out.tokensPerSecond).catch(() => undefined);
     return out;
   }
 

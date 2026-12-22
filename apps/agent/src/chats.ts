@@ -1,3 +1,4 @@
+import { isStretchModel } from "@bitpull/core";
 import { markPng } from "./aimark.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -200,7 +201,7 @@ export async function streamChat(ctx: AgentContext, body: unknown, signal: Abort
     const r = await askOpenModel(ctx, { model: t.model, messages, temperature: t.temperature, signal, onText: (text) => write({ text }), onWait: (ahead) => write({ ahead }) });
     return write({ done: true, tokensPerSecond: r.usage?.tokensPerSecond, usage: r.usage, cost: r.cost, ...("instead" in r && r.instead ? { instead: r.instead } : {}) });
   }
-  const r = await ctx.groups!.stream({ model: t.model, messages, temperature: t.temperature }, signal, (text) => write({ text }));
+  const r = await (isStretchModel(t.model) ? ctx.stretch! : ctx.groups!).stream({ model: t.model, messages, temperature: t.temperature }, signal, (text) => write({ text }));
   write({ done: true, tokensPerSecond: r.tokensPerSecond, usage: { promptTokens: r.promptTokens, completionTokens: r.completionTokens } });
 }
 

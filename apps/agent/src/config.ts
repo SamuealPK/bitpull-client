@@ -118,6 +118,8 @@ export interface Config {
   unfilterAccepted?: string;
   /** Where group models go, in order of preference; ~/.bitpull is always the last choice. */
   modelFolders?: string[];
+  /** BitPull Stretch: false when its owner does not lend the large model that runs (lent like any other by default). */
+  stretchLend?: boolean;
   /** The AI in the chat: whether it may use the app, and whether its own changes need no click. */
   aiControl?: { enabled: boolean; auto: boolean };
   /** The person's own terminal in the dashboard: off until they turn it on. */

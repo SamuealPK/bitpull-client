@@ -230,11 +230,11 @@ export const MCP_GROUPS: McpGroup[] = [
   },
   {
     tool: "bitpull_models",
-    about: "AI models: open models of the network (images, speech, music, vision, OCR, translation, embeddings…), proprietary models (Claude, GPT, Gemini) and rented GPUs. For plain chat use ask_open_model or ask_ai_model.",
+    about: "AI models: open models of the network (images, speech, music, vision, OCR, translation, embeddings…), proprietary models (Claude, GPT, Gemini) and rented GPUs. BitPull Stretch (stretch_models, stretch_start): run on this computer alone an open model larger than its graphics card's memory, keeping part in RAM or on the disk. models_stored and models_remove: what is on the disk, and complete removal. For plain chat use ask_open_model or ask_ai_model.",
     notes:
       "use_open_model files must be in a folder authorised in BitPull; images and audio are saved as files and their paths returned; the computer that runs it can read the request (placement mine for private data). " +
       "Proprietary models pass through the BitPull server to the provider: NOT end-to-end encrypted; never send secrets or personal data the person has not agreed to share. Paid work costs credits: say so first.",
-    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote", "rented_gpu_leave", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_unfilter_places", "bitpull_lab_unfilter", "bitpull_lab_stop", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove"],
+    old: ["list_open_models", "use_open_model", "bitpull_chat_models", "list_ai_models", "generate_image_ai", "rented_gpu_quote", "rented_gpu_leave", "bitpull_lab_models", "bitpull_lab_search", "bitpull_lab_files", "bitpull_lab_download", "bitpull_lab_train", "bitpull_lab_quote", "bitpull_lab_unfilter_places", "bitpull_lab_unfilter", "bitpull_lab_stop", "bitpull_lab_finish", "bitpull_lab_lend", "bitpull_lab_remove", "bitpull_models_stored", "bitpull_models_remove", "bitpull_stretch_models", "bitpull_stretch_start", "bitpull_stretch_stop", "bitpull_stretch_lend"],
   },
   {
     tool: "bitpull_jobs",

@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { catalogModel, supportsTask, type AiTask, GROUP_PREFIX } from "@bitpull/core";
+import { catalogModel, supportsTask, type AiTask, GROUP_PREFIX, isStretchModel } from "@bitpull/core";
+import { noteSpeed } from "./modelspeed.js";
 import { bitpullHome, type AiLimits } from "./config.js";
 import { lemonade, lemonadeError } from "./lemonade.js";
 
@@ -152,7 +153,7 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
   const seconds = () => (Date.now() - started) / 1000;
   const task: AiTask = spec.task ?? "chat";
   const sig = AbortSignal.any([signal, AbortSignal.timeout(timeoutSec * 1000)]);
-  if (spec.model.startsWith(GROUP_PREFIX)) {
+  if (spec.model.startsWith(GROUP_PREFIX) || isStretchModel(spec.model)) {
     if (!groupEngine.chat) return { ok: false, usage: {}, error: "group_not_ready: stopped" };
     try {
       const r = await groupEngine.chat(spec, sig);
@@ -212,6 +213,7 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
         }
       }
       const usage = { seconds: seconds(), promptTokens: d.prompt_eval_count ?? 0, completionTokens: d.eval_count ?? 0 };
+      await noteSpeed(spec.model, usage.completionTokens, d.eval_duration ? d.eval_count / (d.eval_duration / 1e9) : null).catch(() => undefined);
       const content = d.message?.content ?? "";
       const reasoning = d.message?.thinking ?? "";
       return {
@@ -341,7 +343,7 @@ export async function streamAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: s
     if (r.ok && text) onText(text);
     return r;
   };
-  const group = spec.model.startsWith(GROUP_PREFIX);
+  const group = spec.model.startsWith(GROUP_PREFIX) || isStretchModel(spec.model);
   const live = (spec.task ?? "chat") === "chat" && !spec.tools?.length && !spec.think && (group ? !!groupEngine.stream : (catalogModel(spec.model)?.runtime ?? "ollama") === "ollama");
   if (!live) return whole();
   const started = Date.now();
@@ -384,6 +386,7 @@ export async function streamAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: s
     }
     // The last line may come without its line break.
     take(buf + decoder.decode());
+    await noteSpeed(spec.model, last.eval_count ?? 0, last.eval_duration ? last.eval_count / (last.eval_duration / 1e9) : null).catch(() => undefined);
     return done(content, last.prompt_eval_count ?? 0, last.eval_count ?? 0, last.eval_duration ? Math.round((last.eval_count / (last.eval_duration / 1e9)) * 10) / 10 : null);
   } catch (err) {
     return { ok: false, usage: { seconds: (Date.now() - started) / 1000 }, error: (err as Error).message.slice(0, 300) };

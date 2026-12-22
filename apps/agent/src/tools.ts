@@ -1,7 +1,7 @@
 import { markFile } from "./aimark.js";
 import { wakeMac } from "./warmup.js";
 import { checkKey, fingerprint, forgetKey } from "./knownkeys.js";
-import type { GpuClass } from "@bitpull/core";
+import { isStretchModel, stretchModel, type GpuClass } from "@bitpull/core";
 import type { ToolCall, ToolDef } from "./aitasks.js";
 import { downloadFile as downloadJobFile, fileSize, gbText, placeIn, uploadFile, type JobFileRef } from "./jobfiles.js";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -58,6 +58,8 @@ export interface AgentContext {
   capacity?: () => Promise<import("./client.js").Capacity | null>;
   /** Groups of this person's computers running one model, while the app runs. */
   groups?: GroupManager;
+  /** BitPull Stretch: large models on this computer alone. */
+  stretch?: import("./stretch.js").StretchManager;
   /** How long a question waits for a group that is about to be ready. */
   groupReadyWaitMs?: number;
   /** Tests: where a company's computer listens for a direct question. */
@@ -838,7 +840,7 @@ export async function chooseModel(ctx: AgentContext, model?: string, tier: Model
 }
 
 /** Name to show for a model, whatever kind it is. */
-const modelName = (id: string) => catalogModel(id)?.name ?? groupModel(id)?.name ?? id;
+const modelName = (id: string) => catalogModel(id)?.name ?? groupModel(id)?.name ?? (isStretchModel(id) && stretchModel(id) ? `${stretchModel(id)!.name} · BitPull Stretch` : id);
 
 /** Everything the person can talk to now: their group, the open models online, the platform's paid ones. */
 export async function chatModels(ctx: AgentContext) {
@@ -863,7 +865,7 @@ export async function chatModels(ctx: AgentContext) {
   const sharedReady = ready.filter((g) => g.teamId && !group.some((x) => x.model === g.model));
   const team = sharedReady.filter((g, i) => sharedReady.findIndex((x) => x.model === g.model) === i).map((g) => ({ ...groupEntry(g), team: true }));
   const inNetwork = online.filter((n) => n.inNetwork);
-  const installed = [...new Set(inNetwork.flatMap((n) => n.capacity?.models ?? []))]
+  const installed = [...new Set(inNetwork.flatMap((n) => [...(n.capacity?.models ?? []), ...(n.capacity?.ownModels ?? [])]))]
     .filter((model) => !model.startsWith(GROUP_PREFIX) && !group.some((g) => g.model === model))
     .map((model) => ({ model, name: modelName(model), tasks: modelTasks(model), group: false, available: true }));
   // The company's own computers (2026-12-17): free like one's own, the one its IT people prefer first.

@@ -10,7 +10,7 @@
     const { api, t, explain } = o;
     const say = (err) => {
       const m = String((err && err.message) || err);
-      const code = /^((?:lab|kaggle)_[a-z_]+)/.exec(m)?.[1];
+      const code = /^((?:lab|kaggle|models|stretch)_[a-z_]+)/.exec(m)?.[1];
       if (!code || t(`lab.err.${code}`) === `lab.err.${code}`) return explain(err);
       // Kaggle's own words, or the last lines of the run, after ours.
       const why = code.startsWith("kaggle_") ? m.slice(code.length).replace(/^[:\s]+/, "").slice(0, 500) : "";
@@ -31,6 +31,20 @@
         <div id="lab-files"></div>
       </section>
       <section class="lab-sec" id="lab-train" hidden></section>
+      <section class="lab-sec" id="lab-stretch">
+        <h2>${esc(t("st.title"))}</h2>
+        <p class="hint">${esc(t("st.text"))}</p>
+        <div id="st-box"></div>
+        <div class="msg" id="st-msg"></div>
+      </section>
+      <section class="lab-sec" id="lab-stored">
+        <h2>${esc(t("ms.title"))}</h2>
+        <p class="hint">${esc(t("ms.hint"))}</p>
+        <p id="ms-total"></p>
+        <div class="row"><input id="ms-q" type="text" maxlength="60" placeholder="${esc(t("ms.search"))}" aria-label="${esc(t("ms.search"))}" data-tip="tip.ms.search"><select id="ms-sort" aria-label="${esc(t("tip.ms.sort"))}" data-tip="tip.ms.sort"><option value="size">${esc(t("ms.sort.size"))}</option><option value="used">${esc(t("ms.sort.used"))}</option><option value="name">${esc(t("ms.sort.name"))}</option></select></div>
+        <div id="ms-list"></div>
+        <div class="msg" id="ms-msg"></div>
+      </section>
       <section class="lab-sec">
         <h2>${esc(t("lab.token.title"))}</h2>
         <p class="hint">${esc(t("lab.token.hint"))}</p>
@@ -206,13 +220,95 @@
       s.scrollIntoView({ behavior: "smooth" });
     }
 
+    const tell = (id, text, bad) => { $(id).className = bad ? "msg error" : "msg"; $(id).textContent = text || ""; };
+    // BitPull Stretch (2026-12-22): a model larger than the graphics card, on this computer alone.
+    let stTimer = null, stWas = null;
+    async function stretch() {
+      if (!box.isConnected) return;
+      let r;
+      try { r = await api("/api/stretch"); } catch (err) { return tell("st-msg", say(err), true); }
+      const now = r.state, busy = ["installing", "downloading", "loading"].includes(now.state);
+      const name = (id) => r.models.find((m) => m.id === id)?.name || id;
+      const speed = (m) => m.realSpeed ? t("st.speed.real", { n: m.realSpeed }) : t("st.speed.guess", { a: m.speed[0], b: m.speed[1] });
+      const row = (m) => {
+        const mine = now.model === m.id && now.state !== "failed" && now.state !== "off";
+        return `<tr><td><b>${esc(m.name)}</b> <span class="hint">${esc(`${m.gb} GB · ${m.license}`)}</span><br><span class="hint">${esc(m.ok ? `${t(`st.mode.${m.mode}`)} · ${speed(m)}` : t(`st.why.${m.why}`, { need: m.needGb, have: m.haveGb }))}</span></td><td class="lab-actions">${mine ? `<button class="secondary" data-st-stop data-tip="tip.st.stop">${esc(t("st.stop"))}</button>` : m.ok ? `<button class="${m.id === r.suggestion ? "" : "secondary"}" data-st="${esc(m.id)}" ${busy ? "disabled" : ""} data-tip="tip.st.start">${esc(t(m.installed ? "st.start" : "st.download"))}</button>` : ""}</td></tr>`;
+      };
+      const table = (list) => `<table class="lab-versions"><tbody>${list.map(row).join("")}</tbody></table>`;
+      // The best first, then what is installed, then the others from the largest that stays in memory.
+      const rank = (m) => (m.id === now.model ? 0 : m.id === r.suggestion ? 1 : m.installed ? 2 : m.mode === "disk" ? 4 : 3);
+      const good = r.models.filter((m) => m.ok).sort((a, b) => rank(a) - rank(b) || (a.mode === "disk" ? a.gb - b.gb : b.gb - a.gb));
+      const no = r.models.filter((m) => !m.ok);
+      const running = r.models.find((m) => m.id === now.model);
+      const opened = [...$("st-box").querySelectorAll("details[open]")].map((d) => d.dataset.k);
+      const more = (k, list) => (list.length ? `<details data-k="${k}" ${opened.includes(k) ? "open" : ""}><summary>${esc(t(`st.${k}`, { n: list.length }))}</summary>${table(list)}</details>` : "");
+      $("st-box").innerHTML = `<p class="hint">${esc(t(r.machine.unified ? "st.machine.unified" : "st.machine", { ram: r.machine.ramGb, vram: r.machine.vramGb }))} ${esc(r.suggestion ? t("st.suggest", { name: name(r.suggestion) }) : t("st.suggest.none"))}</p>
+        ${now.state !== "off" ? `<p class="status ${now.state === "ready" ? "ok" : now.state === "failed" ? "missing" : ""}">${esc(name(now.model))}: ${esc(t(`st.state.${now.state}`, { d: now.state === "loading" ? "" : now.detail || "", name: `${name(now.model)} · BitPull Stretch` }))}</p>` : ""}
+        ${now.state === "ready" && running?.slow ? `<p class="hint">${esc(t("st.nolend", { n: running.realSpeed }))}</p>` : ""}
+        <label class="check"><input type="checkbox" id="st-lend" ${r.lend ? "checked" : ""} data-tip="tip.st.lend"><span>${esc(t("st.lend", { n: r.minSpeed }))}</span></label>
+        ${good.length ? table(good.slice(0, 6)) : ""}${more("others", good.slice(6))}${more("more", no)}`;
+      for (const b of $("st-box").querySelectorAll("[data-st]")) b.addEventListener("click", async () => {
+        const m = r.models.find((x) => x.id === b.dataset.st);
+        if (m.mode === "disk" && !confirm(t("st.confirm", { name: m.name, a: m.speed[0], b: m.speed[1], gb: m.gb }))) return;
+        b.disabled = true;
+        try { await api("/api/stretch/start", { model: m.id, accept: m.mode === "disk" }); tell("st-msg", ""); } catch (err) { tell("st-msg", say(err), true); }
+        stretch();
+      });
+      $("st-box").querySelector("[data-st-stop]")?.addEventListener("click", async () => {
+        try { await api("/api/stretch/stop", {}); } catch (err) { tell("st-msg", say(err), true); }
+        stretch();
+      });
+      $("st-lend").addEventListener("change", async (e) => { try { await api("/api/stretch/lend", { on: e.target.checked }); } catch (err) { e.target.checked = !e.target.checked; tell("st-msg", say(err), true); } });
+      if (stWas !== null && stWas !== now.state && !busy) stored();
+      stWas = now.state;
+      clearTimeout(stTimer);
+      if (busy) stTimer = setTimeout(() => stretch().catch(() => {}), 2000);
+    }
+
+    // Every model on this computer, and its complete removal.
+    let have = null;
+    async function stored() {
+      try { have = await api("/api/models/stored"); } catch (err) { return tell("ms-msg", say(err), true); }
+      list();
+    }
+    const nameOf = (m) => (m.kind === "part" ? t("ms.part.name") : m.name);
+    function list() {
+      if (!have) return;
+      $("ms-total").textContent = t("ms.total", { used: gb(have.totalBytes), free: have.freeBytes === null ? "?" : gb(have.freeBytes) }) + (have.testing ? ` · ${t("ms.testing", { name: have.testing })}` : "");
+      const q = $("ms-q").value.trim().toLowerCase(), by = $("ms-sort").value;
+      const rows = have.models.filter((m) => !q || [nameOf(m), ...m.names].join(" ").toLowerCase().includes(q))
+        .sort((a, b) => by === "name" ? nameOf(a).localeCompare(nameOf(b)) : by === "used" ? String(a.usedAt || "").localeCompare(String(b.usedAt || "")) : b.bytes - a.bytes);
+      $("ms-list").innerHTML = rows.length ? `<table class="lab-versions"><tbody>${rows.map((m) => {
+        const facts = [gb(m.bytes), { ollama: "Ollama", llamacpp: "llama.cpp", lemonade: "Lemonade", clm: "llama.cpp", lab: "Soup" }[m.engine], t(`ms.kind.${m.kind}`), m.speed ? t("st.speed.real", { n: m.speed }) : "", m.lent ? t("ms.lent") : "", m.running ? t("ms.running") : "", m.usedAt ? t("ms.used", { date: new Date(m.usedAt).toLocaleDateString(o.lang) }) : ""].filter(Boolean).join(" · ");
+        const note = m.slow && m.speed ? t("ms.slow", { n: m.speed, min: have.minSpeed }) : m.lent && m.speed && have.costBelow && m.speed < have.costBelow ? t("ms.cost", { n: m.speed }) : "";
+        return `<tr><td><b>${esc(nameOf(m))}</b>${m.names.length ? ` <span class="hint">${esc(m.names.join(", "))}</span>` : ""}<br><span class="hint" title="${esc(m.folder)}">${esc(facts)}</span>${note ? `<br><span class="hint">${esc(note)}</span>` : ""}</td><td class="lab-actions"><button class="secondary" data-ms="${esc(m.key)}" data-tip="tip.ms.delete">${esc(t("ms.delete"))}</button></td></tr>`;
+      }).join("")}</tbody></table>` : `<p class="hint">${esc(t("ms.none"))}</p>`;
+      for (const b of $("ms-list").querySelectorAll("[data-ms]")) b.addEventListener("click", async () => {
+        const m = have.models.find((x) => x.key === b.dataset.ms);
+        if (!confirm(t("ms.ask", { name: nameOf(m), gb: gb(m.bytes) }))) return;
+        b.disabled = true;
+        try {
+          const r = await api("/api/models/remove", { key: m.key });
+          const why = (w) => (t(`ms.why.${w}`) === `ms.why.${w}` ? w : t(`ms.why.${w}`));
+          tell("ms-msg", r.ok ? t("ms.done", { gb: gb(r.freedBytes) }) : t("ms.left", { list: r.left.map((x) => `${x.path} (${why(x.why)})`).join("; ") }), !r.ok);
+        } catch (err) { tell("ms-msg", say(err), true); }
+        await stored();
+        draw();
+        stretch();
+      });
+    }
+    $("ms-q").addEventListener("input", list);
+    $("ms-sort").addEventListener("change", list);
+
     $("lab-token-save").addEventListener("click", async () => {
       try { await api("/api/lab/token", { token: $("lab-token").value }); $("lab-token").value = ""; msg(t("lab.token.saved")); draw(); } catch (err) { msg(say(err), true); }
     });
     $("lab-search").addEventListener("click", search);
     $("lab-q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
     draw();
-    return { refresh: draw };
+    stretch();
+    stored();
+    return { refresh: () => { stretch(); stored(); return draw(); } };
   }
 
   window.BitPullModelLab = { mount };
