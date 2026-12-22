@@ -10,13 +10,13 @@ const en = JSON.parse(readFileSync(join(__dirname, "../ui/i18n/en.json"), "utf8"
 describe("rating BitPull from the desktop app", () => {
   it("sends the parts' English names and minutes, never anything else", () => {
     expect(partName("view.chat", en)).toBe("Chat");
-    expect(partName("panel:cu.title", en)).toBe("Control panel › Use my computer");
+    expect(partName("panel:cu.title", en)).toBe("Control panel › Volo: use my computer");
     expect(partName("ide:phone.agent", en)).toBe("Projects › Assistant");
     expect(partName("panel", en)).toBe("Control panel");
     expect(partName("/etc/passwd", en)).toBeNull();
     expect(partName("ide:<script>", en)).toBeNull();
     const body = ratingBody({ score: 4, comment: "  ok  ", feature: "view.chat", usage: { "view.chat": 7200, "panel:cu.title": 600, "ide:phone.agent": 20, "my secret file.txt": 9999 } }, en, { version: "1.70.0", platform: "darwin", language: "it" });
-    expect(body).toEqual({ score: 4, comment: "ok", feature: "Chat", usage: { Chat: 120, "Control panel › Use my computer": 10 }, minutes: 130, version: "1.70.0", os: "macos", language: "it" });
+    expect(body).toEqual({ score: 4, comment: "ok", feature: "Chat", usage: { Chat: 120, "Control panel › Volo: use my computer": 10 }, minutes: 130, version: "1.70.0", os: "macos", language: "it" });
     expect(ratingBody({ score: 5, feature: "x", usage: {} }, en, { version: "1", platform: "win32", language: "en" })).toMatchObject({ feature: "Control panel", os: "windows", minutes: 0 });
   });
 
