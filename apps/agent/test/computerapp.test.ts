@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../src/config.js";
 import { brainEnvironment, brandClean, ComputerUse, computerPaths, saidLines, taskLines, TEST_LOG } from "../src/computerapp.js";
 import type { AgentContext } from "../src/tools.js";
@@ -211,7 +211,8 @@ describe("using the computer on Windows and Linux", () => {
     const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "py", app: null, client: "client" }), run);
     process.env.SOME_API_KEY = "secret";
     const done = cu.runTask("scrivi ciao");
-    await new Promise((r) => setTimeout(r, 20));
+    // Until it has started: a fixed 20 ms was too short on a slow machine (GitHub, 2026-12-22).
+    await vi.waitFor(() => expect(started.some((s) => s.cmd === "client")).toBe(true), 5000);
     expect(cu.state.panel).toBe(true);
     const client = started.find((s) => s.cmd === "client")!;
     expect(client.args).toEqual(expect.arrayContaining(["--text", "scrivi ciao", "--mode", "drive", "--yes"]));
