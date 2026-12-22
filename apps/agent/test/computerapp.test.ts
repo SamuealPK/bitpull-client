@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { brainEnvironment, brandClean, ComputerUse, computerPaths, saidLines, taskLines } from "../src/computerapp.js";
+import { brainEnvironment, brandClean, ComputerUse, computerPaths, saidLines, taskLines, TEST_LOG } from "../src/computerapp.js";
 import type { AgentContext } from "../src/tools.js";
 
 /** BitPull using the computer (2026-12-17): its brain and Mac app start with the switch, and see only BitPull. */
@@ -18,7 +19,7 @@ describe("the brain and the Mac app", () => {
 
   it("with Live, send the realtime session to BitPull's bridge with the local key, never a key of OpenAI", () => {
     const env = brainEnvironment({ controlPort: 47801, key: "bp-local-x", ownerToken: "t", dataDir: "/d", language: "it", base: { OPENAI_API_KEY: "sk-own" }, live: "gpt-realtime-2.1" });
-    expect(env).toMatchObject({ FREEFALL_LIVE_PROVIDER: "openai-realtime:gpt-realtime-2.1", FREEFALL_OPENAI_BASE_URL: "http://127.0.0.1:47801/v1/computer/openai", OPENAI_API_KEY: "bp-local-x", FREEFALL_LIVE_VIA_BITPULL: "1", FREEFALL_LIVE_CHECK: "structured:openai-compatible:auto", FREEFALL_DECIDER: "local", FREEFALL_LIVE_FPS: "2", FREEFALL_LIVE_BURST_FPS: "5" });
+    expect(env).toMatchObject({ FREEFALL_LIVE_PROVIDER: "openai-realtime:gpt-realtime-2.1", FREEFALL_OPENAI_BASE_URL: "http://127.0.0.1:47801/v1/computer/openai", OPENAI_API_KEY: "bp-local-x", FREEFALL_LIVE_VIA_BITPULL: "1", FREEFALL_LIVE_CHECK: "structured:openai-compatible:auto", FREEFALL_DECIDER: "local", FREEFALL_LIVE_FPS: "2", FREEFALL_LIVE_BURST_FPS: "5", FREEFALL_LIVE_SILENCE_MS: "800" });
   });
 
   it("start with the switch, stop with it, and say when this computer cannot run them", async () => {
@@ -74,6 +75,54 @@ describe("the brain and the Mac app", () => {
     await cu.sync();
     expect(started.find((s) => s.cmd === "/BitPull Computer")!.args).toContain("--quiet");
     cu.stop();
+  });
+
+  it("keep the new brain and app when the old ones end late (switched off and on, 2026-12-22)", async () => {
+    const started: { cmd: string; child: EventEmitter & { killed?: boolean } }[] = [];
+    const run = ((cmd: string) => {
+      const child: EventEmitter & { killed?: boolean; kill?: () => void } = new EventEmitter();
+      child.kill = () => { child.killed = true; };
+      started.push({ cmd, child });
+      return child;
+    }) as never;
+    const home = await mkdtemp(join(tmpdir(), "bp-cul-"));
+    const ctx = { config: { ...defaultConfig(), computerUse: { enabled: true, model: "auto" } }, home } as unknown as AgentContext;
+    const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "/py", app: "/BitPull Computer" }), run);
+    await cu.sync();
+    cu.stop();
+    await cu.sync();
+    expect(started).toHaveLength(4);
+    started[0]!.child.emit("exit");
+    started[1]!.child.emit("exit");
+    expect(started[3]!.child.killed).toBeUndefined();
+    expect(cu.state).toEqual({ running: true });
+    await cu.sync();
+    expect(started).toHaveLength(4);
+    cu.stop();
+    expect(started[2]!.child.killed).toBe(true);
+    expect(started[3]!.child.killed).toBe(true);
+  });
+
+  it("write nothing of a session on people's computers, only where BitPull is tested (2026-12-22)", async () => {
+    const envs: NodeJS.ProcessEnv[] = [];
+    const run = ((_cmd: string, _args: string[], o: { env: NodeJS.ProcessEnv }) => {
+      envs.push(o.env);
+      return Object.assign(new EventEmitter(), { kill() {} });
+    }) as never;
+    const home = await mkdtemp(join(tmpdir(), "bp-cut-"));
+    const ctx = { config: { ...defaultConfig(), computerUse: { enabled: true, model: "auto" } }, home } as unknown as AgentContext;
+    const runs = join(home, "computer", "runs");
+    await mkdir(runs, { recursive: true });
+    await writeFile(join(runs, "s_old.jsonl"), "{}");
+    const start = async () => { const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "/py", app: null }), run); await cu.sync(); cu.stop(); };
+    await start();
+    expect(envs[0]).toMatchObject({ FREEFALL_LOG_SESSIONS: "0", BITPULL_TEST_LOG: "0" });
+    expect(existsSync(runs)).toBe(false);
+    await mkdir(runs);
+    await writeFile(join(home, "computer", TEST_LOG), "");
+    await start();
+    expect(envs[1]).toMatchObject({ FREEFALL_LOG_SESSIONS: "1", BITPULL_TEST_LOG: "1" });
+    expect(existsSync(runs)).toBe(true);
   });
 
   it("start once when asked twice at the same moment (two circles in 1.69.1)", async () => {
@@ -149,7 +198,7 @@ describe("using the computer on Windows and Linux", () => {
     expect(saidLines("")).toEqual([]);
   });
 
-  it("runs one request on the named app, stoppable from the panel, and refuses a second at the same time", async () => {
+  it("runs one request on the whole computer, stoppable from the panel, and refuses a second at the same time", async () => {
     const started: { cmd: string; args: string[]; env: NodeJS.ProcessEnv; child: EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => void } }[] = [];
     const run = ((cmd: string, args: string[], o: { env: NodeJS.ProcessEnv }) => {
       const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() { child.emit("exit", null); } });
@@ -161,15 +210,18 @@ describe("using the computer on Windows and Linux", () => {
     const ctx = { config, home, save: async () => {} } as unknown as AgentContext;
     const cu = new ComputerUse(ctx, () => 47801, () => ({ python: "py", app: null, client: "client" }), run);
     process.env.SOME_API_KEY = "secret";
-    const done = cu.runTask("scrivi ciao", "notepad");
+    const done = cu.runTask("scrivi ciao");
     await new Promise((r) => setTimeout(r, 20));
     expect(cu.state.panel).toBe(true);
     const client = started.find((s) => s.cmd === "client")!;
-    expect(client.args).toEqual(expect.arrayContaining(["--text", "scrivi ciao", "--mode", "background", "--private", "notepad", "--yes"]));
+    expect(client.args).toEqual(expect.arrayContaining(["--text", "scrivi ciao", "--mode", "drive", "--yes"]));
+    expect(client.args).not.toContain("--private");
+    expect(client.env.BITPULL_WHOLE_COMPUTER).toBe("1");
+    expect(started[0]!.env.BITPULL_WHOLE_COMPUTER).toBe("1");
     expect(client.env.BITPULL_PANEL_STOP).toBe("1");
     expect(client.env.FREEFALL_OWNER_TOKEN).toBeTruthy();
     expect(client.env.SOME_API_KEY).toBeUndefined();
-    await expect(cu.runTask("altro", "notepad")).rejects.toThrow("computer_busy");
+    await expect(cu.runTask("altro")).rejects.toThrow("computer_busy");
     client.child.stdout.emit("data", Buffer.from("say: Fatto da Freefall\n"));
     cu.stopTask();
     const last = await done;

@@ -32,6 +32,7 @@ struct AgentConfig {
     control_token: String,
     /// Install new versions when BitPull is not in use; false only when the person turned it off in the panel.
     auto_update: Option<bool>,
+    language: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -657,6 +658,58 @@ struct WindowTheme {
     color: String,
 }
 
+/// Volo's circle on Windows and Linux (the Mac has its own, in BitPull Computer): a small window always on top. The
+/// agent says when to show it. On Windows its page is also Volo's microphone and voice (computervoice.ts).
+const CIRCLE: &str = "circle";
+const CIRCLE_SIZE: f64 = 64.0;
+
+fn sync_circle(app: &AppHandle, show: bool) {
+    let window = app.get_webview_window(CIRCLE);
+    if !show {
+        if let Some(w) = window {
+            let _ = w.destroy();
+        }
+        return;
+    }
+    if window.is_some() {
+        return;
+    }
+    let Some(cfg) = read_config().filter(|c| c.token.is_some()) else { return };
+    let language = cfg.language.clone().unwrap_or_else(|| "en".into());
+    let url = format!("http://127.0.0.1:{}/circle#token={}&lang={}", cfg.control_port, enc(&cfg.control_token), enc(&language));
+    let Ok(parsed) = url.parse() else { return };
+    let mut builder = WebviewWindowBuilder::new(app, CIRCLE, WebviewUrl::External(parsed))
+        .title("BitPull Volo")
+        .inner_size(CIRCLE_SIZE, CIRCLE_SIZE)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .focused(false)
+        // Not in what Volo sees of the screen (Windows).
+        .content_protected(true)
+        // Turning Live on in BitPull's panel is the person's yes: only the microphone, only for this window.
+        .on_permission_request(|_, kind| match kind {
+            tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+            _ => tauri::webview::PermissionResponse::Deny,
+        });
+    if let Ok(Some(m)) = app.primary_monitor() {
+        let (scale, at, size) = (m.scale_factor(), m.position(), m.size());
+        let x = (at.x as f64 + size.width as f64) / scale - CIRCLE_SIZE - 24.0;
+        let y = (at.y as f64 + size.height as f64) / scale - CIRCLE_SIZE - 120.0;
+        builder = builder.position(x, y);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.transparent(true);
+    }
+    let _ = builder.build();
+}
+
 /// "#rrggbb" to the window's colour, and dark or light for the bar's text and buttons.
 fn apply_window_theme(app: &AppHandle, text: &str) {
     let Ok(theme) = serde_json::from_str::<WindowTheme>(text) else { return };
@@ -667,7 +720,7 @@ fn apply_window_theme(app: &AppHandle, text: &str) {
     let Ok(rgb) = u32::from_str_radix(hex, 16) else { return };
     let color = tauri::window::Color(((rgb >> 16) & 0xff) as u8, ((rgb >> 8) & 0xff) as u8, (rgb & 0xff) as u8, 255);
     // Every window of BitPull, the ones opened from the menus too.
-    for w in app.webview_windows().values() {
+    for w in app.webview_windows().values().filter(|w| w.label() != CIRCLE) {
         let _ = w.set_theme(Some(if theme.dark { tauri::Theme::Dark } else { tauri::Theme::Light }));
         let _ = w.set_background_color(Some(color));
     }
@@ -742,6 +795,22 @@ fn main() {
                 refresh_recent();
                 std::thread::sleep(Duration::from_secs(20));
             });
+            if !cfg!(target_os = "macos") {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    let mut misses = 0;
+                    while !QUITTING.load(Ordering::SeqCst) {
+                        // An agent that restarts does not make the circle blink: it goes after three missed answers.
+                        let show = agent_get("/api/computer/circle").and_then(|v| v["show"].as_bool());
+                        misses = if show.is_none() { misses + 1 } else { 0 };
+                        if show.is_some() || misses == 3 {
+                            let h2 = h.clone();
+                            let _ = h.run_on_main_thread(move || sync_circle(&h2, show.unwrap_or(false)));
+                        }
+                        std::thread::sleep(Duration::from_secs(3));
+                    }
+                });
+            }
             TrayIconBuilder::with_id("bitpull")
                 .icon(app.default_window_icon().cloned().expect("app icon"))
                 .tooltip("BitPull")

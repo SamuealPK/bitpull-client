@@ -999,8 +999,6 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div id="cu-task-box" hidden>
       <label class="field" data-tip="tip.cu.task"><span data-i18n="cu.task"></span> <textarea id="cu-task" rows="2" maxlength="2000"></textarea></label>
       <button class="btn secondary" id="cu-mic" data-i18n="cu.mic" data-tip="tip.cu.mic"></button>
-      <label class="field" data-tip="tip.cu.app"><span data-i18n="cu.app"></span> <input id="cu-app" list="cu-apps" maxlength="200" data-i18n-placeholder="cu.app.hint"></label>
-      <datalist id="cu-apps"></datalist>
       <p class="hint" data-i18n="cu.task.note"></p>
       <button class="btn" id="cu-run" data-i18n="cu.run" data-tip="tip.cu.run"></button>
       <button class="btn secondary" id="cu-stop" data-i18n="cu.stop" data-tip="tip.cu.stop" hidden></button>
@@ -4217,11 +4215,12 @@ async function loadComputer() {
   cuSpeak = c.speak;
   // The name "BitPull" is heard by the Mac's circle only.
   $("cu-wake-row").hidden = c.platform !== "darwin";
-  // Live (2026-12-18): on a Mac, when BitPull's server offers it; always listening, paid in credits.
-  const live = c.platform === "darwin" && !!(c.liveOffer && c.liveOffer.available);
+  // Live (2026-12-18; Windows and Linux from 2026-12-22): when BitPull's server offers it; paid in credits.
+  const live = !!(c.liveOffer && c.liveOffer.available);
   $("cu-live-row").hidden = !live;
   $("cu-live").checked = !!c.live;
-  const liveNote = !live || !c.live ? "" : c.liveProblem ? t(`cu.live.${c.liveProblem}`) : t("cu.live.price", { credits: c.liveOffer.creditsPerMinute ?? "?" });
+  const liveWhy = (c.voice && c.voice.problem) || c.liveProblem;
+  const liveNote = !live || !c.live ? "" : liveWhy ? t(`cu.live.${liveWhy}`) : (c.voice ? `${t("cu.live.circle")} ` : "") + t("cu.live.price", { credits: c.liveOffer.creditsPerMinute ?? "?" });
   $("cu-live-note").textContent = liveNote;
   $("cu-live-note").hidden = !liveNote;
   $("cu-msg").textContent = c.enabled && c.state && c.state.problem ? t(`cu.state.${c.state.problem}`) : "";
@@ -4230,7 +4229,7 @@ async function loadComputer() {
   $("cu-model").innerHTML = opt("auto", c.now ? t("cu.auto", { name: c.now.name }) : t("cu.auto.none")) + c.models.map((m) => opt(m.id, `${m.name} · ${where(m.place)}`)).join("");
   const shown = c.model === "auto" ? c.now : c.models.find((m) => m.id === c.model) || c.now;
   $("cu-where").textContent = shown ? `${where(shown.place)}. ${t("cu.never")}` : t("cu.none");
-  // Windows and Linux: requests are written here, on one app at a time.
+  // Windows and Linux: requests are written or said here, one at a time.
   const panel = !!(c.enabled && c.state && c.state.panel);
   $("cu-task-box").hidden = !panel;
   if (panel) showComputerTask(c.last);
@@ -4238,11 +4237,11 @@ async function loadComputer() {
   if (panel && c.speak && voice) voice.canRead().then((ok) => ($("cu-speak-note").hidden = ok));
   else $("cu-speak-note").hidden = true;
 }
-let cuAppsLoaded = false, cuPoll = null, cuSpeak = true, cuHeard = null;
+let cuPoll = null, cuSpeak = true, cuHeard = null;
 /** What BitPull said, read aloud once (Windows and Linux; the Mac's circle speaks by itself). */
 function readComputerAnswer(last) {
   if (!last || last.running || !cuSpeak || !voice) return;
-  const key = `${last.text}|${last.app}|${(last.said || []).length}|${last.ok}`;
+  const key = `${last.text}|${(last.said || []).length}|${last.ok}`;
   if (cuHeard === null) return void (cuHeard = key); // what was there before the page opened is not read again
   if (key === cuHeard) return;
   cuHeard = key;
@@ -4251,14 +4250,10 @@ function readComputerAnswer(last) {
   voice.readAloud(words);
 }
 function showComputerTask(last) {
-  if (!cuAppsLoaded) {
-    cuAppsLoaded = true;
-    api("/api/computer/apps").then((r) => ($("cu-apps").innerHTML = r.apps.map((a) => `<option value="${esc(a)}">`).join(""))).catch(() => null);
-  }
   const running = !!(last && last.running);
   $("cu-run").disabled = running;
   $("cu-stop").hidden = !running;
-  $("cu-status").textContent = !last ? "" : running ? t("cu.task.running", { app: last.app }) : last.ok ? t("cu.task.done") : t("cu.task.failed");
+  $("cu-status").textContent = !last ? "" : running ? t("cu.task.running") : last.ok ? t("cu.task.done") : t("cu.task.failed");
   const lines = ((last && last.lines) || []).map((l) => (/libpipewire/i.test(l) ? t("cu.err.pipewire") : l));
   $("cu-lines").innerHTML = lines.map((l) => `<li>${esc(l)}</li>`).join("");
   clearTimeout(cuPoll);
@@ -4266,16 +4261,15 @@ function showComputerTask(last) {
   readComputerAnswer(last);
 }
 $("cu-run").addEventListener("click", async () => {
-  const text = $("cu-task").value.trim(), app = $("cu-app").value.trim();
+  const text = $("cu-task").value.trim();
   if (voice) { voice.prime(); voice.stopReading(); }
   if (cuHeard === null) cuHeard = "";
-  if (!text || !app) return ($("cu-status").textContent = t("cu.task.missing"));
-  await api("/api/computer/task", { text, app }).catch((e) => ($("cu-status").textContent = /computer_busy/.test(String(e && e.message)) ? t("cu.task.busy") : explain(e)));
+  if (!text) return ($("cu-status").textContent = t("cu.task.missing"));
+  await api("/api/computer/task", { text }).catch((e) => ($("cu-status").textContent = /computer_busy/.test(String(e && e.message)) ? t("cu.task.busy") : explain(e)));
   loadComputer();
 });
 $("cu-stop").addEventListener("click", async () => { if (voice) voice.stopReading(); await api("/api/computer/task/stop", {}).catch(() => null); loadComputer(); });
-// Said instead of written: the request is dictated into the box (the same voice as the chat's), and starts by itself
-// when the app is already chosen.
+// Said instead of written: the request is dictated into the box (the same voice as the chat's), and starts by itself.
 let cuMicCancelled = false;
 $("cu-mic").addEventListener("click", () => {
   if (!voice) return ($("cu-status").textContent = t("cu.mic.wait"));
@@ -4294,7 +4288,7 @@ $("cu-mic").addEventListener("click", () => {
       if (!state && was) {
         $("cu-status").textContent = "";
         const said = $("cu-task").value.trim();
-        if (!cuMicCancelled && said && said !== before && $("cu-app").value.trim()) $("cu-run").click();
+        if (!cuMicCancelled && said && said !== before) $("cu-run").click();
       }
       was = state;
     },

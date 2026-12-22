@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>BitPull Volo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+  button { all: unset; box-sizing: border-box; position: fixed; inset: 4px; border-radius: 50%; cursor: pointer; display: grid; place-items: center;
+    background: linear-gradient(135deg, #4a6dff, #14a9cf); color: #fff; font: 800 27px/1 ui-rounded, "Segoe UI", system-ui, sans-serif;
+    border: 3px solid transparent; transition: border-color .15s, opacity .15s; }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: -6px; }
+  [data-state=listening] { border-color: #ff453a; }
+  [data-state=thinking], [data-state=working], [data-state=speaking] { border-color: #fff; }
+  [data-state=error] { border-color: #ffb020; }
+  [data-state=paused], [data-state=starting] { opacity: .6; }
+  span { transform: translateY(-1px) scale(calc(1 + var(--level, 0) * .25)); }
+</style>
+<button id="c" data-state="starting" aria-live="polite"><span>b</span></button>
+<script>
+"use strict";
+// Volo's circle on Windows and Linux (computervoice.ts): what it is doing, and a click pauses or resumes it. On Windows
+// this page is also the microphone and the voice: the browser engine takes BitPull's own voice out of what it hears.
+const RATE = 24000;
+const c = document.getElementById("c");
+const token = new URLSearchParams(location.hash.slice(1)).get("token") || "";
+let words = {}, ws = null, mic = null, out = null, playing = [], at = 0, spoken = "";
+const t = (k) => words[k] || k;
+
+function show(v) {
+  c.dataset.state = v.state;
+  const line = v.problem ? t(`cu.live.${v.problem}`) : t(`circle.${v.state}`);
+  c.title = `BitPull Volo · ${line}`;
+  c.setAttribute("aria-label", c.title);
+  // Said aloud too: who uses Volo by voice may not see a small ring change.
+  if (v.problem && v.problem !== spoken && window.speechSynthesis) {
+    const u = new SpeechSynthesisUtterance(line);
+    u.lang = words.lang || "";
+    speechSynthesis.speak(u);
+  }
+  spoken = v.problem || "";
+}
+
+async function openMic() {
+  if (mic) return true;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const ac = new AudioContext({ sampleRate: RATE, latencyHint: "interactive" });
+    await ac.resume();
+    const src = ac.createMediaStreamSource(stream);
+    const p = ac.createScriptProcessor(1024, 1, 1);
+    p.onaudioprocess = (e) => {
+      const x = e.inputBuffer.getChannelData(0), pcm = new Int16Array(x.length);
+      let sum = 0;
+      for (let i = 0; i < x.length; i++) { const s = Math.max(-1, Math.min(1, x[i])); pcm[i] = s * 32767; sum += s * s; }
+      c.style.setProperty("--level", Math.min(1, Math.sqrt(sum / x.length) * 8).toFixed(2));
+      if (ws && ws.readyState === 1 && ws.bufferedAmount < RATE * 4) ws.send(pcm.buffer);
+    };
+    src.connect(p);
+    p.connect(ac.destination); // it writes nothing: silence, but without it the engine never calls it
+    mic = { stream, ac };
+    // Unplugged, or taken away in the system's settings: open it again when there is one.
+    stream.getAudioTracks()[0].onended = () => { closeMic(); tellMic(); };
+    return true;
+  } catch { closeMic(); return false; }
+}
+function closeMic() {
+  if (!mic) return;
+  for (const tr of mic.stream.getTracks()) { tr.onended = null; tr.stop(); }
+  mic.ac.close().catch(() => {});
+  mic = null;
+}
+async function tellMic() {
+  const ok = await openMic();
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "mic", ok }));
+  if (!ok) setTimeout(() => { if (!mic && wantMic) tellMic(); }, 5000);
+}
+let wantMic = false;
+
+function play(buffer) {
+  out ||= new AudioContext({ sampleRate: RATE });
+  out.resume();
+  const pcm = new Int16Array(buffer);
+  if (!pcm.length) return;
+  const b = out.createBuffer(1, pcm.length, RATE), d = b.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) d[i] = pcm[i] / 32768;
+  const s = out.createBufferSource();
+  s.buffer = b;
+  s.connect(out.destination);
+  at = Math.max(at, out.currentTime + 0.06);
+  s.start(at);
+  at += b.duration;
+  playing.push(s);
+  s.onended = () => { playing = playing.filter((p) => p !== s); };
+}
+function hush() {
+  for (const s of playing) { try { s.stop(); } catch {} }
+  playing = [];
+  at = 0;
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/api/computer/voice?k=${encodeURIComponent(token)}`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (e) => {
+    if (typeof e.data !== "string") return play(e.data);
+    const m = JSON.parse(e.data);
+    if (m.type === "hello") wantMic = m.sound;
+    if (m.type === "hush") hush();
+    if (m.type === "state") {
+      show(m);
+      // Paused: the microphone is really closed, and the system's "in use" sign goes away.
+      if (wantMic && m.wanted && !mic && !opening) { opening = true; tellMic().finally(() => (opening = false)); }
+      if (!m.wanted) closeMic();
+    }
+  };
+  ws.onclose = () => { hush(); closeMic(); show({ state: "starting" }); setTimeout(connect, 2000); };
+}
+let opening = false;
+
+// A click pauses or resumes; dragging moves the circle.
+let from = null;
+c.addEventListener("pointerdown", (e) => { from = [e.screenX, e.screenY]; });
+c.addEventListener("pointermove", (e) => {
+  if (!from || Math.abs(e.screenX - from[0]) + Math.abs(e.screenY - from[1]) <= 4) return;
+  from = null;
+  window.__TAURI__?.window?.getCurrentWindow().startDragging().catch(() => {});
+});
+c.addEventListener("click", () => {
+  if (!from && window.PointerEvent && event.detail) return;
+  from = null;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "toggle" }));
+});
+c.addEventListener("contextmenu", (e) => e.preventDefault());
+
+(async () => {
+  const lang = new URLSearchParams(location.hash.slice(1)).get("lang") || "en";
+  const get = (l) => fetch(`/i18n/${l}.json`).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  words = { ...(await get("en")), ...(lang === "en" ? {} : await get(lang)), lang };
+  connect();
+})();
+</script>
+</html>

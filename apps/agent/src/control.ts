@@ -536,9 +536,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // BitPull using the computer: which model sees the screen, chosen here or automatic (2026-12-17).
     "GET /api/computer": async () => {
       const [models, now] = await Promise.all([screenModels(ctx), screenModel(ctx).catch(() => null)]);
-      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, speak: ctx.config.computerUse?.speak !== false, live: ctx.config.computerUse?.live !== false, liveOffer: computer.liveOffer ?? (await ctx.client.aiLive().catch(() => null)), liveCredits: liveBridge.creditsLeft, liveProblem: liveBridge.problem, now, models, state: computer.state, last: computer.last, platform: process.platform };
+      return { enabled: !!ctx.config.computerUse?.enabled, model: ctx.config.computerUse?.model ?? "auto", wake: !!ctx.config.computerUse?.wake, speak: ctx.config.computerUse?.speak !== false, live: ctx.config.computerUse?.live !== false, liveOffer: computer.liveOffer ?? (await ctx.client.aiLive().catch(() => null)), liveCredits: liveBridge.creditsLeft, liveProblem: liveBridge.problem, now, models, state: computer.state, voice: computer.voice?.view ?? null, last: computer.last, platform: process.platform };
     },
-    // Windows and Linux: a request written in the panel, on one app; the panel reads how it went from GET /api/computer.
+    // Windows and Linux: a request written in the panel, on the whole computer; the panel reads how it went from GET /api/computer.
     // "How are you finding BitPull?" (2026-12-18): asked only to people signed in, sent with where they were (rating.ts).
     "GET /api/rating": async () => ({ canAsk: ctx.client.loggedIn }),
     "POST /api/rating": async (b) => {
@@ -547,16 +547,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await sendRating(ctx.client, o, { version: APP_VERSION, platform: process.platform, language: ctx.config.language ?? "en" });
       return { ok: true };
     },
-    "GET /api/computer/apps": async () => ({ apps: await computer.apps() }),
     "POST /api/computer/task": async (b) => {
-      const o = z.object({ text: z.string().trim().min(1).max(2000), app: z.string().trim().min(1).max(200) }).strict().parse(b);
+      const o = z.object({ text: z.string().trim().min(1).max(2000) }).strict().parse(b);
       if (!ctx.config.computerUse?.enabled) throw new Error("computer_use_off");
       // A refusal (busy, not on this computer, brain stopped) comes back at once; the request itself runs on.
-      const started = computer.runTask(o.text, o.app);
+      const started = computer.runTask(o.text);
       started.catch(() => null);
       await Promise.race([started, new Promise((r) => setTimeout(r, 1500))]);
       return { ok: true };
     },
+    // The desktop app asks whether to show Volo's circle (Windows and Linux; the Mac has its own).
+    "GET /api/computer/circle": async () => ({ show: !!computer.voice }),
     "POST /api/computer/task/stop": async () => (computer.stopTask(), { ok: true }),
     "POST /api/computer": async (b) => {
       const o = z.object({ enabled: z.boolean().optional(), model: z.string().min(1).max(200).optional(), wake: z.boolean().optional(), speak: z.boolean().optional(), live: z.boolean().optional() }).strict().parse(b);
@@ -2155,9 +2156,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (url.pathname !== "/api/update/safe") lastUse = Date.now();
 
       // The pages: each with its own nonce, under a policy that runs no script from elsewhere.
-      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/ide")) {
+      if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/ide" || url.pathname === "/circle")) {
         const ide = url.pathname === "/ide" ? (await uiAsset("ide.html"))?.toString("utf8") : undefined;
-        const html = url.pathname === "/" ? await dashboardHtml() : ide && withBuild(ide, await uiBuild(APP_VERSION));
+        const html = url.pathname === "/" ? await dashboardHtml() : url.pathname === "/circle" ? (await uiAsset("circle.html"))?.toString("utf8") : ide && withBuild(ide, await uiBuild(APP_VERSION));
         if (!html) return send(res, 404, { error: "not_found" });
         const n = nonce();
         // VS Code's port is only allowed in the page's rules: without one (or if it cannot be saved), the classic editor stays.
@@ -2475,7 +2476,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     }
   });
   server.on("upgrade", (req, socket, head) => {
-    if (!liveBridge.handleUpgrade(req, socket, head) && !browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
+    if (!liveBridge.handleUpgrade(req, socket, head) && !computer.voice?.handleUpgrade(req, socket, head, boundPort) && !browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
   });
   const stopUsage = startUsageReports(ctx);
   // Work left at the person's Kaggle when BitPull was closed: followed again, its results come home.

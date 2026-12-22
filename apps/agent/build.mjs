@@ -52,6 +52,8 @@ function uiFiles() {
   // The official logos of the connectors (simple-icons and gilbarbara/logos, CC0; scripts/gen-brand-icons.mjs).
   out.push(["brand-icons.js", join(here, "ui", "brand-icons.js")]);
   out.push(["brand-icons.css", join(here, "ui", "brand-icons.css")]);
+  // Volo's circle on Windows and Linux.
+  out.push(["circle.html", join(here, "ui", "circle.html")]);
   // The chat's microphone and spoken conversation.
   out.push(["voice.js", join(here, "ui", "voice.js")]);
   // The skills that come with the app (copied to ~/.bitpull/skills the first time, then the person's).

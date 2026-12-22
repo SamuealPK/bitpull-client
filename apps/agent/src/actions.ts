@@ -1880,6 +1880,7 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/computer": "Turning on BitPull using the computer, or choosing who sees the screen, is the person's own choice: never an AI's.",
   "GET /api/rating": "Whether the panel may ask the person how they find BitPull: the panel's own question.",
   "POST /api/rating": "The person's own rating of BitPull, given by them in the panel: never by an AI.",
+  "GET /api/computer/circle": "Whether the desktop app shows the blue circle of Volo on Windows and Linux: asked by the app itself.",
   "GET /api/computer/apps": "The list of open apps for the person's own request on Windows and Linux: shown in the panel only.",
   "POST /api/computer/task": "A request that acts in the person's apps on Windows and Linux is written by the person in the panel, never started by an AI.",
   "POST /api/computer/task/stop": "Stopping the person's own request is a button in the panel.",
