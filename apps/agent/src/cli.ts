@@ -108,7 +108,7 @@ AI in the terminal (the BitPull app or "bitpull start" not needed, except for en
 Made in the browser (Crea con BitPull, app.bitpull.cloud)
   bitpull web-projects            your projects made in the browser or on the phone; --workspace <name|id> for a
                                   shared workspace's (the list of workspaces is shown at the end)
-  bitpull web-projects open <id>  bring one here as a folder in ~/BitPull Sites; it stays in sync with the browser
+  bitpull web-projects open <id>  bring one here as a folder in ~/BitPull Sites; it stays in sync with the browser (--in code or --in cursor opens it there)
                                   both ways while BitPull runs (the app or "bitpull start")
   bitpull web-projects sync [<folder>] [on|off]   sync now, or turn "Sync with the browser" on or off for a folder
 
@@ -615,6 +615,11 @@ async function main(argv: string[]): Promise<void> {
       const { cloudWorkspaceMain } = await import("./cloudworkspace.js");
       process.exit(await cloudWorkspaceMain());
     }
+    case "cloud-editor": {
+      // Only on a BitPull cloud machine for VS Code or Cursor (cloudeditor.ts).
+      const { cloudEditorMain } = await import("./cloudeditor.js");
+      process.exit(await cloudEditorMain());
+    }
     case "cloud-worker": {
       // Only on a BitPull cloud machine (cloudworker.ts): its token and agent come from its environment.
       const { cloudWorkerMain } = await import("./cloudworker.js");
@@ -1053,18 +1058,24 @@ async function main(argv: string[]): Promise<void> {
       await runMcpStdio(ctx);
       return;
     }
-    case undefined:
     case "web-projects": {
       requireLogin(cfg);
       const words = [arg, ...rest].filter((w): w is string => typeof w === "string");
       if (arg === "open") {
         const id = rest[0];
-        if (!id) throw new Error("Usage: bitpull web-projects open <id>");
+        if (!id) throw new Error("Usage: bitpull web-projects open <id> [--in code|cursor]");
+        const inAt = rest.indexOf("--in");
+        const editor = inAt >= 0 ? rest[inAt + 1] : undefined;
+        if (inAt >= 0 && !["code", "cursor"].includes(editor ?? "")) throw new Error("--in takes code (VS Code) or cursor.");
         const r = await downloadWebProject(ctx.client, id);
         const real = await realpath(r.folder);
         if (!cfg.folders.includes(real)) cfg.folders.push(real);
         await saveConfig(cfg);
         console.log(`"${r.name}" is now in ${real} (${r.files} files). It stays in sync with the browser while BitPull runs ("bitpull start" or the app).`);
+        if (editor) {
+          const { openInEditor } = await import("./cloudeditor.js");
+          if (!(await openInEditor(editor as "code" | "cursor", real))) console.log(`The command "${editor}" is not here: open the folder from ${editor === "code" ? "VS Code" : "Cursor"} (File > Open Folder).`);
+        }
         return;
       }
       if (arg === "sync") {
@@ -1107,6 +1118,7 @@ async function main(argv: string[]): Promise<void> {
       console.log("Bring one here: bitpull web-projects open <id>");
       return;
     }
+    case undefined:
     case "help":
       console.log(HELP);
       return;

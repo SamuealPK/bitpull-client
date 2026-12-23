@@ -30,13 +30,13 @@ export function chatMarkdown(name: string, chat: { role: string; text: string; s
   return [`# ${name}`, "", "The conversation from Crea con BitPull (browser or phone).", "", ...chat.flatMap((m) => [`## ${m.role === "user" ? "You" : "BitPull"}`, "", m.text, ...(m.steps?.length ? ["", `Files: ${m.steps.join(", ")}`] : []), ""])].join("\n");
 }
 
-export async function downloadWebProject(client: WebProjectsClient, id: string, parent = SITES_DIR()) {
+export async function downloadWebProject(client: WebProjectsClient, id: string, parent = SITES_DIR(), exact?: string) {
   // The revision before reading the files: a change made meanwhile only makes the first sync compare them again.
   const rev = client.webSyncState ? ((await client.webSyncState(id).catch(() => null))?.rev ?? -1) : -1;
   const p = await client.webProject(id);
   const base = siteSlug(p.name);
   await mkdir(parent, { recursive: true });
-  let folder = "";
+  let folder = exact ?? "";
   for (let i = 1; i < 100 && !folder; i++) {
     const c = join(parent, i === 1 ? base : `${base}-${i}`);
     if (!(await stat(c).then(() => true, () => false))) folder = c;

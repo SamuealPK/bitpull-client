@@ -31,6 +31,15 @@
  * - error reports: an uncaught error, or an answer 500+, shows in BitPull's "Backend" page (message, route, status;
  *   never the request's body). In a catch: await logError(env, err, request). Works once published with BitPull.
  *
+ * Away from BitPull (the person's own Cloudflare account, or their own computer or server with run/run.mjs), nothing
+ * above calls BitPull. The same functions use the owner's own keys, set as secrets or variables of the server:
+ * - sign-in with email and password: always; Google: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET; GitHub:
+ *   GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET (the address to allow there: https://<the app>/auth/google/callback);
+ * - emails: RESEND_API_KEY and EMAIL_FROM ("My app <hello@example.com>"); EMAIL_CONFIRM=1 also sends "confirm your email";
+ * - AI: AI_API_KEY, AI_MODEL and, for a service other than OpenAI, AI_BASE_URL (any service with OpenAI's API, a model on
+ *   the person's own computer too). Pictures: AI_IMAGE_MODEL. Voice: AI_SPEECH_MODEL. Videos need BitPull;
+ * - scheduled tasks: CRON_TASKS, a JSON list such as [{"name":"report","schedule":{"kind":"daily","time":"08:00","tz":"Europe/Rome"}}].
+ *
  * Keep this file as it is: BitPull may update it. Write the app's own routes in server/index.js.
  */
 
@@ -70,8 +79,11 @@ function cookieOf(request, name) {
 /** True only for local development over plain http (wrangler dev, the app's own preview). */
 function localHttp(request) {
   const url = new URL(request.url);
-  return url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
+  // On the person's own server without https (run/run.mjs says so), the plain cookie: the other one needs https.
+  return url.protocol === "http:" && (globalThis.__bitpullHttp === true || url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
 }
+/** Away from BitPull: the owner's own keys are used (see the top of this file). In the preview on a computer, only if they are there. */
+const outside = (env) => !env.BITPULL_URL && (env.SITE_ID !== "local" || !!(env.AI_API_KEY || env.AI_BASE_URL || env.RESEND_API_KEY));
 const cookieName = (request) => (localHttp(request) ? DEV_COOKIE : COOKIE);
 const sessionCookie = (request, token, maxAge) =>
   localHttp(request) ? `${DEV_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}` : `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
@@ -121,8 +133,31 @@ async function readToken(env, token) {
   return fresh ? p : null;
 }
 
-// ---- emails (sent by BitPull) ------------------------------------------------------------------------------
+// ---- emails (sent by BitPull, or with the owner's own key away from it) ------------------------------------
+const MAILS = {"en":{"confirm":["Confirm your email for {app}","Thanks for signing up to {app}. Confirm your email address with the button below. The link works for 24 hours.\n\nIf you did not sign up, ignore this email.","Confirm my email"],"reset":["Choose a new password for {app}","Someone asked to reset the password of your {app} account. Choose a new one with the button below. The link works for one hour, once.\n\nIf it was not you, ignore this email: your password does not change.","Choose a new password"]},"zh":{"confirm":["确认你在 {app} 的邮箱","感谢你注册 {app}。请点击下方按钮确认你的邮箱地址。链接 24 小时内有效。\n\n如果你没有注册，请忽略这封邮件。","确认我的邮箱"],"reset":["为 {app} 设置新密码","有人请求重置你在 {app} 的账户密码。请点击下方按钮设置新密码。链接一小时内有效，只能使用一次。\n\n如果不是你本人，请忽略这封邮件：你的密码不会改变。","设置新密码"]},"hi":{"confirm":["{app} के लिए अपना ईमेल पुष्टि करें","{app} पर साइन अप करने के लिए धन्यवाद। नीचे दिए बटन से अपना ईमेल पता पुष्टि करें। लिंक 24 घंटे तक चलता है।\n\nअगर आपने साइन अप नहीं किया, तो इस ईमेल को अनदेखा करें।","मेरा ईमेल पुष्टि करें"],"reset":["{app} के लिए नया पासवर्ड चुनें","किसी ने आपके {app} खाते का पासवर्ड रीसेट करने को कहा है। नीचे दिए बटन से नया पासवर्ड चुनें। लिंक एक घंटे तक, सिर्फ़ एक बार चलता है।\n\nअगर यह आप नहीं थे, तो इस ईमेल को अनदेखा करें: आपका पासवर्ड नहीं बदलेगा।","नया पासवर्ड चुनें"]},"es":{"confirm":["Confirma tu correo para {app}","Gracias por registrarte en {app}. Confirma tu dirección de correo con el botón de abajo. El enlace vale 24 horas.\n\nSi no te registraste, ignora este correo.","Confirmar mi correo"],"reset":["Elige una nueva contraseña para {app}","Alguien pidió restablecer la contraseña de tu cuenta de {app}. Elige una nueva con el botón de abajo. El enlace vale una hora, una sola vez.\n\nSi no fuiste tú, ignora este correo: tu contraseña no cambia.","Elegir una nueva contraseña"]},"ar":{"confirm":["أكّد بريدك الإلكتروني في {app}","شكرًا لتسجيلك في {app}. أكّد عنوان بريدك الإلكتروني بالزر أدناه. الرابط صالح لمدة 24 ساعة.\n\nإذا لم تسجّل، فتجاهل هذه الرسالة.","تأكيد بريدي الإلكتروني"],"reset":["اختر كلمة مرور جديدة لـ {app}","طلب شخص ما إعادة تعيين كلمة مرور حسابك في {app}. اختر كلمة جديدة بالزر أدناه. الرابط صالح لمدة ساعة ولمرة واحدة.\n\nإذا لم تكن أنت، فتجاهل هذه الرسالة: لن تتغير كلمة مرورك.","اختيار كلمة مرور جديدة"]},"fr":{"confirm":["Confirmez votre e-mail pour {app}","Merci de vous être inscrit à {app}. Confirmez votre adresse e-mail avec le bouton ci-dessous. Le lien est valable 24 heures.\n\nSi vous ne vous êtes pas inscrit, ignorez cet e-mail.","Confirmer mon e-mail"],"reset":["Choisissez un nouveau mot de passe pour {app}","Quelqu'un a demandé à réinitialiser le mot de passe de votre compte {app}. Choisissez-en un nouveau avec le bouton ci-dessous. Le lien est valable une heure, une seule fois.\n\nSi ce n'était pas vous, ignorez cet e-mail : votre mot de passe ne change pas.","Choisir un nouveau mot de passe"]},"bn":{"confirm":["{app} এর জন্য আপনার ইমেল নিশ্চিত করুন","{app} এ সাইন আপ করার জন্য ধন্যবাদ। নিচের বোতাম দিয়ে আপনার ইমেল ঠিকানা নিশ্চিত করুন। লিংকটি ২৪ ঘণ্টা কাজ করবে।\n\nআপনি সাইন আপ না করলে এই ইমেল উপেক্ষা করুন।","আমার ইমেল নিশ্চিত করুন"],"reset":["{app} এর জন্য নতুন পাসওয়ার্ড বেছে নিন","কেউ আপনার {app} অ্যাকাউন্টের পাসওয়ার্ড রিসেট করতে চেয়েছে। নিচের বোতাম দিয়ে নতুন পাসওয়ার্ড বেছে নিন। লিংকটি এক ঘণ্টা, একবারই কাজ করবে।\n\nআপনি না হলে এই ইমেল উপেক্ষা করুন: আপনার পাসওয়ার্ড বদলাবে না।","নতুন পাসওয়ার্ড বেছে নিন"]},"pt":{"confirm":["Confirme seu e-mail para {app}","Obrigado por se cadastrar em {app}. Confirme seu endereço de e-mail com o botão abaixo. O link vale por 24 horas.\n\nSe você não se cadastrou, ignore este e-mail.","Confirmar meu e-mail"],"reset":["Escolha uma nova senha para {app}","Alguém pediu para redefinir a senha da sua conta em {app}. Escolha uma nova com o botão abaixo. O link vale por uma hora, uma única vez.\n\nSe não foi você, ignore este e-mail: sua senha não muda.","Escolher uma nova senha"]},"ru":{"confirm":["Подтвердите email для {app}","Спасибо за регистрацию в {app}. Подтвердите свой адрес email кнопкой ниже. Ссылка действует 24 часа.\n\nЕсли вы не регистрировались, просто проигнорируйте это письмо.","Подтвердить email"],"reset":["Выберите новый пароль для {app}","Кто-то запросил сброс пароля вашего аккаунта {app}. Выберите новый пароль кнопкой ниже. Ссылка действует один час и только один раз.\n\nЕсли это были не вы, проигнорируйте письмо: пароль не изменится.","Выбрать новый пароль"]},"id":{"confirm":["Konfirmasi email Anda untuk {app}","Terima kasih telah mendaftar di {app}. Konfirmasi alamat email Anda dengan tombol di bawah. Tautan berlaku 24 jam.\n\nJika Anda tidak mendaftar, abaikan email ini.","Konfirmasi email saya"],"reset":["Pilih kata sandi baru untuk {app}","Seseorang meminta reset kata sandi akun {app} Anda. Pilih kata sandi baru dengan tombol di bawah. Tautan berlaku satu jam, sekali saja.\n\nJika bukan Anda, abaikan email ini: kata sandi Anda tidak berubah.","Pilih kata sandi baru"]},"de":{"confirm":["Bestätige deine E-Mail für {app}","Danke für deine Anmeldung bei {app}. Bestätige deine E-Mail-Adresse mit dem Button unten. Der Link gilt 24 Stunden.\n\nWenn du dich nicht angemeldet hast, ignoriere diese E-Mail.","Meine E-Mail bestätigen"],"reset":["Wähle ein neues Passwort für {app}","Jemand hat das Zurücksetzen des Passworts deines {app}-Kontos angefordert. Wähle mit dem Button unten ein neues. Der Link gilt eine Stunde, nur einmal.\n\nWenn du es nicht warst, ignoriere diese E-Mail: Dein Passwort ändert sich nicht.","Neues Passwort wählen"]},"it":{"confirm":["Conferma la tua email per {app}","Grazie per esserti iscritto a {app}. Conferma il tuo indirizzo email con il pulsante qui sotto. Il link vale 24 ore.\n\nSe non ti sei iscritto, ignora questa email.","Conferma la mia email"],"reset":["Scegli una nuova password per {app}","Qualcuno ha chiesto di reimpostare la password del tuo account {app}. Scegline una nuova con il pulsante qui sotto. Il link vale un'ora, una volta sola.\n\nSe non sei stato tu, ignora questa email: la password non cambia.","Scegli una nuova password"]}};
+const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+async function ownEmail(env, m) {
+  if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return { ok: false, error: "email_off" };
+  if (m.kind === "confirm" && String(env.EMAIL_CONFIRM || "") !== "1") return { ok: false, error: "email_flow_off" };
+  let mail = { subject: m.subject, html: m.html, text: m.text };
+  if (m.kind !== "custom") {
+    const lang = String(m.lang || "en").toLowerCase().split(",").map((x) => x.trim().slice(0, 2)).find((x) => MAILS[x]) || "en";
+    const app = String(env.EMAIL_FROM).replace(/<.*$/, "").replace(/"/g, "").trim() || new URL(m.link).hostname;
+    const [subject, body, button] = MAILS[lang][m.kind].map((x) => x.replaceAll("{app}", app));
+    const html = body.split("\n\n").map((x) => `<p>${escHtml(x)}</p>`).join("");
+    mail = { subject, text: `${body}\n\n${button}: ${m.link}`, html: `<div dir="${lang === "ar" ? "rtl" : "ltr"}" style="font:15px/1.6 system-ui,sans-serif;max-width:560px">${html}<p><a href="${escHtml(m.link)}">${escHtml(button)}</a></p></div>` };
+  }
+  try {
+    const res = await fetch(env.EMAIL_API_URL || "https://api.resend.com/emails", { method: "POST", headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" }, body: JSON.stringify({ from: env.EMAIL_FROM, to: [m.to], subject: mail.subject, ...(mail.html ? { html: mail.html } : {}), ...(mail.text ? { text: mail.text } : {}) }) });
+    if (res.ok) return { ok: true };
+    console.error("Email not sent:", res.status, (await res.text().catch(() => "")).slice(0, 300));
+    return { ok: false, error: "email_send_failed" };
+  } catch {
+    return { ok: false, error: "offline" };
+  }
+}
 async function callEmail(env, payload) {
+  if (outside(env)) return ownEmail(env, payload);
   if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") return { ok: false, error: "email_needs_publish" };
   const body = JSON.stringify({ site: String(env.SITE_ID), ts: Date.now(), nonce: randomId(12), ...payload });
   const key = await crypto.subtle.importKey("raw", enc.encode(env.AUTH_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -154,7 +189,56 @@ export class AiError extends Error {
     this.status = status;
   }
 }
+// ---- AI with the owner's own key, away from BitPull: any service with OpenAI's API ----
+async function ownAi(env, path, body) {
+  if (!env.AI_API_KEY && !env.AI_BASE_URL) throw new AiError("ai_off", 0, "The AI is not set up on this server: it needs AI_API_KEY.");
+  let res;
+  try {
+    res = await fetch(`${String(env.AI_BASE_URL || "https://api.openai.com/v1").replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(env.AI_API_KEY ? { authorization: `Bearer ${env.AI_API_KEY}` } : {}) }, body: JSON.stringify(body) });
+  } catch {
+    throw new AiError("offline", 0, "The AI cannot be reached right now: try again in a moment.");
+  }
+  if (!res.ok) {
+    // The service's own words go to the server's log only: they may name the account.
+    console.error("AI:", res.status, (await res.text().catch(() => "")).slice(0, 300));
+    throw new AiError(`error_${res.status}`, res.status, "The AI cannot answer right now.");
+  }
+  return res;
+}
+const ownModel = (value, name) => {
+  if (!value) throw new AiError("ai_off", 0, `The AI is not set up on this server: it needs ${name}.`);
+  return value;
+};
+const ownChat = (env, { messages, system, maxTokens }, stream) =>
+  ownAi(env, "/chat/completions", {
+    model: ownModel(env.AI_MODEL, "AI_MODEL"),
+    messages: [...(system ? [{ role: "system", content: String(system) }] : []), ...messages.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content ?? "") }))],
+    ...(maxTokens ? { max_tokens: Math.floor(Number(maxTokens)) } : {}),
+    ...(stream ? { stream: true } : {}),
+  });
+/** What one line of the answer adds to the text; null ends it. BitPull's lines, or OpenAI's ("data: {...}"). */
+function lineText(line) {
+  const own = line.startsWith("data:");
+  const raw = own ? line.slice(5).trim() : line;
+  if (raw === "[DONE]") return null;
+  let msg = null;
+  try {
+    msg = JSON.parse(raw);
+  } catch {}
+  if (!msg) return "";
+  if (own) return (msg.choices && msg.choices[0] && msg.choices[0].delta && msg.choices[0].delta.content) || "";
+  if (msg.t === "done" || msg.t === "error") return null;
+  return (msg.t === "text" && msg.text) || "";
+}
 async function callAi(env, opts, stream) {
+  if (outside(env)) {
+    if (!opts || !Array.isArray(opts.messages) || !opts.messages.length) throw new AiError("invalid_request", 400, "ai.chat needs messages: [{ role: \"user\", content: \"...\" }].");
+    const res = await ownChat(env, opts, stream);
+    if (stream) return res;
+    const data = await res.json().catch(() => null);
+    const content = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
+    return new Response(JSON.stringify({ text: typeof content === "string" ? content : "" }));
+  }
   if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") throw new AiError("ai_needs_publish", 0, "AI works once the app is published with BitPull.");
   const { messages, system, model, maxTokens, request } = opts || {};
   if (!Array.isArray(messages) || !messages.length) throw new AiError("invalid_request", 400, "ai.chat needs messages: [{ role: \"user\", content: \"...\" }].");
@@ -188,6 +272,23 @@ async function callAi(env, opts, stream) {
 
 /** A picture made by the app's AI: { image: base64 PNG, format: "png" }. Same rules and limits as ai.chat. */
 async function aiImage(env, opts) {
+  if (outside(env)) {
+    const o = opts || {};
+    if (o.__kind) throw new AiError("ai_video_needs_bitpull", 0, "Videos work when the app is published with BitPull.");
+    if (o.__speech) {
+      if (!o.text) throw new AiError("invalid_request", 400, "ai.speak needs a text.");
+      const res = await ownAi(env, "/audio/speech", { model: ownModel(env.AI_SPEECH_MODEL, "AI_SPEECH_MODEL"), input: String(o.text).slice(0, 4000), voice: String(o.voice || "").split(":").pop() || "alloy" });
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = "";
+      for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      return { audio: btoa(bin), mime: res.headers.get("content-type") || "audio/mpeg" };
+    }
+    if (!o.prompt) throw new AiError("invalid_request", 400, "ai.image needs a prompt.");
+    const data = await (await ownAi(env, "/images/generations", { model: ownModel(env.AI_IMAGE_MODEL, "AI_IMAGE_MODEL"), prompt: String(o.prompt).slice(0, 2000), ...(o.size ? { size: String(o.size) } : {}) })).json().catch(() => ({}));
+    const image = data && data.data && data.data[0] && data.data[0].b64_json;
+    if (!image) throw new AiError("error_0", 0, "The AI cannot make the picture right now.");
+    return { image, format: "png" };
+  }
   if (!env.BITPULL_URL || !env.SITE_ID || env.SITE_ID === "local") throw new AiError("ai_needs_publish", 0, "AI works once the app is published with BitPull.");
   const { prompt, size, request, text, voice, __speech, __kind, seconds, aspect, id } = opts || {};
   if (__kind === "video_status" && !id) throw new AiError("invalid_request", 400, "ai.videoStatus needs the id ai.video gave.");
@@ -240,12 +341,9 @@ export const ai = {
           if (nl >= 0) {
             const line = buf.slice(0, nl);
             buf = buf.slice(nl + 1);
-            let msg = null;
-            try {
-              msg = JSON.parse(line);
-            } catch {}
-            if (msg && msg.t === "text" && msg.text) return controller.enqueue(enc.encode(msg.text));
-            if (msg && (msg.t === "done" || msg.t === "error")) return controller.close();
+            const text = lineText(line.trim());
+            if (text === null) return controller.close();
+            if (text) return controller.enqueue(enc.encode(text));
             continue;
           }
           const { value, done } = await reader.read();
@@ -393,6 +491,7 @@ export async function handleAuth(request, env) {
   }
   if (route === "providers") {
     if (env.SITE_ID === "local") return json({ providers: [] });
+    if (outside(env)) return json({ providers: ["google", "github"].filter((x) => ownProvider(env, x)) });
     const r = await fetch(`${env.BITPULL_URL}/public/auth/providers?site=${encodeURIComponent(env.SITE_ID)}`).catch(() => null);
     const data = r && r.ok ? await r.json().catch(() => null) : null;
     return json({ providers: Array.isArray(data?.providers) ? data.providers : [] });
@@ -437,11 +536,13 @@ export async function handleAuth(request, env) {
     return new Response(null, { status: 302, headers });
   }
   if (route === "google" || route === "github" || route === "apple" || route === "microsoft" || route === "phone") {
+    if (outside(env)) return new Response("This way of signing in is not set up on this server: use email and password.", { status: 400 });
     if (env.SITE_ID === "local") return new Response("Sign-in with Google, GitHub, Apple, Microsoft or a phone number works once the app is published with BitPull. Use email and password while you build it.", { status: 400 });
     const back = `${url.origin}/auth/callback`;
     return Response.redirect(`${env.BITPULL_URL}/site-auth/${env.SITE_ID}/${route}?return=${encodeURIComponent(back)}`, 302);
   }
   if (route === "callback") {
+    if (outside(env)) return Response.redirect(`${url.origin}/?signin=failed`, 302);
     const p = await readToken(env, url.searchParams.get("token"));
     if (!p) return Response.redirect(`${url.origin}/?signin=failed`, 302);
     const [provider, subject] = String(p.sub).split(/:(.*)/s);
