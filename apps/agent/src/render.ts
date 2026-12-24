@@ -69,7 +69,7 @@ export interface SceneInfo {
 }
 
 export { findBlender } from "./blenderlocal.js";
-import { hoursFor, isFar, leastRented, renderFar, RENTED_CARD, stopFar, type RenderPlace } from "./farrender.js";
+import { hoursFor, isFar, leastRented, renderFar, RENTED_CARD, stopFar, type FarPlace, type RenderPlace } from "./farrender.js";
 import { BLENDER_FOR_RENDERS } from "./blenderlocal.js";
 import { findBlender } from "./blenderlocal.js";
 
@@ -163,7 +163,7 @@ export interface RenderPlan {
    */
   placement: RenderPlace;
   teamId?: string;
-  where: "mine" | "mine_first" | "community" | "waiting" | "group" | "rented";
+  where: "mine" | "mine_first" | "community" | "waiting" | "group" | FarPlace;
   /** The person's own computers that can render it now, and other people's. */
   ownComputers: string[];
   computers: number;
@@ -564,7 +564,7 @@ async function farRender(ctx: AgentContext, plan: RenderPlan, state: RenderState
   state.state = "rendering";
   await save();
   try {
-    const done = await renderFar(ctx, [{ blend: plan.scene.packed ?? plan.file, ranges: plan.parts, frames: join(plan.outputDir, "frames") }], { title: basename(plan.file), ...(plan.price.creditsPerGpuHour ? { hours: hoursFor(plan.maxCredits, plan.price.creditsPerGpuHour) } : {}) }, {
+    const done = await renderFar(ctx, plan.placement === "kaggle" ? "kaggle" : "rented", [{ blend: plan.scene.packed ?? plan.file, ranges: plan.parts, frames: join(plan.outputDir, "frames") }], { title: basename(plan.file), ...(plan.price.creditsPerGpuHour ? { hours: hoursFor(plan.maxCredits, plan.price.creditsPerGpuHour) } : {}) }, {
       stopped,
       started: async (handle) => {
         part.far = handle;
@@ -720,6 +720,8 @@ export function planText(p: RenderPlan): string {
       ? `only on ${own}, free`
       : p.where === "group"
       ? `on your group's computers (${p.computers} on), free between members`
+      : p.where === "kaggle"
+      ? "on the free graphics cards of your own Kaggle account"
       : p.where === "rented"
       ? `on a graphics card BitPull rents for you: about ${p.price.creditsPerGpuHour} bought credits an hour, plus the minutes to start`
       : p.where === "mine_first"

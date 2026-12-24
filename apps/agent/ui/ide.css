@@ -473,6 +473,12 @@ button.small { padding: 2px 8px; font-size: 12px; min-height: 22px; }
 #pv-frame.tablet { width: 820px; max-width: 100%; height: calc(100% - 24px); margin: 12px 0; border-radius: 10px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
 #pv-frame.phone { width: 390px; max-width: 100%; height: min(844px, calc(100% - 24px)); margin: 12px 0; border-radius: 22px; box-shadow: 0 8px 30px rgba(0,0,0,.35); }
 .pv-empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 24px; gap: 4px; background: var(--side); }
+/* A video's folder: the live preview of its scenes in place of a site (videolive.js). */
+.pv-film { position: absolute; inset: 0; overflow: auto; padding: 12px; background: var(--side); }
+#preview-pane.film .pv-bar > *:not(#pv-close):not(#pv-film-title) { display: none; }
+#preview-pane.film #pv-empty, #preview-pane.film #pv-frame, #preview-pane.film #pv-servers { display: none; }
+#pv-film-title { flex: 1; font-weight: 600; color: var(--bright); padding: 0 6px; }
+.pv-film .vl button:not(.vl-card) { padding: 4px 10px; font-size: 12px; }
 .pv-empty h3 { margin: 0; color: var(--bright); font-weight: 600; }
 .pv-marks { max-height: 38%; overflow: auto; border-top: 1px solid var(--line); padding: 6px 10px; background: var(--side); }
 .pv-marks p { margin: 2px 0 6px; }

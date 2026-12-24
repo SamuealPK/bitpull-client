@@ -8,7 +8,8 @@ export const KAGGLE_USAGE = `Usage:
   bitpull kaggle connect                        paste your token (kaggle.com/settings/api)
   bitpull kaggle use <user>                     which account to use, when you connected more than one
   bitpull kaggle disconnect                     forget the account in use
-  bitpull kaggle run <script.py> [files…] [--packages "a b"] [--tpu|--cpu] [--hours n]
+  bitpull kaggle run <script.py> [files…] [--packages "a b"] [--tpu|--cpu] [--hours n] [--for-ai]
+                                                (--for-ai: a script with Blender, for data science or AI; Kaggle's rules leave out other rendering)
   bitpull kaggle ask <questions.txt> [--model owner/name]
   bitpull kaggle transcribe <audio or video files…>
   bitpull kaggle images <descriptions.txt>
@@ -76,9 +77,10 @@ export async function kaggleCommand(args: string[], api: Api, ask = question, pr
   if (what === "run") {
     const packages = option("--packages")?.split(/[\s,]+/).filter(Boolean);
     const hours = option("--hours");
+    const aiPurpose = flag("--for-ai") || undefined;
     const accelerator = flag("--tpu") ? "tpu" : flag("--cpu") ? "cpu" : undefined;
     const [script, ...files] = more;
-    if (script) body = { kind: "script", script: resolve(script), files: files.map((f) => resolve(f)), packages, accelerator, maxHours: hours ? Number(hours) : undefined };
+    if (script) body = { kind: "script", script: resolve(script), files: files.map((f) => resolve(f)), packages, accelerator, aiPurpose, maxHours: hours ? Number(hours) : undefined };
   } else if (what === "transcribe" && more.length) body = { kind: "transcribe", files: more.map((f) => resolve(f)) };
   else if (what === "ask" || what === "images") {
     const model = option("--model");

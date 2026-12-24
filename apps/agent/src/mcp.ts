@@ -175,10 +175,10 @@ export const MCP_GROUPS: McpGroup[] = [
   },
   {
     tool: "bitpull_projects",
-    about: "New projects and sites, starting a site's preview, projects made with Crea con BitPull (browser or phone) and community templates.",
+    about: "New projects and sites, the agents that work in Projects (start, follow, write to, stop), starting a site's preview, projects made with Crea con BitPull (browser or phone) and community templates.",
     notes: "start_preview returns a job: follow it with preview_job until it gives the address, then look at the site with bitpull_preview. A project opened with web_project_open stays in sync with the browser both ways while BitPull runs (web_project_sync).",
     old: [
-      "bitpull_new_project", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_start_preview", "bitpull_preview_job",
+      "bitpull_new_project", "bitpull_project_agents", "bitpull_project_agent_start", "bitpull_project_agent_status", "bitpull_project_agent_message", "bitpull_project_agent_stop", "bitpull_new_site", "bitpull_mobile_stores", "bitpull_lora_train", "bitpull_start_preview", "bitpull_preview_job",
       "bitpull_web_projects", "bitpull_web_project_open", "bitpull_web_project_sync",
       "bitpull_community_templates", "bitpull_template_copy", "bitpull_template_publish", "bitpull_find_code",
     ],

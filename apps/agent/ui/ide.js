@@ -2137,6 +2137,7 @@
     if (on) requestAnimationFrame(() => previewWidth(Number(store.get("pvWidth", 46))));
     clearTimeout(pv.timer);
     previewPoll();
+    if (!on && filmBoard) filmBoard.stop();
     relayout();
   }
   /** `url`: the proxy's address shown in the frame; `target`: the site's own address, shown to the person. */
@@ -2204,8 +2205,31 @@
    * still answers; else, if BitPull had started it (after a restart its server is gone), BitPull starts it
    * again the same way; else the "Start preview" button.
    */
+  /**
+   * A video's folder (film.json) has no site: the preview shows its scenes as they are made, with what is happening
+   * and how far it is (2026-12-23). True when it is one.
+   */
+  let filmBoard = null;
+  async function filmForFolder() {
+    const f = folder;
+    const film = !!f && (await api("/api/video/live", { folder: f }).then(() => true, () => false));
+    if (f !== folder) return false;
+    $("preview-pane").classList.toggle("film", film);
+    $("pv-film").hidden = !film;
+    $("pv-film-title").hidden = !film;
+    if (!film) { filmBoard?.stop(); return false; }
+    if (!window.BitPullVideoLive) await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/videolive.js"; sc.onload = sc.onerror = r; document.body.append(sc); });
+    filmBoard ||= window.BitPullVideoLive?.mount($("pv-film"), {
+      api, t, phone: PHONE, say: explain,
+      session: () => (session && session.id) || "",
+      file: (path) => fetch(`/api/video/file?path=${encodeURIComponent(path)}`, { headers: { "x-bitpull-token": BP.token } }).then((r) => (r.ok ? r.blob() : null)),
+    });
+    if (pv.open) filmBoard?.show(f); else filmBoard?.stop();
+    return true;
+  }
   async function previewForFolder() {
     if (!folder || pv.finding) return;
+    if (await filmForFolder()) return;
     pv.finding = true;
     try {
       let st = null;
@@ -2253,6 +2277,8 @@
     clear($("pv-console")).hidden = true;
     phoneCheck();
     if (pv.open) previewForFolder();
+    // A video opens with its live preview beside the conversation: nothing to look for.
+    else if (!PHONE) filmForFolder().then((film) => { if (film && !pv.open) { previewShow(true); previewForFolder(); } });
   }
   async function previewPoll() {
     clearTimeout(pv.timer);
@@ -3924,11 +3950,14 @@
     if (e.kind === "user") {
       // A restore point: back to how the project was just before this message.
       const back = el("button", { type: "button", class: "ib restore", text: "↺", "data-tip": "tip.ide.restore", onclick: (ev) => { ev.stopPropagation(); restoreBefore(e.n); } });
+      // A request BitPull wrote for a video: its first line, with the instructions for the AI folded under it.
+      const film = /^Make the video "[^\n]*make-film skill/.test(e.text || "") && e.text.indexOf("\n");
+      if (film > 0) return el("div", { class: "ev user" }, el("details", {}, el("summary", { text: e.text.slice(0, film) }), el("span", { text: e.text.slice(film).trim() })), PHONE ? "" : back);
       return el("div", { class: "ev user" }, el("span", { text: e.text }), PHONE ? "" : back);
     }
     if (e.kind === "assistant") return el("div", { class: "ev", text: e.text });
     if (e.kind === "output") return el("div", { class: "ev output", text: e.text });
-    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
+    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: e.action === "app" ? t(`act.${e.text}`) : `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
     if (e.kind === "preview") return el("div", { class: "ev action" }, icon("browser"), el("a", { href: "#", text: `${t("pj.act.preview")} ${e.text || e.url}`, onclick: (ev) => { ev.preventDefault(); previewShow(true); previewLoad(e.url, e.text); } }));
     if (e.kind === "image") return el("div", { class: "ev action shot" }, el("div", { class: "row" }, icon("eye"), el("span", { text: `${t("pj.act.screenshot")} ${e.text || ""}` })), e.image ? el("img", { src: e.image, alt: "", onclick: (ev) => ev.currentTarget.classList.toggle("big") }) : el("span"));
     if (e.kind === "error") return el("div", { class: "ev error", text: `${explain(e.code)}${e.text ? `\n${e.text}` : ""}` });
@@ -4060,7 +4089,13 @@
       return;
     } else if (p.type === "tool") {
       // A tool of an integration: which one, and with what.
-      box.append(el("strong", { text: t("pj.ask.tool", { tool: p.tool }) }), el("pre", { class: "qc-pre small", text: p.args || "{}" }));
+      let a = {};
+      try { a = JSON.parse(p.args || "{}"); } catch { /* shown as it is */ }
+      // What costs credits in a video, in plain words.
+      const words = p.tool === "video_render" ? t("vs.ask.spend", { n: a.credits, where: t(a.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : p.tool === "video_asset_get" ? t("vs.ask.resource", { what: a.what, n: a.credits }) : p.tool === "video_voice" ? t("vs.ask.voice", { what: a.what }) : "";
+      if (words) box.append(el("strong", { text: words }));
+      else box.append(el("strong", { text: p.app ? t(`act.${p.app}`) : t("pj.ask.tool", { tool: p.tool }) }), el("pre", { class: "qc-pre small", text: p.args || "{}" }));
+      if (p.risk) box.append(el("p", { class: "small", text: t(`pj.risk.${p.risk}`) }));
     } else {
       box.append(el("strong", { text: t("pj.ask.command") }), el("code", { text: p.command }), el("p", { class: "muted small", text: `${t("pj.ask.cwd", { cwd: p.cwd })} · ${t("pj.where.computer")}` }));
       if (p.risk) box.append(el("p", { class: "small", text: t(`pj.risk.${p.risk}`) }));

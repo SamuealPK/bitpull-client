@@ -5,8 +5,11 @@ import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { newJobKey } from "@bitpull/core";
+import { BLENDER_FOR_RENDERS } from "./blenderlocal.js";
 import { bitpullHome } from "./config.js";
+import { RENDERALL_SCRIPT } from "./farscripts.js";
 import { fileSize, uploadFile } from "./jobfiles.js";
+import { RENDER_SCRIPT } from "./renderscript.js";
 import { jobTaken, receiveJobFiles, submitEncrypted, ToolError, waitForJob, type AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -14,17 +17,29 @@ const exec = promisify(execFile);
 /**
  * Where a render can run (owner's decision, 2026-12-16): the person's own computers, a shared group's, the community's,
  * or a GPU BitPull rents for it. The first three take small parts (render.ts); the last is one machine that renders every
- * scene in one go (this file). Not on Kaggle: it ended a render by itself as soon as Blender started (tried 2026-12-16);
- * it is meant for data and AI, and a person's account must not be put at risk. AI work (realistic.ts) does run there.
+ * scene in one go (this file). Kaggle (owner, 2026-12-23): only when the person says, in the app and for that video, that
+ * it is for data science or AI, after reading that Kaggle's rules leave out the rest, that it stopped a render by itself
+ * (tried 2026-12-16) and that the account could be closed. An AI cannot choose it: it is not in RENDER_PLACES. The work
+ * there never pretends to be something else, and one that Kaggle stops is not sent again by itself.
  */
 export const RENDER_PLACES = ["mine", "group", "auto", "rented"] as const;
-export type RenderPlace = (typeof RENDER_PLACES)[number];
-export const isFar = (p: RenderPlace): p is "rented" => p === "rented";
+/** The places a person can choose in the app. */
+export const PERSON_PLACES = [...RENDER_PLACES, "kaggle"] as const;
+export type RenderPlace = (typeof PERSON_PLACES)[number];
+export type FarPlace = "rented" | "kaggle";
+export const isFar = (p: RenderPlace): p is FarPlace => p === "rented" || p === "kaggle";
+/** Kaggle only with the person's word that it is for data science or AI. */
+export function kagglePurpose(place: RenderPlace | undefined, aiPurpose: unknown): void {
+  if (place === "kaggle" && aiPurpose !== true) throw new ToolError("kaggle_render_purpose");
+}
+export const usesBlender = (code: string, packages: string[] = []) => /\bimport\s+bpy\b|\bfrom\s+bpy\b|\bblender\b/i.test(code) || packages.some((p) => /^bpy\b/i.test(p));
 
 export interface PlaceChoice {
   place: RenderPlace;
   ok: boolean;
-  why?: "offline" | "none" | "privacy" | "unavailable";
+  why?: "offline" | "none" | "privacy" | "unavailable" | "hours";
+  /** Kaggle: the free hours left this week. */
+  hoursLeft?: number | null;
   teamId?: string;
   name?: string;
   computers?: number;
@@ -33,13 +48,14 @@ export interface PlaceChoice {
 
 /** The places to choose from now: only what this person has, each with what it costs or why it cannot. */
 export async function renderPlaces(ctx: AgentContext): Promise<PlaceChoice[]> {
-  const { kaggleAllowed } = await import("./kaggle.js");
-  const [me, teams, net, blocked, quote] = await Promise.all([
+  const { kaggleAllowed, kaggleState } = await import("./kaggle.js");
+  const [me, teams, net, blocked, quote, k] = await Promise.all([
     ctx.client.me().catch(() => null),
     ctx.client.teams().then((r) => (r.teams ?? []).filter((t) => !t.company || t.office), () => []),
     ctx.client.network().catch(() => null),
     kaggleAllowed(ctx).then(() => false, () => true),
     ctx.client.rentedTrainQuote(RENTED_CARD).catch(() => null),
+    kaggleState().catch(() => null),
   ]);
   const own = (me?.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && (n.capacity.nativeBlender || n.capacity.containers) && n.capacity.memoryMb >= 2048).length;
   const out: PlaceChoice[] = [{ place: "mine", ok: own > 0, computers: own, ...(own ? {} : { why: "offline" as const }) }];
@@ -51,11 +67,40 @@ export async function renderPlaces(ctx: AgentContext): Promise<PlaceChoice[]> {
   const others = Math.max(0, Number((net as { computersLending?: number } | null)?.computersLending ?? 0) - own);
   out.push({ place: "auto", ok: !blocked && others > 0, computers: others, ...(blocked ? { why: "privacy" as const } : others ? {} : { why: "none" as const }) });
   out.push({ place: "rented", ok: !blocked && !!quote?.available, creditsPerHour: quote?.creditsPerHour, ...(blocked ? { why: "privacy" as const } : quote?.available ? {} : { why: "unavailable" as const }) });
+  // Only for who connected it: the page asks what the video is for before using it.
+  if (k && k.state !== "none") {
+    const why = blocked ? "privacy" : k.state === "blocked" ? "unavailable" : k.gpuLeft !== null && k.gpuLeft <= 0 ? "hours" : null;
+    out.push({ place: "kaggle", ok: !why, hoursLeft: k.gpuLeft, ...(why ? { why } : {}) });
+  }
   return out;
 }
 
 /** The card asked for a render on a rented machine: 16 GB of memory, the cheapest there is. */
 export const RENTED_CARD = "consumer";
+const BLENDER_SHA256 = "32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe";
+/** On Kaggle: Blender's official build, checked, then the same script as on a rented machine. */
+export const KAGGLE_RENDER = `import hashlib, os, subprocess, sys
+os.makedirs("/tmp/bitpull", exist_ok=True)
+def step(*c):
+    print("BITPULL", " ".join(c)[:160], flush=True)
+    subprocess.run(list(c), check=True)
+step("apt-get", "update", "-qq")
+step("apt-get", "install", "-y", "-qq", "--no-install-recommends", "xz-utils", "libx11-6", "libxi6", "libxxf86vm1", "libxfixes3", "libxrender1", "libxkbcommon0", "libgl1", "libegl1", "libsm6", "libice6", "libgomp1")
+pack = "/tmp/bitpull/blender.tar.xz"
+step("curl", "-fsSL", "--retry", "5", "-o", pack, "https://download.blender.org/release/Blender${BLENDER_FOR_RENDERS.replace(/\.\d+$/, "")}/blender-${BLENDER_FOR_RENDERS}-linux-x64.tar.xz")
+h = hashlib.sha256()
+with open(pack, "rb") as f:
+    for b in iter(lambda: f.read(1 << 22), b""):
+        h.update(b)
+if h.hexdigest() != "${BLENDER_SHA256}":
+    sys.exit("Blender's download is not the expected one")
+os.makedirs("/tmp/bitpull/blender", exist_ok=True)
+step("tar", "-xJf", pack, "-C", "/tmp/bitpull/blender", "--strip-components=1")
+inp = os.environ["BITPULL_INPUT"]
+env = dict(os.environ, BP_BLENDER="/tmp/bitpull/blender/blender", BP_RENDER=inp + "/render.py", BP_IN=inp, BP_WORK="/tmp/bitpull/frames", BP_OUT=os.environ["BITPULL_OUTPUT"])
+sys.exit(subprocess.run([sys.executable, inp + "/renderall.py"], env=env).returncode)
+`;
+
 export interface FarScene {
   /** The self-contained .blend to send, the frames to make, and the folder where they go. */
   blend: string;
@@ -85,7 +130,7 @@ export const leastRented = (rate: number) => Math.ceil(rate * (RENTED_START_HOUR
 
 export interface FarWork {
   title: string;
-  /** Python for Kaggle (AI work only), and the command of BitPull's image on a machine. */
+  /** Python for Kaggle, and the command of BitPull's image on a machine. */
   kaggle?: string;
   command: string[];
   image: string;
@@ -175,21 +220,24 @@ export async function collectFar(ctx: AgentContext, handle: string, hours: numbe
 }
 
 /** Every scene rendered on one machine, the frames put in each scene's folder. Says what is missing instead of hiding it. */
-export async function renderFar(ctx: AgentContext, scenes: FarScene[], o: { title: string; hours?: number; /** Already sent, before BitPull was closed. */ handle?: string }, h: FarHooks): Promise<{ cost: number; frames: number[]; secondsPerFrame: number | null }> {
-  const hours = o.hours ?? 6;
+export async function renderFar(ctx: AgentContext, place: FarPlace, scenes: FarScene[], o: { title: string; hours?: number; /** Already sent, before BitPull was closed. */ handle?: string }, h: FarHooks): Promise<{ cost: number; frames: number[]; secondsPerFrame: number | null }> {
+  const hours = o.hours ?? (place === "kaggle" ? 8 : 6);
   let handle = o.handle;
   if (!handle) {
     const { TRAINER_IMAGE } = await import("./modellab.js");
     h.phase?.("preparing");
     // It stops by itself before its time is over, so the frames made are sent back instead of being lost.
     const job = JSON.stringify({ scenes: scenes.map((s, n) => ({ file: `${n}.blend`, ranges: s.ranges })), hours: hours * 0.9 });
-    handle = await startFar(ctx, "rented", {
-      title: o.title, command: ["sh", "/opt/bitpull/render.sh"], image: TRAINER_IMAGE, hours,
+    handle = await startFar(ctx, place, {
+      title: o.title, ...(place === "kaggle" ? { kaggle: KAGGLE_RENDER, scripts: [{ name: "render.py", data: RENDER_SCRIPT }, { name: "renderall.py", data: RENDERALL_SCRIPT }] } : {}), command: ["sh", "/opt/bitpull/render.sh"], image: TRAINER_IMAGE, hours,
       files: [...scenes.map((s, n) => ({ name: `${n}.blend`, path: s.blend })), { name: "job.json", data: Buffer.from(job) }],
     });
     await h.started?.(handle);
   }
-  const { dir, cost, taken } = await collectFar(ctx, handle, hours, h);
+  const { dir, cost, taken } = await collectFar(ctx, handle, hours, h).catch((err: Error) => {
+    if (place !== "kaggle" || h.stopped() || !/^(stopped|kaggle_run_failed)/.test(err.message)) throw err;
+    throw new ToolError(`kaggle_render_stopped: Kaggle ended this work before the end. Do not send it there again: the person chooses another place, or decides again on their own. ${err.message}`);
+  });
   const result = JSON.parse(await readFile(join(dir, "result.json"), "utf8").catch(() => "{}")) as { secondsPerFrame?: number; timeOver?: boolean; problem?: string | null };
   const frames = await unpackFrames(join(dir, "frames.tar"), scenes.map((s) => s.frames));
   await taken();

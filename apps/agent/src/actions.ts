@@ -3,7 +3,7 @@ import { RENDER_PLACES } from "./farrender.js";
 import { ToolError } from "./tools.js";
 import { KaggleAsk } from "./kagglerun.js";
 import { GPU_CLASSES, maskSecrets } from "@bitpull/core";
-import { isSecretPath } from "./projects.js";
+import { appActionNames, isSecretPath } from "./projects.js";
 import { z } from "zod";
 import { TaskInput } from "./schedule.js";
 import { connectorsForAi } from "./accountconnectors.js";
@@ -72,6 +72,8 @@ const firstGroup = async (call: RouteCall, id?: string) => {
   if (!g) throw new Error("no_group");
   return g.id as string;
 };
+/** The most a step can cost, shown with it before the person's yes. */
+const credits = (n: unknown) => (typeof n === "number" ? `✦ ${n}` : null);
 const read = (name: string, description: string, route: string, mcp: string | false = `bitpull_${name}`): AppAction => ({ name, description, level: "read", input: None, routes: [route], mcp, run: (_a, call) => call(route) });
 
 /** A refusal about Kaggle, with what it means and what to do next to its code. */
@@ -649,7 +651,7 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "video_studio",
     mcp: "bitpull_video_studio",
-    description: "BitPull Studio: videos, pictures, talking photos, lip-sync, upscales, sounds, music and voices made straight away by paid models (Kling, Veo, Seedance, MiniMax, Wan, Nano Banana, FLUX, ElevenLabs…), with every camera move (camera: ids like dolly-in, crash-zoom-in, fpv-drone) and the person's characters. models: true lists the models, their modes and lowest price, camera moves and one-click apps. quote: true gives the price in credits; say it to the person before generating. Pictures (image, endImage, references) are https links or files in folders authorised in BitPull. Follow the result with video_studio_status.",
+    description: "BitPull Studio: videos, pictures, talking photos, lip-sync, upscales, sounds, music and voices made straight away by paid models (Kling, Veo, Seedance, MiniMax, Wan, Nano Banana, FLUX, ElevenLabs…), with every camera move (camera: ids like dolly-in, crash-zoom-in, fpv-drone) and the person's characters. models: true lists the models, their modes and lowest price, camera moves and one-click apps. quote: true gives the price in credits; say it to the person before generating, unless they already told you to make it. Pictures (image, endImage, references) are https links or files in folders authorised in BitPull. Follow the result with video_studio_status.",
     level: "change",
     input: z.object({
       models: z.boolean().optional(), quote: z.boolean().optional(),
@@ -660,6 +662,7 @@ export const APP_ACTIONS: AppAction[] = [
     }).strict(),
     exposes: (a) => !(a as { models?: boolean }).models && !(a as { quote?: boolean }).quote,
     routes: ["GET /api/studio/models", "POST /api/studio/quote", "POST /api/studio/generate"],
+    describe: async ({ models: _m, quote: _q, ...a }, call) => credits((await call("POST /api/studio/quote", a)).credits),
     run: ({ models, quote, ...a }, call) => (models ? call("GET /api/studio/models") : quote ? call("POST /api/studio/quote", a) : call("POST /api/studio/generate", a)),
   },
   {
@@ -679,6 +682,7 @@ export const APP_ACTIONS: AppAction[] = [
     input: z.object({ storyboard: z.boolean().optional(), productUrl: z.string().url().max(2000).optional(), style: z.string().max(300).optional(), dubVideo: z.string().max(4000).optional(), language: z.string().max(40).optional(), words: z.string().max(5000).optional(), request: z.string().max(6000).optional(), seconds: z.number().min(5).max(600).optional(), aspect: z.string().max(10).optional(), quality: z.enum(["draft", "standard", "best"]).optional(), id: z.string().uuid().optional(), approve: z.boolean().optional(), stop: z.boolean().optional(), redo: z.object({ shot: z.string().max(20), note: z.string().max(500).optional() }).optional() }).strict(),
     exposes: (a) => !!(a as { approve?: boolean }).approve || !!(a as { dubVideo?: string }).dubVideo,
     routes: ["POST /api/studio/director"],
+    describe: async (a: { id?: string; approve?: boolean }, call) => (a.id && a.approve ? credits((await call("POST /api/studio/director", { id: a.id })).estimate) : null),
     run: (a, call) => call("POST /api/studio/director", a),
   },
   {
@@ -725,7 +729,7 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "kaggle_run",
     mcp: "bitpull_kaggle_run",
-    description: "Runs work on the free graphics cards (2 NVIDIA T4) or TPU of the person's own Kaggle account: a Python script with its files, many questions to an open model, audio or video to text and subtitles, pictures from descriptions. It starts, works (12 hours at most) and ends; the results are saved on this computer and removed from Kaggle: follow it with kaggle. Costs no credits, uses their weekly free hours. Only for the person's own, personal and non-commercial work (Kaggle's terms); never a server, a tunnel, mining or Blender renders (Kaggle ends them). Kaggle can read what is sent.",
+    description: "Runs work on the free graphics cards (2 NVIDIA T4) or TPU of the person's own Kaggle account: a Python script with its files, many questions to an open model, audio or video to text and subtitles, pictures from descriptions. It starts, works (12 hours at most) and ends; the results are saved on this computer and removed from Kaggle: follow it with kaggle. Costs no credits, uses their weekly free hours. Only for the person's own, personal and non-commercial work (Kaggle's terms); never a server, a tunnel or mining. A script that uses Blender only for data science or AI, when the person said so (aiPurpose): Kaggle may end other rendering and close the account. Kaggle can read what is sent.",
     level: "sensitive",
     input: KaggleAsk,
     routes: ["POST /api/kaggle/run"],
@@ -1664,6 +1668,51 @@ export const APP_ACTIONS: AppAction[] = [
     routes: ["POST /api/projects/create"],
     run: (a, call) => call("POST /api/projects/create", a),
   },
+  // Projects' agents, from the chat, Volo and the AIs outside (owner, 2026-12-23). Starting one or writing to it waits for
+  // the person, unless they already asked for it (consent.ts): it may cost credits and its model reads the folder. What the agent itself asks stays in Projects.
+  read("project_agents", "The agents in Projects and on the Video page: folder, model, mode, title and state (running, waiting for the person, done).", "GET /api/projects"),
+  {
+    name: "project_agent_start",
+    description: "Start an agent in Projects on a folder authorised in BitPull (code, a website, a Blender film made with video_new…) with a request in plain words. It works in the background: it reads and writes the files, runs commands, and can use every function of BitPull. model: an id from chat_models; paid: true for a paid model (credits). mode: edits (default: asks before commands), ask, auto, plan. The person approves the start in the app. Follow it with project_agent_status.",
+    level: "change",
+    input: z.object({ folder: path, request: z.string().min(1).max(20_000).describe("What the agent has to do, in plain words"), model: z.string().min(1).max(200).describe("A model's id, from chat_models"), paid: z.boolean().optional().describe("true for a paid model (credits); left out, a model of the person's own computers"), mode: z.enum(["ask", "edits", "auto", "plan"]).optional().describe("edits (default): asks before commands; ask: before every change; auto; plan: only a plan") }).strict(),
+    exposes: () => true,
+    routes: ["POST /api/projects/open", "POST /api/projects/send"],
+    run: async ({ request, ...a }, call, how) => {
+      // The person's yes to this step says which model reads the folder.
+      const s = await call("POST /api/projects/open", { mode: "edits", ...a, placement: a.paid ? "auto" : "mine", background: true, remoteConfirmed: true });
+      await call("POST /api/projects/send", { id: s.id, text: request, byAi: how !== "click" });
+      return { id: s.id, status: "running", where: "Projects" };
+    },
+  },
+  {
+    name: "project_agent_status",
+    description: "How an agent of Projects is going (id from project_agents): its state, its last messages, steps and credits used, and what it is asking the person, who answers in Projects.",
+    level: "read",
+    input: z.object({ id: z.string().min(1).max(80) }).strict(),
+    routes: ["POST /api/projects/state"],
+    run: async ({ id }, call) => {
+      const s = await call("POST /api/projects/state", { id });
+      return { id, title: s.title, status: s.status, mode: s.mode, used: s.used, waitingFor: s.pending ? { type: s.pending.type, what: s.pending.command ?? s.pending.tool ?? s.pending.path ?? null } : null, last: s.events.slice(-12).map((e: { kind: string; text?: string; action?: string; code?: string }) => ({ kind: e.kind, ...(e.action ? { action: e.action } : {}), ...(e.code ? { code: e.code } : {}), text: String(e.text ?? "").slice(-1500) })) };
+    },
+  },
+  {
+    name: "project_agent_message",
+    description: "Write to an agent of Projects that is not working now (id): it goes on with the new request, in the same conversation. The person approves it in the app.",
+    level: "change",
+    input: z.object({ id: z.string().min(1).max(80), request: z.string().min(1).max(20_000).describe("What the agent has to do, in plain words") }).strict(),
+    exposes: () => true,
+    routes: ["POST /api/projects/send"],
+    run: async ({ id, request }, call, how) => (await call("POST /api/projects/send", { id, text: request, byAi: how !== "click" }), { id, status: "running" }),
+  },
+  {
+    name: "project_agent_stop",
+    description: "Stop an agent of Projects (id). What it already did stays.",
+    level: "change",
+    input: z.object({ id: z.string().min(1).max(80) }).strict(),
+    routes: ["POST /api/projects/stop"],
+    run: async ({ id }, call) => (await call("POST /api/projects/stop", { id }), { id, stopped: true }),
+  },
   {
     name: "new_site",
     description: "Create a new website project in ~/BitPull Sites (plain HTML, React, \"app\": React with sign-up (email, Google, GitHub), sign-in and a database on the person's own Supabase account, with Row Level Security, or \"mobile\": a phone app with Expo, opened on the person's phone with Expo Go, not published to app stores), authorise its folder and return it with a first request for the coding agent.",
@@ -1893,6 +1942,9 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/video/studio/send": "The person's own message in the Video page's chat.",
   "POST /api/video/studio/answer": "The person's yes or no to the Video page's AI.",
   "POST /api/video/studio/stop": "Only the person stops the Video page's AI.",
+  "POST /api/video/live": "The page drawing the live preview; an AI reads video_status, in few words.",
+  "POST /api/video/studio/continue": "The person's own click on Continue or Go ahead.",
+  "POST /api/video/studio/place": "Where a video is made is the person's choice.",
   "GET /api/assets/categories": "Counts for the filters of the Resources page; the AI searches with video_assets_search.",
   "POST /api/assets/previews": "The pictures are made when a resource is published (video_asset_publish); the button only shows them again first.",
   "POST /api/assets/unpublish": "Taking a published resource out of the shared list is the person's decision, by hand.",
@@ -2043,11 +2095,7 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/browser/unlink": "Joining a browser is the person's own click, after comparing the code.",
   "POST /api/browser/show-extension": "Installing the extension is the person's own doing, in their browser.",
   "POST /api/assistant/revoke": "The person's own consent: given and taken back only by them.",
-  "GET /api/projects": "Projects have their own approvals.",
   "GET /api/projects/log": "Projects have their own approvals.",
-  "POST /api/projects/open": "Projects have their own approvals.",
-  "POST /api/projects/state": "Projects have their own approvals.",
-  "POST /api/projects/send": "Projects have their own approvals.",
   "POST /api/projects/restore-points": "Projects' own list of restore points.",
   "POST /api/projects/restore": "Going back is the person's own click.",
   "POST /api/projects/commit-message": "Projects' own button: the person writes or keeps the message.",
@@ -2058,7 +2106,6 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/projects/limits": "Projects have their own approvals.",
   "POST /api/projects/approve": "Projects have their own approvals.",
   "POST /api/projects/continue": "Projects have their own approvals.",
-  "POST /api/projects/stop": "Projects have their own approvals.",
   "POST /api/projects/original": "Projects have their own approvals.",
   "POST /api/projects/edit-selection": "Projects have their own approvals.",
   "POST /api/ws/create": "The person's own editor, on their own folder: files and git change only by their click, never by an AI acting on the panel.",
@@ -2100,6 +2147,7 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/terminal/settings": "The person's own terminal: an AI never opens it, turns it on or types in it.",
 };
 
+for (const a of APP_ACTIONS) appActionNames.add(a.name);
 export const actionByName = (name: string) => APP_ACTIONS.find((a) => a.name === name);
 
 /** What a task permission covers: the work on the computer. Never money, publishing, accounts or the app's rules. */

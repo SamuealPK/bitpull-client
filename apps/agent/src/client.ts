@@ -11,6 +11,10 @@ export interface AiModel {
   modality: "chat" | "image" | "video" | "model3d";
   /** 3D models: credits for one model (2026-12-11). */
   creditsPerModel?: number;
+  /** Offered by itself when its provider published it: chosen by a person, not by the automatic choices. */
+  byItself?: boolean;
+  /** Higher prices from a certain length of text. */
+  longTexts?: { overTokens: number; creditsPerMillionInputTokens: number; creditsPerMillionOutputTokens: number }[];
   creditsPerMillionInputTokens?: number;
   /** Video models: credits for one second of video (2026-12-11). */
   creditsPerSecond?: number;

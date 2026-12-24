@@ -43,7 +43,7 @@
       ...(r.own || []).map((x) => base("own", x)),
       ...(r.network || []).filter((x) => (x.tasks || []).some((k) => !["embed", "rerank"].includes(k))).map((x) => base(x.team ? "team" : "net", x)),
       ...(r.rented || []).map((x) => ({ ...base("rented", x), perMinute: x.creditsPerMinute, entry: x.entryCredits, rate: x.creditsPerMillionTokens, gpu: x.gpu, machine: x.machine, startMinutes: x.startMinutes, adultOff: x.unrestricted && x.allowedForYou === false })),
-      ...(r.paid || []).map((x) => ({ ...base("paid", x), tasks: [x.modality === "image" ? "image" : "chat"], inRate: x.creditsPerMillionInputTokens, outRate: x.creditsPerMillionOutputTokens })),
+      ...(r.paid || []).map((x) => ({ ...base("paid", x), tasks: [x.modality === "image" ? "image" : "chat"], inRate: x.creditsPerMillionInputTokens, outRate: x.creditsPerMillionOutputTokens, long: x.longTexts })),
     ];
     // Models the person typed before, for rented GPUs: kept on this computer, checked again by the server.
     if (r.rentedOn) {

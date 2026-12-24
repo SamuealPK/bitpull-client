@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { filmPrompt, filmStatus, readFilm, referencesNow } from "./films.js";
+import { filmLive, filmPrompt, filmStatus, readFilm, referencesNow, stopFilm } from "./films.js";
 import { bitpullHome } from "./config.js";
-import { RENDER_PLACES, type RenderPlace } from "./farrender.js";
+import { PERSON_PLACES, type RenderPlace } from "./farrender.js";
 import { realisticRun } from "./realistic.js";
 import type { ProjectManager } from "./projects.js";
 import { ToolError, type AgentContext } from "./tools.js";
@@ -40,12 +40,18 @@ const placesFile = () => join(bitpullHome(), "video-places.json");
 export async function chosenPlace(folder: string): Promise<{ placement: RenderPlace; teamId?: string } | null> {
   const all = await readFile(placesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, { placement: RenderPlace; teamId?: string }>, () => ({}) as Record<string, never>);
   const p = all[folder];
-  return p && (RENDER_PLACES as readonly string[]).includes(p.placement) ? p : null;
+  return p && (PERSON_PLACES as readonly string[]).includes(p.placement) ? p : null;
 }
 async function keepPlace(folder: string, placement: RenderPlace, teamId?: string) {
   const all = await readFile(placesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => ({}));
   await mkdir(bitpullHome(), { recursive: true });
   await writeFile(placesFile(), JSON.stringify({ ...all, [folder]: { placement, ...(teamId ? { teamId } : {}) } }, null, 2));
+}
+
+export async function forgetPlace(folder: string) {
+  const all = await readFile(placesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, unknown>, () => ({}) as Record<string, unknown>);
+  delete all[folder];
+  await writeFile(placesFile(), JSON.stringify(all, null, 2)).catch(() => undefined);
 }
 
 export async function readStudio(folder: string): Promise<StudioState | null> {
@@ -60,7 +66,10 @@ export async function readStudio(folder: string): Promise<StudioState | null> {
 export async function studioModel(ctx: AgentContext): Promise<{ id: string; name: string }> {
   const { models } = await ctx.client.aiModels();
   const chat = models.filter((m) => m.modality === "chat" && /anthropic|claude/i.test(`${m.provider} ${m.name}`));
-  const pick = chat.find((m) => /sonnet/i.test(m.name)) ?? chat.find((m) => /opus/i.test(m.name)) ?? chat[0];
+  // The newest of its family (2026-12-23: the first of the list was an old Sonnet 5, with the newer ones beside it).
+  const version = (n: string) => Number(/(\d+(?:\.\d+)?)/.exec(n)?.[1] ?? 0);
+  const newest = (family: RegExp) => chat.filter((m) => family.test(m.name) && !/batch/i.test(`${m.id} ${m.name}`)).sort((a, b) => version(b.name) - version(a.name))[0];
+  const pick = newest(/sonnet/i) ?? newest(/opus/i) ?? chat[0];
   if (!pick) throw new ToolError("studio_no_model");
   return { id: pick.id, name: pick.name };
 }
@@ -88,6 +97,7 @@ const WHERE: Record<RenderPlace, string> = {
   group: "the computers of the person's group (free between members)",
   auto: "the community (paid in credits, usually faster)",
   rented: "a graphics card BitPull rents for this video (paid in bought credits by the minute, one machine that renders the whole video in one go, so render every scene together)",
+  kaggle: "the graphics cards of the person's own Kaggle account (free hours, all scenes together). The person confirmed in the app that this video is for data science or AI. If Kaggle ends it, never send it there again on your own: say so and let them choose another place",
 };
 
 /** The first request of a video made on the Video page: the film's own, plus how to speak to someone who is not technical. */
@@ -104,15 +114,25 @@ async function studioPrompt(folder: string, placement: RenderPlace, lang: string
   ].join("\n\n");
 }
 
+/** One start at a time for each video: two clicks, or the page and Projects together, made two agents work on the same film. */
+const starting = new Map<string, Promise<{ session: string; resumed: boolean }>>();
 /** Starts (or continues) the chat of a video on the Video page. */
-export async function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
+export function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
+  const now = starting.get(folder);
+  if (now) return now;
+  const p = startNow(ctx, projects, folder, o).finally(() => starting.delete(folder));
+  starting.set(folder, p);
+  return p;
+}
+async function startNow(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
   if (!existsSync(join(folder, "film.json"))) throw new ToolError("video_not_found");
   const old = await readStudio(folder);
   if (old && (await projects.state({ id: old.session }).then(() => true, () => false))) return { session: old.session, resumed: true };
   const balance = await ctx.client.me().then((m) => Number(m.balance ?? 0) - Number(m.heldCredits ?? 0)).catch(() => 0);
   if (balance <= 0) throw new ToolError("studio_needs_credits");
   const model = await studioModel(ctx);
-  if (o.remember) {
+  // Kaggle is asked for each video: never remembered.
+  if (o.remember && o.placement !== "kaggle") {
     ctx.config.videoPlacement = o.placement;
     ctx.config.videoTeamId = o.teamId;
     await ctx.save();
@@ -126,29 +146,110 @@ export async function studioStart(ctx: AgentContext, projects: ProjectManager, f
   return { session: v.id, resumed: false };
 }
 
-/** A render that costs credits, waiting for the person's yes: how much at most, and where. */
-function spending(p: { tool?: string; args?: string }): { spend?: { credits: number; place: string; scenes: number } } {
-  if (p.tool !== "video_render") return {};
-  try {
-    return { spend: JSON.parse(p.args ?? "") as { credits: number; place: string; scenes: number } };
-  } catch {
-    return {};
+/** Where this video is made, changed while it is being made: the next render uses it. */
+export async function studioPlace(folder: string, placement: RenderPlace, teamId?: string) {
+  const st = await readStudio(folder);
+  if (st) {
+    const { teamId: _old, ...rest } = st;
+    await writeFile(join(folder, STATE), JSON.stringify({ ...rest, placement, ...(teamId ? { teamId } : {}) }, null, 2));
   }
+  await keepPlace(folder, placement, teamId);
+  return { placement };
+}
+
+/** Something that costs credits, waiting for the person's yes: a render (how much at most, and where), a resource, a voice. */
+function spending(p: { tool?: string; args?: string }): { spend?: { credits: number; place: string; scenes: number }; buy?: { tool: string; what: string; credits: number | null } } {
+  try {
+    const a = JSON.parse(p.args ?? "") as { credits: number; place: string; scenes: number; what?: string };
+    if (p.tool === "video_render") return { spend: a };
+    if (p.tool === "video_asset_get" || p.tool === "video_voice") return { buy: { tool: p.tool, what: String(a.what ?? ""), credits: a.credits ?? null } };
+  } catch {
+    /* shown as plain words */
+  }
+  return {};
 }
 
 /** What the person is told the work is doing now: from the agent's last step and the render. */
-function doingNow(events: { kind: string; action?: string; path?: string }[], running: boolean, render: { state: string; done: number; total: number } | null): string {
+function doingNow(events: { kind: string; code?: string; action?: string; path?: string }[], running: boolean, render: { state: string; done: number; total: number } | null): string {
+  // The model is busy: said, with nothing to do for the person (it is asked again by itself).
+  const latest = events.at(-1);
+  if (running && latest?.kind === "notice" && latest.code === "model_wait") return "waiting";
   if (render && (render.state === "rendering" || render.state === "assembling")) return render.state === "assembling" ? "assembling" : "rendering";
   if (!running) return "idle";
   const last = [...events].reverse().find((e) => e.kind === "action");
   const a = last?.action ?? "";
   if (/view_image|look|screenshot/.test(a)) return "looking";
-  if (/video_resources|video_assets|video_library|video_sounds|search|read_file|list_dir|find_code|use_skill/.test(a)) return "preparing";
+  if (/video_resources|video_asset|video_library|video_sound|video_voice|search|read_file|list_dir|find_code|use_skill/.test(a)) return "preparing";
   if (/write|edit|create|patch/.test(a)) return "building";
   if (/run|shell/.test(a)) return "building";
   if (/video_render|video_wait|video_status/.test(a)) return "rendering";
   if (/video_check|make_video/.test(a)) return "finishing";
   return "thinking";
+}
+
+type AgentView = {
+  folder: string; status: string; pending: { id: string; type: string; text?: string; command?: string; tool?: string; args?: string } | null;
+  events: { n: number; kind: string; code?: string; text?: string; action?: string; path?: string; image?: string }[]; total: number; used: { credits: number; minutes: number };
+};
+
+/** What the agent on a video is doing, from its last steps: for the live preview, on the Video page and in Projects. */
+async function agentNow(projects: ProjectManager, folder: string, session: string, film: Awaited<ReturnType<typeof filmLive>>) {
+  const read = (after: number) => projects.state({ id: session, after }).catch(() => null) as Promise<AgentView | null>;
+  const head = await read(Number.MAX_SAFE_INTEGER);
+  if (!head || head.folder !== folder) return null;
+  const v = (await read(Math.max(0, head.total - 60))) ?? head;
+  const running = v.status === "running";
+  const doing = doingNow(v.events, running, { state: film.state, done: film.frames.done, total: film.frames.total });
+  // The scene it is on: the last one named in what it reads, writes or runs.
+  let scene: string | null = null;
+  for (const e of [...v.events].reverse()) {
+    if (e.kind !== "action") continue;
+    const words = `${e.path ?? ""} ${e.text ?? ""}`;
+    scene = film.scenes.find((s) => new RegExp(`(^|[^A-Za-z0-9])${s.id.replace(/[^\w]/g, "\\$&")}([^A-Za-z0-9]|$)`).test(words))?.id ?? null;
+    if (scene) break;
+  }
+  const failed = v.status === "error" ? [...v.events].reverse().find((e) => e.kind === "error") : null;
+  return {
+    session, status: v.status, doing, scene: running ? scene : null, credits: Math.round(v.used.credits * 100) / 100, minutes: v.used.minutes, asking: !!v.pending,
+    error: failed ? { code: failed.code ?? "model_failed", text: (failed.text ?? "").slice(0, 300) } : null,
+  };
+}
+
+/**
+ * The live preview of a video (2026-12-23): its scenes as they take shape and what is happening now. In Projects the
+ * page names the conversation it shows; on the Video page it is the video's own.
+ */
+export async function studioLive(projects: ProjectManager, folder: string, session?: string) {
+  const film = await filmLive(folder);
+  const st = await readStudio(folder);
+  const id = session || st?.session;
+  return { ...film, folder, placement: (await chosenPlace(folder))?.placement ?? st?.placement ?? null, agent: id ? await agentNow(projects, folder, id, film) : null };
+}
+
+/** The conversation a button of the live preview is about: one of this video's, never another project's. */
+async function sessionOf(projects: ProjectManager, folder: string, session?: string): Promise<string | null> {
+  const id = session || (await readStudio(folder))?.session;
+  if (!id) return null;
+  const v = (await projects.state({ id, after: Number.MAX_SAFE_INTEGER }).catch(() => null)) as AgentView | null;
+  return v?.folder === folder ? id : null;
+}
+
+/** "Continue": after a limit, a stop or a problem, the work goes on from where it was. `text` is the person's own yes to the plan. */
+export async function studioContinue(projects: ProjectManager, folder: string, o: { session?: string; text?: string } = {}) {
+  const id = await sessionOf(projects, folder, o.session);
+  if (!id) throw new ToolError("studio_not_started");
+  const v = (await projects.state({ id, after: Number.MAX_SAFE_INTEGER })) as AgentView;
+  if (v.status === "running" || v.pending) return { going: true };
+  if (v.status === "limit") await projects.proceed({ id });
+  else await projects.send({ id, text: (o.text || "Go on from where you stopped, to the finished video.").slice(0, 500), words: o.text });
+  return { going: true };
+}
+
+export async function studioStop(ctx: AgentContext, projects: ProjectManager, folder: string, session?: string) {
+  const id = await sessionOf(projects, folder, session);
+  if (id) await Promise.resolve(projects.stopRun({ id })).catch(() => undefined);
+  await stopFilm(ctx, folder).catch(() => false);
+  return { stopped: true };
 }
 
 /** The chat of a video for the page: messages, pictures, what is happening, the video when ready. */
@@ -169,14 +270,13 @@ export async function studioState(projects: ProjectManager, folder: string, afte
   const pics = previews.sort().reverse().slice(0, 12).map((x) => x.split("|")[1]!);
   const making = await realisticRun(folder);
   if (!st) return { started: false, render, previews: pics, video: film.video, realistic: film.realistic, making, title: film.film.title };
-  const v = (await projects.state({ id: st.session, after, wait }).catch(() => null)) as null | {
-    status: string; pending: { id: string; type: string; text?: string; command?: string; tool?: string; args?: string } | null; events: { n: number; kind: string; text?: string; action?: string; path?: string; image?: string }[]; total: number; used: { credits: number; minutes: number };
-  };
+  const v = (await projects.state({ id: st.session, after, wait }).catch(() => null)) as AgentView | null;
   if (!v) return { started: true, lost: true, session: st.session, render, previews: pics, video: film.video, title: film.film.title };
   // Only what a person reads: their messages, the AI's words, pictures; the steps become one line of status.
   type Msg = { n: number; who: "me" | "ai" | "problem"; text?: string; image?: string; picture?: string };
   const messages = v.events.flatMap((e): Msg[] => {
-    if (e.kind === "user") return [{ n: e.n, who: "me", text: (e.text ?? "").split("\n\nIMPORTANT: this person is not technical")[0]!.slice(0, 4000) }];
+    // The first request carries the instructions for the AI: the person sees what they wrote themselves.
+    if (e.kind === "user") return [{ n: e.n, who: "me", text: (/^Make the video "[\s\S]*make-film skill/.test(e.text ?? "") ? film.film.brief : (e.text ?? "").split("\n\nIMPORTANT: this person is not technical")[0]!).slice(0, 4000) }];
     if (e.kind === "assistant" && e.text) return [{ n: e.n, who: "ai", text: e.text }];
     if (e.kind === "image" && e.image) return [{ n: e.n, who: "me", image: e.image }];
     if (e.kind === "action" && e.action === "view_image" && e.path && /\.(png|jpe?g|webp)$/i.test(e.path) && !/[\\/]?(src|shots)[\\/]/.test(e.path)) {
@@ -214,5 +314,5 @@ export async function studioSend(projects: ProjectManager, folder: string, text:
   const now = await referencesNow(folder);
   const changed = st.references !== undefined && st.references !== now.key;
   if (st.references !== now.key) await writeFile(join(folder, STATE), JSON.stringify({ ...st, references: now.key }, null, 2));
-  return projects.send({ id: st.session, text: text.slice(0, 8000) + (changed ? `\n\nIMPORTANT: this person is not technical. ${now.text}` : "") });
+  return projects.send({ id: st.session, words: text, text: text.slice(0, 8000) + (changed ? `\n\nIMPORTANT: this person is not technical. ${now.text}` : "") });
 }

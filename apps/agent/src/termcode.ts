@@ -429,7 +429,7 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
   async function send(text: string, multitask = false) {
     if (!session && !(await open())) return;
     try {
-      await pm.send({ id: session!.id, text, ...(multitask ? { multitask: true } : {}) });
+      await pm.send({ id: session!.id, text, words: text, ...(multitask ? { multitask: true } : {}) });
       await follow();
     } catch (err) {
       tui.print(c.red((err as Error).message));

@@ -72,7 +72,7 @@ The tools:
 - `run_job`, `job_status`, `my_balance` (`run_job` takes `gpu`: the graphics card class the job needs, from consumer to b200)
 - `bitpull_status`, `bitpull_login`, `bitpull_logout`
 - `bitpull_sites`: my_sites, hosted_sites, site_info, site_accounts, publish_site, site_job, unpublish_site, site_versions, site_rollback, site_domain_add, site_domain_check, site_domain_remove, site_stats, site_stats_switch, site_security_check, create_site_service, claim_database, php_machine_quote, use_machine, connect_account_page, disconnect_account: publish on BitPull's hosting or your own Cloudflare or Vercel account, versions, your own domain, visits, databases
-- `bitpull_projects`: new_project, new_site, start_preview, preview_job, web_projects, web_project_open, web_project_sync, community_templates, template_copy, template_publish
+- `bitpull_projects`: new_project, project_agents, project_agent_start, project_agent_status, project_agent_message, project_agent_stop (from 1.77.0), new_site, start_preview, preview_job, web_projects, web_project_open, web_project_sync, community_templates, template_copy, template_publish
 - `bitpull_preview`: preview_open, preview_look, preview_click, preview_type, preview_scroll, preview_screenshot: see, test and photograph the site you are building on this computer, in the BitPull app's preview
 - `bitpull_models`: list_open_models, use_open_model (images, speech, music, vision, OCR, translation, embeddings), chat_models, list_ai_models, generate_image_ai, rented_gpu_quote
 - `bitpull_groups`: groups, list_group_models, group_preview, start_group, stop_group, share_group, search_hub, hub_files, add_model_folder, remove_model_folder

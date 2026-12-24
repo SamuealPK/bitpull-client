@@ -1,5 +1,5 @@
 import { workAlive, workStamp } from "./livework.js";
-import { hoursFor, isFar, renderFar, stopFar, type FarScene, type RenderPlace } from "./farrender.js";
+import { hoursFor, isFar, renderFar, stopFar, type FarPlace, type FarScene, type RenderPlace } from "./farrender.js";
 import { markFile } from "./aimark.js";
 /**
  * Videos made from a description and the person's own images and sounds (owner's request, 2026-12-08), the way the
@@ -369,7 +369,7 @@ Any AI or person can use BitPull's command line here:
 - \`bitpull video check\` — length, size and tracks of the MP4, missing frames, and a contact sheet of 9 frames.
 - \`bitpull video make\` — puts the rendered shots and the sounds together again, without rendering.
 - \`bitpull video assets search <words>\` / \`free <words>\` / \`mine\` — characters, places, objects and materials ready to reuse (BitPull's list, free libraries, the person's own); \`get <id>\`, \`take <provider> <id>\`, then \`use <name>\` puts one in this video's assets/; \`save <name>\` keeps one you wrote for other videos.
-AI apps connected to BitPull (MCP) use the tool bitpull_video instead (actions video_resources, video_render, video_wait, video_status, video_stop, video_check, make_video, video_assets_search, video_asset_get, video_library_search, video_library_take, video_asset_use, video_asset_save, video_sounds_search, video_sound_take, video_voice, video_music).
+AI apps connected to BitPull (MCP) use the tool bitpull_video instead (actions video_resources, video_render, video_wait, video_status, video_stop, video_check, make_video, video_assets_search, video_asset_get, video_library_search, video_library_take, video_asset_use, video_asset_save, video_sounds_search, video_sound_take, video_voice, video_music). In BitPull Projects the same names are tools too, through video_tool.
 
 ${skill}`;
   await writeFile(join(folder, "AGENTS.md"), agents);
@@ -383,7 +383,7 @@ function checkMedia(library: MediaItem[], references: FilmFile["references"] = [
   for (const s of sounds) if (kind(s.mediaId) !== "audio") throw new ToolError("media_not_found");
 }
 const cleanReferences = (r: FilmFile["references"]) => r.slice(0, 60).map((x): FilmReference => ({ ...(x.mediaId ? { mediaId: x.mediaId } : { path: x.path, ...(x.name ? { name: x.name } : {}) }), role: x.role, ...(x.note ? { note: x.note } : {}), ...(x.shot ? { shot: x.shot } : {}) }));
-const cleanSounds = (l: FilmFile["sounds"]) => l.slice(0, 40).map((s) => ({ ...s, startSec: Math.max(0, Number(s.startSec) || 0), volume: Math.min(2, Math.max(0, Number(s.volume ?? 1))) }));
+const cleanSounds = (l: FilmFile["sounds"]) => l.slice(0, 400).map((s) => ({ ...s, startSec: Math.max(0, Number(s.startSec) || 0), volume: Math.min(2, Math.max(0, Number(s.volume ?? 1))) }));
 
 /**
  * The references and the sounds of one video, set by the person at any time (2026-12-16): the library keeps the files,
@@ -594,7 +594,7 @@ export async function filmPrompt(folder: string): Promise<string> {
     media.length
       ? `Images, videos and sounds to use (look at every image before you start, and compare each preview with them; role motion = follow how things and the camera move, never copy the footage):\n${media.join("\n")}`
       : await unlinkedImagesLine(),
-    "Plan the shots in film.json first and tell me the plan, then build them, show me one preview still per shot, and when I agree render them on my own computers (in BitPull Projects the action video_render; from another AI app the bitpull_video tool, action video_render).",
+    `Plan the shots in film.json first and tell me the plan in a few lines: that is the only approval I give. After my yes build everything, look at your own preview stills, fix what is wrong, render and deliver the finished video without asking me again (in BitPull Projects the action video_render; from another AI app the bitpull_video tool, action video_render).${film.format.seconds > 90 ? ` It is a long film: follow "Long films" in the skill, a few scenes at a time from the first to the rendered one.` : ""}`,
   ].join("\n\n");
 }
 
@@ -618,7 +618,7 @@ export async function askChange(folder: string, o: { shot?: string | null; text:
   await editFilm(folder, (f) => {
     f.changes.push({ id, shot: shot?.id ?? null, text, ...(at ? { at } : {}), when: new Date().toISOString(), done: false });
     f.references = [...f.references.filter((r) => !references.some((n) => n.mediaId === r.mediaId && n.shot === r.shot)), ...references].slice(-40);
-    f.sounds = [...f.sounds.filter((s) => !sounds.some((n) => n.mediaId === s.mediaId && n.startSec === s.startSec)), ...sounds].slice(-40);
+    f.sounds = [...f.sounds.filter((s) => !sounds.some((n) => n.mediaId === s.mediaId && n.startSec === s.startSec)), ...sounds].slice(-400);
   });
   const given = await mediaLines({ references, sounds });
   const use = given.length ? `\n\nFor this change the person gave these (already in film.json; look at every picture first and compare the new preview with them; role motion = follow how it moves):\n${given.join("\n")}\n\n` : " ";
@@ -639,6 +639,8 @@ export interface FilmRun {
   error?: string;
   startedAt?: string;
   finishedAt?: string;
+  /** Done, but the video is put together only when these other scenes are rendered too. */
+  waiting?: string[];
   /** On a rented GPU: what to stop. */
   far?: string;
   /** The process that runs it: another process reads this file (`bitpull video status` from a terminal, 2026-12-09). */
@@ -686,6 +688,7 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
   // Its frames are being read: they must not change under it.
   const real = await (await import("./realistic.js")).realisticRun(folder);
   if (real?.state === "making" || real?.state === "assembling") throw new ToolError("realistic_running");
+  await roomFor(folder, film, chosen);
   const run: FilmRun = { folder, state: "rendering", shots: chosen.map((s) => ({ id: s.id, state: "waiting", framesDone: 0, frames: 0 })), startedAt: new Date().toISOString() };
   runs.set(folder, run);
   await saveRun(run);
@@ -700,7 +703,7 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
   void (async () => {
     try {
       // A rented GPU: every scene in one go on the same machine.
-      if (o.placement && isFar(o.placement)) await renderFilmFar(ctx, folder, chosen, run, { maxCredits: o.maxCredits, resume: o.resume, onlyMissing: !!before && before.state !== "done" }, rendered);
+      if (o.placement && isFar(o.placement)) await renderFilmFar(ctx, o.placement, folder, chosen, run, { maxCredits: o.maxCredits, resume: o.resume, onlyMissing: !!before && before.state !== "done" }, rendered);
       const queue = o.placement && isFar(o.placement) ? [] : [...chosen];
       const one = async () => {
         for (let s = queue.shift(); s; s = queue.shift()) {
@@ -708,6 +711,14 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
           if (run.state === "stopped") return;
           try {
             const plan = await planRender(ctx, { file: join(folder, s.file), placement: o.placement ?? "mine", ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.maxCredits ? { maxCredits: o.maxCredits } : {}) });
+            // All rendered already and the scene did not change since: kept (2026-12-23: a long film stopped at half began again).
+            if (!o.shots?.length && (await framesSince(join(plan.outputDir, "frames"), join(folder, s.file))).size >= plan.frames) {
+              Object.assign(r, { state: "done", frames: plan.frames, framesDone: plan.frames });
+              if (plan.scene.packed) await rm(plan.scene.packed, { force: true }).catch(() => undefined);
+              await saveRun(run);
+              if (s.status !== "rendered") await rendered(s.id);
+              continue;
+            }
             await rm(join(plan.outputDir, "frames"), { recursive: true, force: true });
             const done = await new Promise<RenderState>((resolve) => {
               void startRender(ctx, plan, (st) => {
@@ -732,6 +743,13 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
       if (run.state === "stopped") return;
       const bad = run.shots.filter((x) => x.state !== "done");
       if (bad.length) throw new Error(`Not put together: ${bad.map((b) => `${b.id} ${b.state}${b.error ? ` (${b.error})` : ""}`).join("; ")}. Render those shots again (shots ${JSON.stringify(bad.map((b) => b.id))}).`);
+      // Some scenes of a longer film: these are done, the video waits for the others (it used to end as "failed").
+      const still = (await readFilm(folder)).shots.filter((x) => !run.shots.some((y) => y.id === x.id) && !(existsSync(shotFrames(folder, x.file)) && x.status === "rendered"));
+      if (still.length) {
+        run.state = "done";
+        run.waiting = still.map((x) => x.id);
+        return;
+      }
       run.state = "assembling";
       await saveRun(run);
       run.video = await makeVideo(folder, { look: "render" });
@@ -758,6 +776,81 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
   return run;
 }
 
+/**
+ * Room on the disk for the pictures of these scenes, before hours of work (an hour of Full HD is over 100 GB). About
+ * 1.3 bytes a pixel for a PNG; what is already rendered is there and does not count.
+ */
+export async function roomFor(folder: string, film: FilmFile, chosen: FilmFile["shots"]): Promise<void> {
+  const { freeDiskBytes, MIN_FREE_DISK_BYTES } = await import("./sandbox.js");
+  const free = await freeDiskBytes(folder).catch(() => null);
+  if (free === null) return;
+  let frames = 0;
+  for (const s of chosen) {
+    const dir = shotFrames(folder, s.file);
+    const have = existsSync(dir) ? (await readdir(dir)).length : 0;
+    frames += Math.max(0, Math.round((s.seconds ?? 0) * film.format.fps) - have);
+  }
+  const need = frames * film.format.width * film.format.height * 1.3;
+  const gb = (n: number) => Math.max(1, Math.ceil(n / 1e9));
+  if (need > free - MIN_FREE_DISK_BYTES) throw new ToolError(`video_disk_full: these scenes need about ${gb(need)} GB on this disk and ${gb(Math.max(0, free - MIN_FREE_DISK_BYTES))} GB can be used. Free some space, choose a smaller size (draft or HD), or render fewer scenes at a time.`);
+}
+
+/**
+ * The video as it takes shape (2026-12-23), for the live preview on the Video page and in Projects: each scene with its
+ * newest pictures, how far it is, where it runs and why it waits. Only names and numbers from the disk: no AI, no cost.
+ */
+export interface LiveScene { id: string; title: string; seconds: number | null; state: "planned" | "built" | "waiting" | "rendering" | "rendered" | "problem"; done: number; total: number; still: string | null; frames: string[]; computers: string[]; /** When its pictures were made: a scene made again is shown again. */ version: number; why?: string }
+export async function filmLive(folder: string): Promise<{ title: string; format: FilmFile["format"]; scenes: LiveScene[]; frames: { done: number; total: number }; leftSeconds: number | null; state: string; error: string | null; newest: { path: string; scene: string | null; at: number } | null; video: string | null }> {
+  const st = await filmStatus(folder);
+  const run = st.run;
+  const active = run?.state === "rendering" || run?.state === "assembling";
+  let newest: { path: string; scene: string | null; at: number } | null = null;
+  const see = (path: string, scene: string | null, at: number) => void (!newest || at > newest.at ? (newest = { path, scene, at }) : null);
+  const scenes: LiveScene[] = [];
+  for (const s of st.film.shots) {
+    const dir = shotFrames(folder, s.file);
+    const all = existsSync(dir) ? (await readdir(dir)).flatMap((f) => { const m = /^frame_(\d+)\.(png|jpe?g|webp)$/i.exec(f); return m ? [{ f, n: Number(m[1]) }] : []; }).sort((a, b) => a.n - b.n) : [];
+    const total = Math.round((s.seconds ?? 0) * st.film.format.fps);
+    let version = all.length ? await stat(join(dir, all[0]!.f)).then((x) => Math.round(x.mtimeMs), () => 0) : 0;
+    // Up to 12 pictures spread over the scene: enough to see it move, light enough to load.
+    const pick = all.length <= 12 ? all : Array.from({ length: 12 }, (_, i) => all[Math.round((i * (all.length - 1)) / 11)]!);
+    if (all.length) see(join(dir, all.at(-1)!.f), s.id, await stat(join(dir, all.at(-1)!.f)).then((x) => x.mtimeMs, () => 0));
+    const preview = s.preview && existsSync(join(folder, s.preview)) ? join(folder, s.preview) : [".png", ".jpg"].map((e) => join(folder, "previews", `${s.id}${e}`)).find((p) => existsSync(p)) ?? null;
+    if (preview) {
+      const at = await stat(preview).then((x) => x.mtimeMs, () => 0);
+      see(preview, s.id, at);
+      if (!all.length) version = Math.round(at);
+    }
+    const i = run?.shots.findIndex((x) => x.id === s.id) ?? -1;
+    const r = active && i >= 0 ? run!.shots[i]! : null;
+    const parts = r ? (run!.parts[i] ?? []) : [];
+    const computers = [...new Set(parts.filter((p) => p.status === "running").map((p) => p.computer).filter((x): x is string => !!x))];
+    const failed = run && i >= 0 && run.shots[i]!.state === "failed" ? run.shots[i]! : null;
+    const full = total > 0 && all.length >= total;
+    const done = Math.min(total || all.length, Math.max(all.length, r?.framesDone ?? 0));
+    const why = failed?.error ?? parts.find((p) => p.status === "queued" && p.waiting)?.waiting;
+    scenes.push({
+      id: s.id, title: s.title || s.id, seconds: s.seconds ?? null, done, total, still: preview, frames: pick.map((x) => join(dir, x.f)), computers, version,
+      state: failed ? "problem" : r && r.state !== "done" ? (computers.length || r.state === "rendering" ? "rendering" : "waiting") : full || s.status === "rendered" ? "rendered" : existsSync(join(folder, s.file)) ? "built" : "planned",
+      ...(why && !full ? { why: String(why).slice(0, 300) } : {}),
+    });
+  }
+  // The other pictures the AI makes while it works (tries, details), newest only.
+  for (const f of await readdir(join(folder, "previews")).catch(() => [] as string[])) {
+    if (/\.(png|jpe?g|webp)$/i.test(f)) see(join(folder, "previews", f), null, await stat(join(folder, "previews", f)).then((x) => x.mtimeMs, () => 0));
+  }
+  const total = scenes.reduce((n, s) => n + s.total, 0);
+  const done = scenes.reduce((n, s) => n + s.done, 0);
+  // From this render's own pace, once it has one.
+  const mine = active ? run!.shots.reduce((n, s) => n + (s.framesDone || 0), 0) : 0;
+  const want = active ? run!.shots.reduce((n, s) => n + (s.frames || 0), 0) : 0;
+  const spent = active && run!.startedAt ? (Date.now() - Date.parse(run!.startedAt)) / 1000 : 0;
+  return {
+    title: st.film.title, format: st.film.format, scenes, frames: { done, total }, leftSeconds: mine >= 3 && want > mine && spent > 30 ? Math.round((spent / mine) * (want - mine)) : null,
+    state: run?.state ?? "none", error: run?.error ?? null, newest, video: st.video,
+  };
+}
+
 /** The most a render of these scenes may cost: in all, and for each scene (a rented machine makes them all together). */
 export async function renderCost(ctx: AgentContext, folder: string, place: "auto" | "rented", shots?: string[]): Promise<{ credits: number; scenes: number; each: number }> {
   const film = await readFilm(folder);
@@ -773,7 +866,7 @@ export async function renderCost(ctx: AgentContext, folder: string, place: "auto
   return place === "rented" ? { credits: up(most), scenes: chosen.length, each: up(most) } : { credits: up(most * chosen.length), scenes: chosen.length, each: up(most) };
 }
 
-async function renderFilmFar(ctx: AgentContext, folder: string, chosen: FilmFile["shots"], run: FilmRun, o: { maxCredits?: number; resume?: FilmRun; onlyMissing: boolean }, rendered: (id: string) => Promise<void>) {
+async function renderFilmFar(ctx: AgentContext, place: FarPlace, folder: string, chosen: FilmFile["shots"], run: FilmRun, o: { maxCredits?: number; resume?: FilmRun; onlyMissing: boolean }, rendered: (id: string) => Promise<void>) {
   const plans: RenderPlan[] = [];
   const stopped = () => run.state === "stopped" || existsSync(join(folder, STOP_FILE));
   await rm(join(folder, STOP_FILE), { force: true });
@@ -785,7 +878,7 @@ async function renderFilmFar(ctx: AgentContext, folder: string, chosen: FilmFile
       run.shots.forEach((r) => Object.assign(r, back.shots.find((x) => x.id === r.id)));
       scenes = chosen.map((s, i) => ({ blend: "", ranges: run.shots[i]!.ranges ?? [], frames: shotFrames(folder, s.file) }));
     } else {
-      for (const s of chosen) plans.push(await planRender(ctx, { file: join(folder, s.file), placement: "rented", ...(o.maxCredits ? { maxCredits: o.maxCredits } : {}) }));
+      for (const s of chosen) plans.push(await planRender(ctx, { file: join(folder, s.file), placement: place, ...(o.maxCredits ? { maxCredits: o.maxCredits } : {}) }));
       const rate = plans[0]!.price.creditsPerGpuHour;
       if (rate) run.hours = hoursFor(plans[0]!.maxCredits, rate);
       scenes = [];
@@ -803,7 +896,7 @@ async function renderFilmFar(ctx: AgentContext, folder: string, chosen: FilmFile
     // Scenes with nothing left to make stay out of the machine.
     const todo = scenes.map((s, i) => ({ s, i })).filter((x) => x.s.ranges.length);
     if (todo.length || back) {
-      await renderFar(ctx, todo.map((x) => x.s), { title: (await readFilm(folder)).title, ...(run.hours ? { hours: run.hours } : {}), ...(back ? { handle: back.far } : {}) }, {
+      await renderFar(ctx, place, todo.map((x) => x.s), { title: (await readFilm(folder)).title, ...(run.hours ? { hours: run.hours } : {}), ...(back ? { handle: back.far } : {}) }, {
         stopped,
         started: async (handle) => {
           run.far = handle;
@@ -824,6 +917,8 @@ async function renderFilmFar(ctx: AgentContext, folder: string, chosen: FilmFile
     delete run.far;
   } catch (err) {
     if (stopped()) run.state = "stopped";
+    // Kaggle ended it: the choice is over, so nothing sends it there again before the person decides.
+    if (place === "kaggle" && /^kaggle_render_stopped/.test((err as Error).message)) await (await import("./videostudio.js")).forgetPlace(folder);
     for (const r of run.shots) Object.assign(r, { state: stopped() ? "stopped" : "failed", error: (err as Error).message.slice(0, 300) });
   } finally {
     await rm(join(folder, STOP_FILE), { force: true });
@@ -848,13 +943,13 @@ function splitRuns(frames: number[]): [number, number][] {
   return out;
 }
 
-/** After BitPull was closed: renders still on a rented machine are followed again, to their video. */
+/** After BitPull was closed: renders still on a rented machine or on Kaggle are followed again, to their video. */
 export async function resumeFilms(ctx: AgentContext): Promise<void> {
   for (const { folder } of await listFilms()) {
     const r = await readFile(runFile(folder), "utf8").then((t) => JSON.parse(t) as FilmRun, () => null);
     if (!r?.far || r.state !== "rendering" || workAlive(r) || runs.has(folder)) continue;
     if (Date.now() - Date.parse(r.startedAt ?? "") > 36 * 3600_000) await stopFar(ctx, r.far);
-    else await renderFilm(ctx, folder, { shots: r.shots.map((s) => s.id), placement: "rented", resume: r }).catch(() => undefined);
+    else await renderFilm(ctx, folder, { shots: r.shots.map((s) => s.id), placement: r.far.startsWith("kaggle:") ? "kaggle" : "rented", resume: r }).catch(() => undefined);
   }
 }
 /** Asks the process that renders this video on a far machine to stop, whichever it is. */
@@ -914,6 +1009,7 @@ export async function filmStatusText(folder: string): Promise<string> {
   });
   const real = await (await import("./realistic.js")).realisticText(folder);
   if (real) lines.push(real);
+  if (run.waiting?.length) lines.push(`These scenes are ready. The video is put together by itself after the last ones: ${run.waiting.slice(0, 40).join(", ")}${run.waiting.length > 40 ? "…" : ""}.`);
   if (run.video ?? st.video) lines.push(`Video: ${run.video ?? st.video}`);
   lines.push(...(await localNotes()));
   return lines.join("\n");
@@ -984,7 +1080,7 @@ for n, item in enumerate(args["shots"]):
         frame = start + strip.frame_final_duration
         prev = (strip, item.get("fade", 0))
         continue
-    files = sorted(f for f in os.listdir(shot) if f.startswith("frame_"))
+    files = sorted((f for f in os.listdir(shot) if f.startswith("frame_")), key=lambda f: int(f[6:].split(".")[0]))
     if not isinstance(item, str):
         files = files[item.get("skipStart", 0): max(0, len(files) - item.get("skipEnd", 0))]
     if not files:
@@ -1111,7 +1207,7 @@ export async function makeVideo(folder: string, o: { allowIncomplete?: boolean; 
   const script = join(tmpdir(), `bitpull-film-${randomUUID()}.py`);
   await writeFile(script, ASSEMBLE);
   try {
-    await exec(blender, ["-b", "--factory-startup", "-P", script, "--", JSON.stringify({ shots, sounds, out, fps: film.format.fps, width: film.format.width, height: film.format.height })], { timeout: 2 * 3600_000, maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    await exec(blender, ["-b", "--factory-startup", "-P", script, "--", JSON.stringify({ shots, sounds, out, fps: film.format.fps, width: film.format.width, height: film.format.height })], { timeout: Math.max(2 * 3600_000, film.format.seconds * film.format.fps * 1000), maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   } finally {
     await rm(script, { force: true });
   }

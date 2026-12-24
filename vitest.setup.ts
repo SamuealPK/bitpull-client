@@ -20,3 +20,5 @@ process.env.BITPULL_NO_PERSIST = "1";
 
 // Nor the Blender installed on that computer (renders plan without it, as on a computer that has none).
 process.env.BITPULL_BLENDER = "none";
+// A busy AI provider is asked again after seconds: not in tests.
+process.env.BITPULL_TEST_NO_WAIT = "1";

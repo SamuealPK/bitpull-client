@@ -67,6 +67,7 @@ import { z } from "zod";
 import { ApiError, CoordinatorClient } from "./client.js";
 import { autoJob, setCodeGuard, startAuto } from "./siteauto.js";
 import { actionByName, ApprovalQueue, mcpNeedsApproval } from "./actions.js";
+import { AsAsked } from "./consent.js";
 import { authorisedFolder, bitpullHome, localApiKey } from "./config.js";
 import { stats } from "./stats.js";
 import { listIconThemes, userFile, userThemeFile } from "./iconthemes.js";
@@ -94,12 +95,12 @@ import { ComputerUse } from "./computerapp.js";
 import { sendRating } from "./rating.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
 import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
-import { RENDER_PLACES, renderPlaces } from "./farrender.js";
+import { kagglePurpose, PERSON_PLACES, RENDER_PLACES, renderPlaces } from "./farrender.js";
 import { addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideos, MEDIA_DIR, removeMedia, renderCost, renderFilm, setReferences, SOUND_ROLES, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
 import { ASSETS_DIR, getAsset, listAssets, makeAssetPreviews, publishAsset, removeAsset, saveAssetFromVideo, searchLibraries, searchShared, takeFromLibrary, useAssetInVideo } from "./assets.js";
 import { makeMusic, makeVoice, searchSounds, takeSound } from "./videoaudio.js";
-import { readStudio, studioEstimate, studioSend, studioStart, studioState } from "./videostudio.js";
+import { readStudio, studioContinue, studioEstimate, studioLive, studioPlace, studioSend, studioStart, studioState, studioStop } from "./videostudio.js";
 const VideoReference = z.object({ mediaId: z.string().max(40).optional(), path: z.string().max(1000).optional(), name: z.string().max(200).optional(), role: z.string().min(1).max(40), note: z.string().max(2000).optional(), shot: z.string().max(40).optional() });
 const VideoSound = z.object({ mediaId: z.string().max(40), role: z.enum(SOUND_ROLES), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() });
 const VideoNew = z.object({
@@ -119,7 +120,7 @@ const AssetPublish = z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}
 const VideoVoice = z.object({ text: z.string().min(1).max(20_000), voice: z.string().max(40).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoMusic = z.object({ prompt: z.string().min(1).max(2000), seconds: z.number().min(5).max(600).optional(), lyrics: z.string().max(4000).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional(), references: z.array(VideoReference).max(20).optional(), sounds: z.array(VideoSound.extend({ startSec: z.number().min(0).max(3600).optional() })).max(20).optional() });
-const VideoRender = z.object({ folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(RENDER_PLACES).optional(), teamId: z.string().max(60).optional(), maxCredits: z.number().positive().max(100_000).optional() });
+const VideoRender = z.object({ aiPurpose: z.boolean().optional(), folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(PERSON_PLACES).optional(), teamId: z.string().max(60).optional(), maxCredits: z.number().positive().max(100_000).optional() });
 const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(RENDER_PLACES).optional() }).strict();
 import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
@@ -365,6 +366,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   };
   // Steps an AI client (MCP) or a stranger's code asks for: the person answers them in the app.
   const approvals = new ApprovalQueue();
+  const voloAsAsked = new AsAsked();
   /** Folders copied from a community template: strangers' code, started only after the person's click. */
   type CommunityFolder = { id?: string; title?: string; author?: string; trusted?: boolean; scripts?: boolean };
   const communityFolders = () => ((ctx.config as { communityFolders?: Record<string, CommunityFolder> }).communityFolders ??= {});
@@ -1242,7 +1244,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "GET /api/projects/log": async () => projects.logEntries(),
     "POST /api/projects/open": async (b) => projects.open(b),
     "POST /api/projects/state": async (b) => projects.state(b),
-    "POST /api/projects/send": async (b) => projects.send(b),
+    // The person's own words count as their yes (consent.ts); what an AI wrote for them does not.
+    "POST /api/projects/send": async (b) => projects.send({ ...b, words: b.byAi === true ? undefined : b.text }),
     "POST /api/projects/restore-points": async (b) => projects.restorePoints(b),
     "POST /api/projects/restore": async (b) => projects.restoreTo(b),
     "POST /api/projects/commit-message": async (b) => projects.commitMessage(b as never),
@@ -1564,7 +1567,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     /** The references and sounds of one video, changed at any time (2026-12-16). */
     "POST /api/video/references": async (b) => {
-      const o = z.object({ folder: z.string().min(1).max(1000), references: z.array(VideoReference).max(60).optional(), sounds: z.array(VideoSound).max(40).optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(1000), references: z.array(VideoReference).max(60).optional(), sounds: z.array(VideoSound).max(400).optional() }).parse(b);
       return setReferences(await filmFolder(ctx, o.folder), o);
     },
     /** The finished video with its sounds put in again: nothing is rendered. Both versions, when there are two. */
@@ -1573,6 +1576,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     },
     "POST /api/video/render": async (b) => {
       const r = VideoRender.parse(b);
+      kagglePurpose(r.placement, r.aiPurpose);
       return renderFilm(ctx, await filmFolder(ctx, r.folder), r);
     },
     "POST /api/video/make": async (b) => makeVideos(await filmFolder(ctx, String(b.folder ?? "")), { allowIncomplete: b.allowIncomplete === true }),
@@ -1583,7 +1587,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/video/studio/estimate": async (b) => studioEstimate(ctx, await filmFolder(ctx, String(b.folder ?? ""))),
     "GET /api/video/studio/prefs": async () => ({ placement: ctx.config.videoPlacement ?? null, teamId: ctx.config.videoTeamId ?? null }),
     "POST /api/video/studio/start": async (b) => {
-      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(RENDER_PLACES), teamId: z.string().max(60).optional(), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(PERSON_PLACES), aiPurpose: z.boolean().optional(), teamId: z.string().max(60).optional(), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
+      kagglePurpose(o.placement, o.aiPurpose);
       return studioStart(ctx, projects, await filmFolder(ctx, o.folder), o);
     },
     "POST /api/video/studio/state": async (b) => studioState(projects, await filmFolder(ctx, String(b.folder ?? "")), Number(b.after) || 0, Math.min(15_000, Number(b.wait) || 0)),
@@ -1593,12 +1598,19 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!st) throw new ToolError("studio_not_started");
       return projects.approve({ id: st.session, action: String(b.id ?? ""), approved: b.yes === true });
     },
-    "POST /api/video/studio/stop": async (b) => {
-      const folder = await filmFolder(ctx, String(b.folder ?? ""));
-      const st = await readStudio(folder);
-      if (st) await projects.stopRun({ id: st.session }).catch(() => undefined);
-      await stopFilm(ctx, folder).catch(() => false);
-      return { stopped: true };
+    "POST /api/video/studio/stop": async (b) => studioStop(ctx, projects, await filmFolder(ctx, String(b.folder ?? "")), z.string().max(80).optional().parse(b.session)),
+    // ---- the live preview (2026-12-23), on the Video page and in Projects
+    "POST /api/video/live": async (b) => studioLive(projects, await filmFolder(ctx, String(b.folder ?? "")), z.string().max(80).optional().parse(b.session)),
+    "POST /api/video/studio/continue": async (b) => studioContinue(projects, await filmFolder(ctx, String(b.folder ?? "")), z.object({ session: z.string().max(80).optional(), text: z.string().max(500).optional() }).parse({ session: b.session, text: b.text })),
+    "POST /api/video/studio/place": async (b) => {
+      const o = z.object({ placement: z.enum(PERSON_PLACES), teamId: z.string().max(60).optional(), remember: z.boolean().optional() }).parse({ placement: b.placement, teamId: b.teamId, remember: b.remember });
+      kagglePurpose(o.placement, b.aiPurpose);
+      if (o.remember && o.placement !== "kaggle") {
+        ctx.config.videoPlacement = o.placement;
+        ctx.config.videoTeamId = o.teamId;
+        await ctx.save();
+      }
+      return studioPlace(await filmFolder(ctx, String(b.folder ?? "")), o.placement, o.teamId);
     },
     // ---- resources for videos (2026-12-09): BitPull's list, free libraries, "My resources", sounds, voice, music ----
     "POST /api/assets/search": async (b) => searchShared(ctx, AssetSearch.parse(b)),
@@ -2164,6 +2176,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
   cloudTimer.unref?.();
   setTimeout(() => { if (ctx.client.loggedIn) void cloud.syncAll(); }, 15_000).unref?.();
   // What the app's chat changes in the schedule is marked as the chat's.
+  projects.appCall = async (route, body) => routes[route]!(body as never);
   const assistant = new Assistant(ctx, (route, body) => routes[route]!(route.startsWith("POST /api/schedule/save") ? { ...(body as object), by: "chat" } : (body ?? {})), hooks.assistant);
 
   const server = createServer(async (req, res) => {
@@ -2250,6 +2263,38 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
           const language = String(form.get("language") ?? "").slice(0, 2) || undefined;
           const r = await transcribe(ctx, { audio: Buffer.from(await file.arrayBuffer()).toString("base64"), network: false, ...(language && /^[a-z]{2}$/.test(language) ? { language } : {}) });
           return send(res, 200, { text: r.text });
+        }
+        // BitPull's own functions for Volo: the same rule as an AI connected through MCP. What costs, publishes or opens the
+        // computer waits for the person's click in this app (appactions.ts).
+        if (req.method === "POST" && url.pathname === "/v1/computer/app") {
+          if (!ctx.config.computerUse?.enabled) return send(res, 403, { error: { message: "computer_use_off" } });
+          const b = z.object({ find: z.string().max(200).optional(), name: z.string().max(60).optional(), arguments: z.record(z.string(), z.unknown()).optional(), asked: z.string().max(2000).optional(), said: z.array(z.string().max(4000)).max(10).optional() }).parse(await readJson(req));
+          const { findActions, runAppAction } = await import("./appactions.js");
+          if (!b.name) return send(res, 200, { result: findActions(b.find) });
+          const place = await screenModel(ctx).then((m) => m.place, () => "paid");
+          let waiting = false;
+          const work = runAppAction({ name: b.name, arguments: b.arguments }, async (route, body) => routes[route]!((body ?? {}) as never), {
+            source: place === "mine" ? "own" : "paid",
+            auto: true,
+            // `said` comes from Volo's own program (what it heard or was written), never from its model.
+            asked: ({ action, args }) => voloAsAsked.allows(action.name, args, b.asked, b.said ?? [], true),
+            ask: async ({ action, args, what }) => {
+              waiting = true;
+              const a = approvals.request({ kind: "mcp", action: action.name, args: `${what ? `${what}\n` : ""}${maskSecrets(JSON.stringify(args))}`, client: "BitPull Volo" }, 120_000);
+              const answer = await approvals.wait(a.id, 120_000);
+              waiting = false;
+              return answer === "approve" ? true : answer === "deny" ? false : null;
+            },
+          });
+          // Long work goes on by itself: Volo is told, and asks its status.
+          const late = (async () => {
+            for (let left = 100; left > 0; left--) {
+              await new Promise((r) => setTimeout(r, 1000));
+              if (waiting) left++;
+            }
+            return "Still working: it goes on by itself. Ask its status later, do not start it again.";
+          })();
+          return send(res, 200, { result: await Promise.race([work, late]) });
         }
         if (req.method === "POST" && url.pathname === "/v1/computer/chat/completions") {
           if (!ctx.config.computerUse?.enabled) return send(res, 403, { error: { message: "computer_use_off" } });

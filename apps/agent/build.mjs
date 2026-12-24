@@ -70,6 +70,7 @@ function uiFiles() {
   out.push(["skills.js", join(here, "ui", "skills.js")]);
   out.push(["assets.js", join(here, "ui", "assets.js")]);
   out.push(["videostudio.js", join(here, "ui", "videostudio.js")]);
+  out.push(["videolive.js", join(here, "ui", "videolive.js")]);
   // The Models tab.
   out.push(["modellab.js", join(here, "ui", "modellab.js")]);
   out.push(["kagglepanel.js", join(here, "ui", "kagglepanel.js")]);

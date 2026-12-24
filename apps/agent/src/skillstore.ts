@@ -286,10 +286,13 @@ export async function seedBundledSkills(ctx: AgentContext) {
     const exists = await stat(join(skillsDir(), s.name, "SKILL.md")).then(() => true, () => false);
     // Someone's own skill with the same name stays theirs.
     if (exists && !e) continue;
-    if (e && (e.from !== "bitpull" || e.version === s.version || (await changed(s.name, e)))) continue;
+    if (e && e.from !== "bitpull") continue;
     const text = await uiAsset(`bundled-skills/${s.name}/SKILL.md`);
     if (!text) continue;
     const files = { "SKILL.md": text };
+    // By its words, not only by its number (2026-12-23): make-film was rewritten three times with the number left at 1,
+    // and nobody ever received the new one.
+    if (e && (e.hash === fingerprint(files) || (await changed(s.name, e)))) continue;
     await writeFolder(s.name, files);
     m[s.name] = { id: `bitpull:${s.name}`, from: "bitpull", version: s.version, hash: fingerprint(files), by: "BitPull", installedAt: Date.now() };
     added.push(s.name);

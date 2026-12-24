@@ -1,7 +1,7 @@
 // Videos for everyone (owner's decision, 2026-12-10): ideas to start from, help to describe, the choice between
 // staying here (a plain chat with pictures) and Projects, where the video is made, and the chat itself with what is
 // happening, how long it may take, and the finished video with Download and Share. No code, no files, no jargon.
-// Loaded by the Video page: window.BitPullVideoStudio = { ideas, describe, afterCreate, mount }.
+// Loaded by the Video page: window.BitPullVideoStudio = { ideas, describe, mount }.
 (() => {
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -50,32 +50,24 @@
     d.querySelector("textarea").focus();
   }
 
-  /** After "Create": stay here (simple) or go to Projects (more control). Resolves "here" or "projects". */
-  function afterCreate(t) {
-    return new Promise((resolve) => {
-      const d = sheet(`<h3>${esc(t("vs.where.title"))}</h3>
-        <button data-here style="text-align:left;padding:12px" data-tip="vs.tip.here"><strong>${esc(t("vs.here"))}</strong><br><span class="hint">${esc(t("vs.here.hint"))}</span></button>
-        <button class="secondary" data-proj style="text-align:left;padding:12px" data-tip="vs.tip.projects"><strong>${esc(t("vs.projects"))}</strong><br><span class="hint">${esc(t("vs.projects.hint"))}</span></button>`);
-      d.querySelector("[data-here]").onclick = () => { d.remove(); resolve("here"); };
-      d.querySelector("[data-proj]").onclick = () => { d.remove(); resolve("projects"); };
-    });
-  }
-
   /**
    * Where the video is made: the person's computers, a group's, the community's, the cloud; each with what
-   * it costs or why it cannot now. Skipped when the person chose it before and asked to remember (`ask`: always shown).
+   * it costs or why it cannot now. Asked only when there is something to decide: the place the person asked to remember,
+   * else their own computers when they can do it (no credits), are taken by themselves; "Change" is always one click away (`ask`).
    */
   async function choosePlace(api, t, folder, ask) {
     const prefs = await api("/api/video/studio/prefs").catch(() => ({}));
     const [e, r] = await Promise.all([api("/api/video/studio/estimate", { folder }).catch(() => null), api("/api/video/places", {}).catch(() => ({ places: [{ place: "mine", ok: true }, { place: "auto", ok: true }] }))]);
     const usable = (p) => p.place === prefs.placement && p.ok && (!prefs.teamId || p.teamId === prefs.teamId);
     if (!ask && r.places.some(usable)) return { placement: prefs.placement, teamId: prefs.teamId || undefined };
-    const name = (p) => (p.place === "group" ? t("vs.place.group", { name: p.name }) : t({ mine: "vs.place.mine", auto: "vs.place.auto", rented: "lab.uf.p.rented" }[p.place]));
+    if (!ask && r.places.some((p) => p.place === "mine" && p.ok)) return { placement: "mine" };
+    const name = (p) => (p.place === "group" ? t("vs.place.group", { name: p.name }) : t({ mine: "vs.place.mine", auto: "vs.place.auto", rented: "lab.uf.p.rented", kaggle: "lab.uf.p.kaggle" }[p.place]));
     const note = (p) => {
       if (p.place === "mine") return p.ok && e && e.minutes ? t("vs.place.mine.time", { lo: e.minutes.lo, hi: e.minutes.hi, n: e.computers }) : t("vs.place.mine.none");
       if (!p.ok) return t(p.place === "auto" && p.why === "none" ? "vs.place.auto.none" : p.place === "group" ? "vs.place.group.none" : `lab.uf.why.${p.why}`);
       if (p.place === "group") return t("vs.place.group.time", { n: p.computers });
       if (p.place === "auto") return t("vs.place.auto.time");
+      if (p.place === "kaggle") return `${t("vs.place.kaggle")}${p.hoursLeft == null ? "" : ` ${t("vs.kg.hours", { n: p.hoursLeft })}`}`;
       return `${t("vs.place.rented.time")} ${t("lab.uf.price", { n: p.creditsPerHour })}`;
     };
     const free = (p) => p.place !== "auto" && p.place !== "rented";
@@ -86,12 +78,31 @@
         <p class="hint">${esc(t("vs.ai.note"))}</p>
         <div class="row"><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.cancel"))}</button></div>`);
       d.querySelector("[data-no]").onclick = () => { d.remove(); resolve(null); };
-      d.querySelectorAll("[data-p]").forEach((b) => (b.onclick = () => {
+      d.querySelectorAll("[data-p]").forEach((b) => (b.onclick = async () => {
         const p = r.places[Number(b.dataset.p)];
+        // Kaggle: the person reads what they risk and says what the video is for, every time.
+        if (p.place === "kaggle") {
+          d.remove();
+          return resolve((await forAi(t)) ? { placement: "kaggle", aiPurpose: true, remember: false } : null);
+        }
         const remember = d.querySelector("[data-remember]").checked;
         d.remove();
         resolve({ placement: p.place, teamId: p.teamId, remember });
       }));
+    });
+  }
+
+  /** The warning before a video goes to the person's Kaggle account: only with their own tick. Resolves true or false. */
+  function forAi(t) {
+    return new Promise((resolve) => {
+      const d = sheet(`<h3>${esc(t("vs.kg.title"))}</h3><p>${esc(t("vs.kg.rules"))}</p><p>${esc(t("vs.kg.risk"))}</p>
+        <label style="display:flex;gap:8px;align-items:flex-start;justify-content:flex-start"><input type="checkbox" data-ai style="width:auto;flex:none;margin-top:3px"> <span>${esc(t("vs.kg.confirm"))}</span></label>
+        <p class="hint"><a href="https://www.kaggle.com/aup" target="_blank" rel="noopener">${esc(t("vs.kg.read"))}</a></p>
+        <div class="row"><button data-yes data-tip="vs.tip.kg.yes" disabled>${esc(t("vs.kg.yes"))}</button><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.cancel"))}</button></div>`);
+      const yes = d.querySelector("[data-yes]");
+      d.querySelector("[data-ai]").onchange = (e) => (yes.disabled = !e.target.checked);
+      d.querySelector("[data-no]").onclick = () => { d.remove(); resolve(false); };
+      yes.onclick = () => { d.remove(); resolve(true); };
     });
   }
 
@@ -275,12 +286,12 @@
     let timer = null;
     let alive = 0;
     let started = false;
-    let since = 0;
+    let session = null;
     const shown = new Set();
     box.innerHTML = `
+      <div id="vs-live"></div>
       <div id="vs-intro" hidden><p>${esc(t("vs.intro"))}</p><div class="vv-row"><button type="button" id="vs-go" data-tip="vs.tip.go">${esc(t("vs.go"))}</button><button type="button" class="secondary" id="vs-proj0" data-tip="vs.tip.projects">${esc(t("vs.projects"))}</button></div></div>
       <div id="vs-chat" hidden>
-        <div id="vs-status" style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface);margin:8px 0"><span id="vs-spin" class="spin" aria-hidden="true"></span><div style="flex:1"><strong id="vs-doing"></strong><div class="hint" id="vs-when"></div><div id="vs-bar" style="height:6px;border-radius:3px;background:var(--line);margin-top:6px;overflow:hidden" hidden><div id="vs-bar-in" style="height:100%;width:0;background:var(--accent)"></div></div></div><button type="button" class="secondary" id="vs-stop" data-tip="vs.tip.stop">${esc(t("vs.stop"))}</button><button type="button" class="secondary" id="vs-proj" data-tip="vs.tip.projects.open">${esc(t("vs.projects.open"))}</button></div>
         <div id="vs-done" hidden style="padding:10px 12px;border:1px solid var(--good);border-radius:12px;margin:8px 0"><strong>${esc(t("vs.done"))}</strong>
           <div class="vv-row" style="margin-top:6px"><button type="button" id="vs-dl" data-tip="vs.tip.download">${esc(t("vs.download"))}</button><button type="button" class="secondary" id="vs-share" data-tip="vs.tip.share">${esc(t("vs.share"))}</button><button type="button" class="secondary" id="vs-phone" data-tip="vs.tip.phone">${esc(t("vs.phone"))}</button></div>
           <p class="hint" id="vs-done-hint"></p></div>
@@ -291,15 +302,26 @@
       <div class="msg" id="vs-msg"></div>`;
     const $ = (id) => box.querySelector(`#${id}`);
     const fail = (e) => { $("vs-msg").textContent = explain ? explain(e) : String(e.message || e); $("vs-msg").className = "msg bad"; };
-    const clock = (min) => (min < 60 ? t("vs.min", { n: min }) : t("vs.hours", { h: Math.floor(min / 60), m: min % 60 }));
+    // The live preview: what is happening, scene by scene, with Stop, Continue, Go ahead and where it is made.
+    let board = null;
+    const live = async () => (board ||= (await host.live())?.mount($("vs-live"), {
+      api, t, file: host.file, phone: host.phone, say: host.say || explain,
+      toProjects: () => host.toProjects(folder, session),
+      changePlace: async () => {
+        const p = await choosePlace(api, t, folder, true);
+        if (p) await api("/api/video/studio/place", { folder, placement: p.placement, ...(p.aiPurpose ? { aiPurpose: true } : {}), ...(p.teamId ? { teamId: p.teamId } : {}), remember: !!p.remember });
+      },
+    }) || null);
 
     async function bubble(m) {
       if (shown.has(m.n)) return;
       shown.add(m.n);
+      // Why it stopped is said by the live preview, with the button to go on.
+      if (m.who === "problem") return;
       const el = document.createElement("div");
       const mine = m.who === "me";
-      el.style.cssText = `align-self:${mine ? "flex-end" : "flex-start"};max-width:85%;padding:8px 12px;border-radius:12px;background:${mine ? "color-mix(in srgb, var(--accent) 14%, transparent)" : m.who === "problem" ? "color-mix(in srgb, var(--warn) 14%, transparent)" : "var(--surface)"};border:1px solid var(--line);white-space:pre-wrap`;
-      if (m.text) el.textContent = m.who === "problem" ? t("vs.problem") : m.text;
+      el.style.cssText = `align-self:${mine ? "flex-end" : "flex-start"};max-width:85%;padding:8px 12px;border-radius:12px;background:${mine ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "var(--surface)"};border:1px solid var(--line);white-space:pre-wrap`;
+      if (m.text) el.textContent = m.text;
       if (m.image) el.innerHTML = `<img src="${esc(m.image)}" alt="" style="max-width:260px;border-radius:8px">`;
       if (m.picture) {
         const u = await fileUrl(m.picture);
@@ -316,27 +338,13 @@
       $("vs-chat").hidden = !started;
       document.getElementById("vv-detail")?.classList.toggle("vs-on", started && !s.lost);
       if (!started) return;
-      if (s.lost) { $("vs-doing").textContent = t("vs.lost"); $("vs-spin").style.visibility = "hidden"; $("vs-stop").hidden = true; return; }
+      session = s.lost ? null : s.session;
+      // The conversation is gone (deleted, another computer): what was made stays, and one click starts again from it.
+      if (s.lost) { $("vs-intro").hidden = false; $("vs-chat").hidden = true; started = false; return; }
       for (const m of s.messages || []) await bubble(m);
       after = Math.max(after, s.total || 0);
-      const busy = s.status === "running" || (s.render && (s.render.state === "rendering" || s.render.state === "assembling"));
-      if (busy && !since) since = Date.now();
-      if (!busy) since = 0;
-      $("vs-spin").style.visibility = busy ? "visible" : "hidden";
-      $("vs-stop").hidden = !busy;
-      const doing = s.question ? "question" : s.status === "error" ? "error" : s.doing || "idle";
-      $("vs-doing").textContent = t(`vs.doing.${doing}`);
-      const r = s.render;
-      $("vs-bar").hidden = !(r && r.state === "rendering");
-      if (r && r.state === "rendering") $("vs-bar-in").style.width = `${r.percent}%`;
-      const parts = [];
-      if (busy) parts.push(t("vs.working.for", { time: clock(s.minutes || 0) }));
-      if (r && r.state === "rendering") parts.push(t("vs.render.percent", { p: r.percent }));
-      if (busy && s.placement) parts.push(t({ mine: "vs.on.mine", auto: "vs.on.community", group: "vs.on.group", rented: "vs.on.rented" }[s.placement] || "vs.on.mine"));
-      if (s.credits) parts.push(t("vs.credits.used", { n: s.credits }));
-      $("vs-when").textContent = parts.join(" · ");
       $("vs-q").hidden = !s.question;
-      if (s.question) $("vs-q-text").textContent = s.question.spend ? t("vs.ask.spend", { n: s.question.spend.credits, where: t(s.question.spend.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : t("vs.question", { what: s.question.text.slice(0, 300) });
+      if (s.question) $("vs-q-text").textContent = s.question.spend ? t("vs.ask.spend", { n: s.question.spend.credits, where: t(s.question.spend.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : s.question.buy ? (s.question.buy.credits === null ? t("vs.ask.voice", { what: s.question.buy.what }) : t("vs.ask.resource", { what: s.question.buy.what, n: s.question.buy.credits })) : t("vs.question", { what: s.question.text.slice(0, 300) });
       $("vs-done").hidden = !s.video;
       if (s.video) host.onVideo?.(s.video);
       $("vs-send").disabled = s.status === "running";
@@ -359,16 +367,15 @@
       $("vs-msg").textContent = t("vs.starting");
       $("vs-msg").className = "msg";
       try {
-        await api("/api/video/studio/start", { folder, placement: where.placement, teamId: where.teamId, remember: !!where.remember, lang: host.lang });
+        await api("/api/video/studio/start", { folder, placement: where.placement, ...(where.aiPurpose ? { aiPurpose: true } : {}), teamId: where.teamId, remember: !!where.remember, lang: host.lang });
         $("vs-msg").textContent = "";
         tick();
+        board?.refresh();
       } catch (e) { fail(e); }
     }
 
     $("vs-go").onclick = start;
     $("vs-proj0").onclick = () => host.toProjects(folder);
-    $("vs-proj").onclick = () => host.toProjects(folder);
-    $("vs-stop").onclick = async () => { try { await api("/api/video/studio/stop", { folder }); } catch (e) { fail(e); } };
     const send = async () => {
       const text = $("vs-input").value.trim();
       if (!text) return;
@@ -385,17 +392,19 @@
 
     return {
       async show(f, o = {}) {
-        if (f !== folder) { folder = f; after = 0; shown.clear(); $("vs-msgs").innerHTML = ""; since = 0; }
+        if (f !== folder) { folder = f; after = 0; shown.clear(); $("vs-msgs").innerHTML = ""; session = null; }
         clearTimeout(timer);
         alive++;
+        live().then((b) => { if (folder === f) b?.show(f); }).catch(() => {});
         await tick();
         if (o.startNow && !started) await start();
       },
-      stop() { clearTimeout(timer); alive++; folder = null; },
+      stop() { clearTimeout(timer); alive++; folder = null; board?.stop(); },
       started: () => started,
+      session: () => session,
       async send(text) { await api("/api/video/studio/send", { folder, text }); },
     };
   }
 
-  window.BitPullVideoStudio = { ideas, describe, afterCreate, mount, choosePlace, agree, realistic };
+  window.BitPullVideoStudio = { ideas, describe, mount, choosePlace, agree, realistic };
 })();

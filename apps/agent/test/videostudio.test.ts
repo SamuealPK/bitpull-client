@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readStudio, studioModel, studioStart, studioState } from "../src/videostudio.js";
+import { chosenPlace, readStudio, studioContinue, studioLive, studioModel, studioPlace, studioStart, studioState } from "../src/videostudio.js";
 
 async function video() {
   const folder = await mkdtemp(join(tmpdir(), "bp-studio-"));
@@ -46,6 +46,9 @@ describe("videos made on the Video page", () => {
   it("uses Claude Sonnet, chosen by BitPull", async () => {
     const { ctx } = fakes();
     expect(await studioModel(ctx as never)).toEqual({ id: "m-sonnet", name: "Claude Sonnet 5.5" });
+    // The newest one, wherever it is in the list, and never the batch version (it does not answer in a chat).
+    const more = { client: { aiModels: async () => ({ models: [{ id: "old", name: "Claude Sonnet 5", provider: "Anthropic", modality: "chat" }, { id: "x:batch", name: "Claude Sonnet 5.7 (batch)", provider: "Anthropic", modality: "chat" }, ...models.models, { id: "new", name: "Claude Sonnet 5.6", provider: "Anthropic", modality: "chat" }] }) } };
+    expect((await studioModel(more as never)).id).toBe("new");
   });
 
   it("starts the same agent as Projects, paid, with the place chosen and plain words, and remembers the choice when asked", async () => {
@@ -84,5 +87,37 @@ describe("videos made on the Video page", () => {
     expect(s.credits).toBe(1.23);
     expect(s.previews).toEqual([join(folder, "previews", "s1.png")]);
     expect(JSON.stringify(s.messages)).not.toMatch(/film\.json|src\/film\.py|Blender/);
+  });
+
+  it("two clicks on Create start one agent, not two", async () => {
+    const folder = await video();
+    const { ctx, projects, opened } = fakes();
+    await Promise.all([studioStart(ctx as never, projects as never, folder, { placement: "mine" }), studioStart(ctx as never, projects as never, folder, { placement: "mine" })]);
+    expect(opened).toHaveLength(1);
+  });
+
+  it("the live preview says what is happening, and Continue does the right thing for each stop", async () => {
+    const folder = await video();
+    await writeFile(join(folder, "film.json"), JSON.stringify({ version: 1, title: "Fox", brief: "A fox runs.", references: [], sounds: [], format: { width: 1080, height: 1920, fps: 24, seconds: 10 }, shots: [{ id: "s1", title: "One", file: "shots/s1.blend", seconds: 2 }], changes: [], updated: "" }));
+    const { ctx, projects } = fakes();
+    await studioStart(ctx as never, projects as never, folder, { placement: "mine" });
+    let status = "running";
+    const done: string[] = [];
+    const events = [{ n: 0, kind: "user", text: "x" }, { n: 1, kind: "action", action: "run", text: "blender -b -P src/build.py -- s1" }, { n: 2, kind: "error", code: "provider_busy", text: "busy" }];
+    const p = { ...projects, state: async (b: { after?: number }) => ({ folder, status, pending: null, events: events.filter((e) => e.n >= (b.after ?? 0)), total: 3, used: { credits: 2, minutes: 4 } }), proceed: () => done.push("proceed"), send: async (b: { text: string }) => done.push(b.text) };
+    expect((await studioLive(p as never, folder)).agent).toMatchObject({ doing: "building", scene: "s1", credits: 2 });
+    status = "limit";
+    await studioContinue(p as never, folder);
+    status = "error";
+    expect((await studioLive(p as never, folder)).agent?.error?.code).toBe("provider_busy");
+    await studioContinue(p as never, folder, { text: "Riprendi" });
+    status = "running";
+    await studioContinue(p as never, folder, { text: "again" });
+    expect(done).toEqual(["proceed", "Riprendi"]);
+    // Another project's conversation is never driven from here.
+    await expect(studioContinue({ ...p, state: async () => ({ folder: "/other", status }) } as never, folder)).rejects.toThrow("studio_not_started");
+    await studioPlace(folder, "auto");
+    expect(await chosenPlace(folder)).toEqual({ placement: "auto" });
+    expect((await readStudio(folder))?.placement).toBe("auto");
   });
 });

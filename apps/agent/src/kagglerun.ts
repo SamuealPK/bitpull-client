@@ -19,6 +19,7 @@ export const KaggleAsk = z
     packages: z.array(z.string().max(120)).max(30).optional().describe("script: pip packages to install first (PyTorch, transformers, pandas and others are already there)"),
     accelerator: z.enum(["gpu", "tpu", "cpu"]).optional().describe("script: gpu (2 NVIDIA T4, default), tpu, or cpu, which uses no free GPU hours"),
     internet: z.boolean().optional().describe("script: internet inside the run. By default only when the code or its packages need it; say false to be sure nothing leaves Kaggle, true if the script downloads something BitPull did not notice"),
+    aiPurpose: z.boolean().optional().describe("script that uses Blender (bpy): true only when the person said it is for data science or AI, such as pictures to train a model, and knows that Kaggle may end other rendering and close the account"),
     maxHours: z.number().min(0.1).max(12).optional().describe("Stop it after this many hours (12 at most)"),
   })
   .strict();
@@ -35,6 +36,8 @@ export async function kaggleRun(ctx: Pick<AgentContext, "config" | "client">, bo
   for (const p of o.files ?? []) inputs.push({ name: basename(p), path: await ownFile(cfg, p) });
   if (o.kind !== "script") return startReadyMade({ kind: o.kind, text: o.text, system: o.system, model: o.model, inputs, title: o.title });
   const code = o.code ?? (o.script ? await readFile(await ownFile(cfg, o.script), "utf8") : "");
+  const { usesBlender } = await import("./farrender.js");
+  if (usesBlender(code, o.packages) && !o.aiPurpose) throw new ToolError("kaggle_render_purpose");
   return startKaggle({ kind: "script", title: o.title ?? (o.script ? basename(o.script) : "script"), code, inputs, packages: o.packages, internet: o.internet, accelerator: o.accelerator, maxHours: o.maxHours });
 }
 

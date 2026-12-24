@@ -259,6 +259,8 @@ export async function kaggleState(maxAgeMs = 300_000): Promise<KaggleAccountStat
 }
 
 /** The same in a line for the agents' instructions, at every step; never waits long for Kaggle. */
+/** What Kaggle's own rules leave out (kaggle.com/aup, read on 2026-12-23): said to agents wherever Kaggle is proposed. */
+const KAGGLE_NOT = " Blender (bpy) or other rendering there only when the person said it is for data science or AI, such as pictures to train a model: Kaggle's rules leave out the rest, it already ended a Blender work by itself, and the account could be closed; tell them so first. Never send again a work Kaggle ended, and never propose Kaggle for an ordinary video: use their own computers, a group's, or a rented graphics card.";
 export async function kaggleForAgents(): Promise<string> {
   const late = new Promise<null>((r) => setTimeout(() => r(null), 2500).unref?.());
   const k = (await Promise.race([kaggleState().catch(() => null), late])) ?? seen?.value ?? null;
@@ -266,8 +268,8 @@ export async function kaggleForAgents(): Promise<string> {
   if (!k) return "Kaggle (free graphics cards of the person's own account): its state is not known right now; check with the Kaggle actions before counting on it.";
   if (k.state === "none") return "Kaggle (free graphics cards of the person's own account): NO account connected, so kaggle_run cannot work. When free graphics cards would really help, say so once and offer kaggle_connect, which opens a guided window; never ask for the token.";
   const left = k.gpuLeft === null ? "" : ` Free hours left this week: graphics cards ${k.gpuLeft}${k.tpuLeft === null ? "" : `, TPU ${k.tpuLeft}`}.${k.gpuLeft <= 0 ? " No graphics card hours: only accelerator cpu or tpu." : ""}`;
-  if (k.state === "works") return `Kaggle (free graphics cards of the person's own account): an account is connected and WORKS (last work ran${day(k.at)}).${left} Use kaggle_run for heavy Python work (training, many files, models): it starts and ends, 12 hours at most, only for the person's own non-commercial work, and they approve each time.`;
-  if (k.state === "untested") return `Kaggle (free graphics cards of the person's own account): an account is connected but has NOT run any work yet, so it is not known whether Kaggle lets it.${left} Say so if you propose it; the first kaggle_run will tell.`;
+  if (k.state === "works") return `Kaggle (free graphics cards of the person's own account): an account is connected and WORKS (last work ran${day(k.at)}).${left} Use kaggle_run for heavy Python work (training, many files, models): it starts and ends, 12 hours at most, only for the person's own non-commercial work, and they approve each time.${KAGGLE_NOT}`;
+  if (k.state === "untested") return `Kaggle (free graphics cards of the person's own account): an account is connected but has NOT run any work yet, so it is not known whether Kaggle lets it.${left} Say so if you propose it; the first kaggle_run will tell.${KAGGLE_NOT}`;
   const why = `${(await kaggleHelp(k.error ?? "").catch(() => null)) ?? k.error ?? ""}`;
   if (k.state === "blocked" && /^kaggle_no_internet/.test(k.error ?? "")) return `Kaggle (free graphics cards of the person's own account): an account is connected, but its work has no internet and no graphics card until the person verifies their phone on Kaggle. ${why} Do not plan on it until then; tell the person once.`;
   if (k.state === "blocked") return `Kaggle (free graphics cards of the person's own account): an account is connected but does NOT work: Kaggle refused it${day(k.at)}. ${why} Do not plan on it; tell the person, and try again only if they ask.`;
