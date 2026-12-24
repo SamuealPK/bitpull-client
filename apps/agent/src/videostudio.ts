@@ -27,6 +27,8 @@ export interface StudioState {
   teamId?: string;
   model: string;
   modelName: string;
+  /** The person chose it; otherwise BitPull did ("Automatic"). */
+  modelChosen?: boolean;
   started: string;
   /** The references the AI was last told about. */
   references?: string;
@@ -63,8 +65,13 @@ export async function readStudio(folder: string): Promise<StudioState | null> {
 }
 
 /** The model BitPull uses to make videos: Claude Sonnet, else Opus, else any Anthropic chat model offered. */
-export async function studioModel(ctx: AgentContext): Promise<{ id: string; name: string }> {
+export async function studioModel(ctx: AgentContext, wanted?: string): Promise<{ id: string; name: string }> {
   const { models } = await ctx.client.aiModels();
+  if (wanted) {
+    const m = models.find((x) => x.id === wanted && x.modality === "chat");
+    if (!m) throw new ToolError("studio_no_model");
+    return { id: m.id, name: m.name };
+  }
   const chat = models.filter((m) => m.modality === "chat" && /anthropic|claude/i.test(`${m.provider} ${m.name}`));
   // The newest of its family (2026-12-23: the first of the list was an old Sonnet 5, with the newer ones beside it).
   const version = (n: string) => Number(/(\d+(?:\.\d+)?)/.exec(n)?.[1] ?? 0);
@@ -72,6 +79,25 @@ export async function studioModel(ctx: AgentContext): Promise<{ id: string; name
   const pick = newest(/sonnet/i) ?? newest(/opus/i) ?? chat[0];
   if (!pick) throw new ToolError("studio_no_model");
   return { id: pick.id, name: pick.name };
+}
+
+/** The AIs a video can be made with, for the choice on the Video page: the automatic one, and every paid chat model. */
+export async function studioModels(ctx: AgentContext, folder?: string) {
+  const { models } = await ctx.client.aiModels();
+  const auto = await studioModel(ctx).catch(() => null);
+  const st = folder ? await readStudio(folder) : null;
+  const list = models.filter((m) => m.modality === "chat" && !/batch/i.test(`${m.id} ${m.name}`)).map((m) => ({ id: m.id, name: m.name })).sort((a, b) => a.name.localeCompare(b.name));
+  return { auto, models: list, now: st ? { id: st.model, name: st.modelName, chosen: !!st.modelChosen } : null };
+}
+
+/** Another AI for a video, from its next step; no `model` means automatic. */
+export async function studioSetModel(ctx: AgentContext, projects: ProjectManager, folder: string, model?: string) {
+  const st = await readStudio(folder);
+  if (!st) throw new ToolError("studio_not_started");
+  const m = await studioModel(ctx, model);
+  await projects.setModel({ id: st.session, model: m.id, modelName: m.name, paid: true, placement: "auto", remoteConfirmed: true, auto: !model });
+  await writeFile(join(folder, STATE), JSON.stringify({ ...st, model: m.id, modelName: m.name, modelChosen: !!model }, null, 2));
+  return { id: m.id, name: m.name, chosen: !!model };
 }
 
 /**
@@ -117,29 +143,29 @@ async function studioPrompt(folder: string, placement: RenderPlace, lang: string
 /** One start at a time for each video: two clicks, or the page and Projects together, made two agents work on the same film. */
 const starting = new Map<string, Promise<{ session: string; resumed: boolean }>>();
 /** Starts (or continues) the chat of a video on the Video page. */
-export function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
+export function studioStart(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean; model?: string }) {
   const now = starting.get(folder);
   if (now) return now;
   const p = startNow(ctx, projects, folder, o).finally(() => starting.delete(folder));
   starting.set(folder, p);
   return p;
 }
-async function startNow(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean }) {
+async function startNow(ctx: AgentContext, projects: ProjectManager, folder: string, o: { placement: RenderPlace; teamId?: string; lang?: string; remember?: boolean; model?: string }) {
   if (!existsSync(join(folder, "film.json"))) throw new ToolError("video_not_found");
   const old = await readStudio(folder);
   if (old && (await projects.state({ id: old.session }).then(() => true, () => false))) return { session: old.session, resumed: true };
   const balance = await ctx.client.me().then((m) => Number(m.balance ?? 0) - Number(m.heldCredits ?? 0)).catch(() => 0);
   if (balance <= 0) throw new ToolError("studio_needs_credits");
-  const model = await studioModel(ctx);
+  const model = await studioModel(ctx, o.model);
   // Kaggle is asked for each video: never remembered.
   if (o.remember && o.placement !== "kaggle") {
     ctx.config.videoPlacement = o.placement;
     ctx.config.videoTeamId = o.teamId;
     await ctx.save();
   }
-  const v = (await projects.open({ folder, model: model.id, modelName: model.name, paid: true, placement: "auto", mode: "auto", remoteConfirmed: true, background: true })) as { id: string };
+  const v = (await projects.open({ folder, model: model.id, modelName: model.name, modelAuto: !o.model, paid: true, placement: "auto", mode: "auto", remoteConfirmed: true, background: true })) as { id: string };
   projects.setTitle(v.id, (await readFilm(folder)).title.slice(0, 80));
-  const st: StudioState = { session: v.id, placement: o.placement, ...(o.teamId ? { teamId: o.teamId } : {}), model: model.id, modelName: model.name, started: new Date().toISOString(), references: (await referencesNow(folder)).key };
+  const st: StudioState = { session: v.id, placement: o.placement, ...(o.teamId ? { teamId: o.teamId } : {}), model: model.id, modelName: model.name, ...(o.model ? { modelChosen: true } : {}), started: new Date().toISOString(), references: (await referencesNow(folder)).key };
   await writeFile(join(folder, STATE), JSON.stringify(st, null, 2));
   await keepPlace(folder, o.placement, o.teamId);
   await projects.send({ id: v.id, text: await studioPrompt(folder, o.placement, o.lang || "the language the person writes in") });
@@ -173,7 +199,7 @@ function spending(p: { tool?: string; args?: string }): { spend?: { credits: num
 function doingNow(events: { kind: string; code?: string; action?: string; path?: string }[], running: boolean, render: { state: string; done: number; total: number } | null): string {
   // The model is busy: said, with nothing to do for the person (it is asked again by itself).
   const latest = events.at(-1);
-  if (running && latest?.kind === "notice" && latest.code === "model_wait") return "waiting";
+  if (running && latest?.kind === "notice" && ["model_wait", "model_paused"].includes(latest.code ?? "")) return "waiting";
   if (render && (render.state === "rendering" || render.state === "assembling")) return render.state === "assembling" ? "assembling" : "rendering";
   if (!running) return "idle";
   const last = [...events].reverse().find((e) => e.kind === "action");
@@ -234,6 +260,12 @@ async function sessionOf(projects: ProjectManager, folder: string, session?: str
   return v?.folder === folder ? id : null;
 }
 
+/**
+ * Said again with every message: once the conversation is shortened, the AI forgot how to speak to the person and went on
+ * in English, about CPUs and frames (2026-12-24). The page never shows it.
+ */
+const PLAIN = `IMPORTANT: this person is not technical. Write to them only in the language of their own words above, short and plain: never code, files, paths, programs, frames or render settings. Say what is ready and what comes next. Paths you use are relative to this folder.`;
+
 /** "Continue": after a limit, a stop or a problem, the work goes on from where it was. `text` is the person's own yes to the plan. */
 export async function studioContinue(projects: ProjectManager, folder: string, o: { session?: string; text?: string } = {}) {
   const id = await sessionOf(projects, folder, o.session);
@@ -241,7 +273,10 @@ export async function studioContinue(projects: ProjectManager, folder: string, o
   const v = (await projects.state({ id, after: Number.MAX_SAFE_INTEGER })) as AgentView;
   if (v.status === "running" || v.pending) return { going: true };
   if (v.status === "limit") await projects.proceed({ id });
-  else await projects.send({ id, text: (o.text || "Go on from where you stopped, to the finished video.").slice(0, 500), words: o.text });
+  else {
+    const plain = (await readStudio(folder))?.session === id ? `\n\n${PLAIN}` : "";
+    await projects.send({ id, text: (o.text || "Go on from where you stopped, to the finished video.").slice(0, 500) + plain, words: o.text });
+  }
   return { going: true };
 }
 
@@ -314,5 +349,5 @@ export async function studioSend(projects: ProjectManager, folder: string, text:
   const now = await referencesNow(folder);
   const changed = st.references !== undefined && st.references !== now.key;
   if (st.references !== now.key) await writeFile(join(folder, STATE), JSON.stringify({ ...st, references: now.key }, null, 2));
-  return projects.send({ id: st.session, words: text, text: text.slice(0, 8000) + (changed ? `\n\nIMPORTANT: this person is not technical. ${now.text}` : "") });
+  return projects.send({ id: st.session, words: text, text: text.slice(0, 8000) + `\n\n${PLAIN}${changed ? ` ${now.text}` : ""}` });
 }

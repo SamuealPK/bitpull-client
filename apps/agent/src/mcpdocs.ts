@@ -252,6 +252,7 @@ export const PARAM_WORDS: Record<string, Record<string, string>> = {
     teamId: "video_render with placement group: which group, from video_places",
     place: "video_realistic with the open model: mine, network, kaggle or rented",
     stop: "video_realistic: true stops the realistic version being made",
+    engine: "video_render: eevee (quick, own computers only) or cycles (best picture); left out: the person's choice for this video",
     maxCredits: "video_render: the most the render may spend, in credits",
     minutes: "video_wait: longest wait (default 30)",
     q: "Words to search",

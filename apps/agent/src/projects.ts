@@ -19,7 +19,7 @@ import { addWorktree, canBranch, commitWorktree, mergeWorktree, removeWorktree, 
 /** Bytes read to show the start of a piece found in the index. */
 const MAX_INDEX_PEEK = 2_000_000;
 import { z } from "zod";
-import { authorisedFolder, bitpullHome, isInside, saveConfig } from "./config.js";
+import { authorisedFolder, bitpullHome, holdsHome, isInside, saveConfig } from "./config.js";
 import { freeDiskBytes, MIN_FREE_DISK_BYTES } from "./sandbox.js";
 import { previewHub, type PreviewHub } from "./preview.js";
 import { PORTABLE_NODE, prepareCommand } from "./toolpath.js";
@@ -76,6 +76,7 @@ const memoryOf = (s: { paid: boolean; memory?: number }) => (s.paid ? { history:
 
 /** Waits before asking again a model that does not answer: about half an hour for an agent working alone, minutes with the person there. */
 const MODEL_WAITS = { alone: [10, 30, 60, 120, 300, 600, 900], watched: [5, 15, 30, 60, 120] };
+const PAUSED_EVERY_S = 600, PAUSED_FOR_MS = 24 * 3600_000;
 /** A problem that passes by itself (busy, network, a server restarting), told from one that needs the person (credits, rules). */
 export function passingProblem(err: unknown): boolean {
   if (err instanceof ApiError) return err.status >= 500 || err.status === 429 || err.status === 408;
@@ -445,6 +446,11 @@ function renamed(value: Record<string, unknown>): Record<string, unknown> | null
 }
 
 /** The first JSON object in a reply that names an action, with or without code fences around it; else an action in tags. */
+/** What a model said, without the actions it wrote out as JSON on their own lines. */
+export function wordsOnly(text: string): string {
+  return text.split("\n").filter((l) => !/^\s*\{"[a-z_]+":.*"action":\s*"\w+".*\}\s*$/i.test(l) && !/^\s*\{\s*"action":\s*"\w+".*\}\s*$/.test(l)).join("\n").trim();
+}
+
 export function parseAction(text: string): { action?: ProjectAction; error?: string; found: boolean } {
   const json = jsonAction(text);
   if (json.found) return json;
@@ -1024,6 +1030,12 @@ export interface ProjectModelRequest {
 }
 export type ProjectModel = (r: ProjectModelRequest) => Promise<{ content: string; cost?: number | null; toolCalls?: ToolCall[] }>;
 
+/**
+ * How to speak to who makes a video, in the standing instructions: said only in a message, it was lost when a long
+ * conversation was shortened, and the person read about cameras and code in English (2026-12-24).
+ */
+const FILM_MANNER = "\n\nThis project is a video for a person who is not technical. Everything you write outside of actions is read by them: write it in the language they wrote in, in one short plain sentence about what is ready or what comes next (\"I am moving the camera so that the traffic light is seen\"). Never name code, files, paths, programs, frames, shot ids or settings, and never think aloud. Temporary files go inside this project.";
+
 interface Session {
   id: string;
   folder: string;
@@ -1037,6 +1049,8 @@ interface Session {
   todos?: { text: string; done: boolean }[];
   model: string;
   modelName: string;
+  /** Chosen by BitPull ("Automatic"), not by the person. */
+  modelAuto?: boolean;
   paid: boolean;
   rented: boolean;
   placement: "auto" | "mine";
@@ -1079,6 +1093,8 @@ interface Session {
   background?: boolean;
   /** Releases the computer's sleep guard of a background agent. */
   awake?: (() => void) | null;
+  /** While it waits for a model that does not answer: asks again now (the person chose another one). */
+  askNow?: () => void;
   /** A sub-agent: the coordinator that started it. A coordinator: its sub-agents. */
   parent?: string;
   children?: string[];
@@ -1142,6 +1158,7 @@ const Open = z.object({
   folder: z.string().min(1).max(4000),
   model: z.string().min(1).max(200),
   modelName: z.string().max(200).optional(),
+  modelAuto: z.boolean().optional(),
   paid: z.boolean().optional(),
   rented: z.boolean().optional(),
   placement: z.enum(["auto", "mine"]).default("mine"),
@@ -1164,7 +1181,7 @@ const savedDir = () => join(dir(), "sessions");
 function toSaved(s: Session) {
   return {
     v: 1,
-    id: s.id, folder: s.folder, work: s.work, worktree: s.worktree, model: s.model, modelName: s.modelName, paid: s.paid, rented: s.rented,
+    id: s.id, folder: s.folder, work: s.work, worktree: s.worktree, model: s.model, modelName: s.modelName, modelAuto: s.modelAuto, paid: s.paid, rented: s.rented,
     placement: s.placement, mode: s.mode, status: s.status, limits: s.limits, autoLimits: s.autoLimits, limitsManual: s.limitsManual,
     title: s.title, updated: s.updated, used: s.used, messages: s.messages, events: s.events.slice(-500).map((e) => (e.image ? { ...e, image: undefined } : e)),
     nextEvent: s.nextEvent, changes: [...s.changes], checkpoint: s.checkpoint, hasCheckpoint: s.hasCheckpoint, contextSent: s.contextSent,
@@ -1291,6 +1308,7 @@ export class ProjectManager {
       worktree: where,
       model: o.model,
       modelName: o.modelName ?? o.model,
+      ...(o.modelAuto ? { modelAuto: true } : {}),
       paid: !!o.paid,
       rented: !!o.rented && !o.paid,
       placement: o.paid || o.rented ? "auto" : o.placement,
@@ -1336,7 +1354,9 @@ export class ProjectManager {
       folder: s.folder,
       worktree: s.worktree ? { branch: s.worktree.branch, why: s.worktree.why } : null,
       background: !!s.background,
+      model: s.model,
       modelName: s.modelName,
+      modelAuto: !!s.modelAuto,
       leaves: s.paid || s.placement !== "mine",
       mode: this.modeOf(s),
       status: s.status,
@@ -1408,7 +1428,8 @@ export class ProjectManager {
     s.status = "running";
     // A restore point for this message: the files are kept as they were the first time the agent changes them.
     s.turns = [...(s.turns ?? []), { event: s.nextEvent, text: text.slice(0, 200), messages: s.messages.length, originals: new Map() }].slice(-50);
-    this.event(s, { kind: "user", text });
+    // What the Video page adds for the AI (videostudio.ts, PLAIN) is not the person's: never shown.
+    this.event(s, { kind: "user", text: text.split("\n\nIMPORTANT: this person is not technical. ")[0]! });
     if (!s.title) s.title = text.slice(0, 80);
     s.updated = Date.now();
     const context = s.contextSent ? "" : `${await this.groupContext()}${await projectContext(s.work)}${await this.toolsContext()}${await this.skillsContext(s.work)}\n\n`;
@@ -1444,6 +1465,33 @@ export class ProjectManager {
     return this.view(s, s.nextEvent);
   }
 
+  /**
+   * Another model for a conversation already open, from its next step, also while it works. Up to 1.77.0 the choice only
+   * counted for new agents: the page showed one model while another was working (the owner, 2026-12-24).
+   */
+  async setModel(b: { id?: unknown; [k: string]: unknown }) {
+    const s = this.get(b.id);
+    const o = z.object({ model: z.string().min(1).max(200), modelName: z.string().max(200).optional(), paid: z.boolean().optional(), rented: z.boolean().optional(), placement: z.enum(["auto", "mine"]).default("mine"), remoteConfirmed: z.boolean().optional(), auto: z.boolean().optional() }).parse(b);
+    const placement = await this.realPlacement(o);
+    const leaves = !!o.paid || !!o.rented || placement !== "mine";
+    await this.checkPrivacy({ ...o, placement });
+    if (leaves && !o.remoteConfirmed) throw new ToolError("project_needs_remote_confirmation");
+    s.modelAuto = !!o.auto;
+    if (s.model === o.model && s.paid === !!o.paid && s.rented === (!!o.rented && !o.paid)) return this.view(s, s.nextEvent);
+    const info = await this.modelInfo(o.model, !!o.paid).catch(() => ({ size: "medium" as ModelSize, creditsPerMillion: 4 }));
+    const quick = autoLimits(info.size, info.creditsPerMillion, !leaves);
+    const from = s.modelName;
+    Object.assign(s, { model: o.model, modelName: o.modelName ?? o.model, paid: !!o.paid, rented: !!o.rented && !o.paid, placement: o.paid || o.rented ? "auto" : placement });
+    // A work of hours keeps its steps and hours; the credits follow the new model's price.
+    s.autoLimits = s.background ? { ...s.autoLimits, credits: quick.credits ? Math.ceil(quick.credits * (500 / quick.steps)) : 0 } : quick;
+    if (!s.limitsManual) s.limits = { ...s.autoLimits };
+    s.memory = undefined;
+    s.badReplies = 0;
+    this.event(s, { kind: "notice", code: "model_changed", text: s.modelName });
+    s.askNow?.();
+    await this.log(s, "model", { from, to: s.modelName });
+    return this.view(s, s.nextEvent);
+  }
   setLimits(b: { id?: unknown; limits?: unknown; auto?: unknown }) {
     const s = this.get(b.id);
     if (b.auto === true) {
@@ -2061,6 +2109,8 @@ export class ProjectManager {
   async close(b: { id?: unknown }) {
     const s = this.get(b.id);
     this.stopRun(b);
+    // Its sub-agents go with it: nobody could reach them otherwise. The same care for their copies.
+    for (const id of s.children ?? []) if (this.sessions.has(id)) await this.close({ id });
     if (s.checkpoint) await rm(s.checkpoint, { recursive: true, force: true });
     // A copy with nothing in it goes away; one with work stays (its branch can still be merged by hand).
     if (s.worktree && !(await worktreeHasWork(s.worktree).catch(() => true))) await removeWorktree(s.folder, s.worktree).catch(() => undefined);
@@ -2837,6 +2887,7 @@ export class ProjectManager {
    */
   private async askPatiently<T>(s: Session, ask: () => Promise<T>, aborted: Promise<null>): Promise<T | null> {
     const waits = this.modelWaits ?? (s.background ? MODEL_WAITS.alone : MODEL_WAITS.watched);
+    let pausedSince = 0, pausedSaid = false;
     for (let i = 0; ; i++) {
       try {
         return await Promise.race([ask(), aborted]);
@@ -2856,16 +2907,26 @@ export class ProjectManager {
         }
         // "Not available" may be the model's own end (removed, no longer sold): a few tries, not half an hour.
         const most = err instanceof ApiError && err.code === "provider_unavailable" ? Math.min(3, waits.length) : waits.length;
-        if (i >= most || !passingProblem(err)) throw err;
-        const seconds = waits[i]!;
+        // BitPull's own account stopped: it passes as soon as it is topped up. Waited for up to a day, every ten minutes, instead of
+        // leaving a work of hours broken off (2026-12-24). Stop ends it, another model starts at once.
+        const paused = err instanceof ApiError && ["provider_paused", "provider_budget_reached"].includes(err.code);
+        if (paused) pausedSince ||= Date.now();
+        if (!passingProblem(err) || (paused ? Date.now() - pausedSince > PAUSED_FOR_MS : i >= most)) throw err;
+        const seconds = waits[i] ?? PAUSED_EVERY_S;
+        const began = Date.now();
         await this.log(s, "model_wait", { seconds, error: (err as Error).message.slice(0, 200) });
-        this.event(s, { kind: "notice", code: "model_wait", text: String(seconds) });
+        if (!paused) this.event(s, { kind: "notice", code: "model_wait", text: String(seconds) });
+        else if (!pausedSaid) {
+          pausedSaid = true;
+          this.event(s, { kind: "notice", code: "model_paused" });
+        }
         let timer: NodeJS.Timeout | undefined;
-        const slept = await Promise.race([new Promise<true>((r) => (timer = setTimeout(() => r(true), seconds * 1000))), aborted]);
+        const slept = await Promise.race([new Promise<true>((r) => { s.askNow = () => r(true); timer = setTimeout(() => r(true), seconds * 1000); }), aborted]);
         clearTimeout(timer);
+        s.askNow = undefined;
         if (!slept) return null;
         // The time spent waiting is not the agent's.
-        s.used.since += seconds * 1000;
+        s.used.since += Date.now() - began;
       }
     }
   }
@@ -2901,7 +2962,7 @@ export class ProjectManager {
         // As Cursor's agents: the actions are tools the model calls, and its words are its answer.
         // The state of the person's Kaggle account is told at every step: it can change while the agent works.
         const kaggle = await (await import("./kaggle.js")).kaggleForAgents().catch(() => "");
-        const system = (TOOL_CALLING ? SYSTEM_TOOLS : SYSTEM) + (kaggle ? `\n\n${kaggle}` : "") + (s.mode === "plan" ? PLAN_SYSTEM : "");
+        const system = (TOOL_CALLING ? SYSTEM_TOOLS : SYSTEM) + (kaggle ? `\n\n${kaggle}` : "") + (s.mode === "plan" ? PLAN_SYSTEM : "") + (existsSync(join(s.work, "film.json")) ? FILM_MANNER : "");
         const reply = await this.askPatiently(s, () => this.model({ model: s.model, paid: s.paid, rented: s.rented, placement: s.placement, system, messages: this.history(s), ...(webSearch ? { webSearch } : {}), ...(TOOL_CALLING ? { tools: AGENT_TOOLS } : {}) }), aborted);
         if (!reply) return await this.finish(s, "stopped");
         s.used.credits += Number(reply.cost ?? 0);
@@ -2912,7 +2973,9 @@ export class ProjectManager {
           s.badReplies = 0;
           s.cutReplies = 0;
           // A few words next to the calls ("Now I check the form") are shown, as Cursor shows them.
-          if (reply.content.trim()) this.event(s, { kind: "assistant", text: reply.content.trim().slice(0, 4000) });
+          // A call some models also write out in their words is not for the person: code in the middle of a sentence (2026-12-24).
+          const said = wordsOnly(reply.content);
+          if (said) this.event(s, { kind: "assistant", text: said.slice(0, 4000) });
           const results: string[] = [];
           for (const c of calls) {
             const parsed = readAction(callToAction(c));
@@ -2998,7 +3061,7 @@ export class ProjectManager {
       }
     } catch (err) {
       const why = err instanceof ApiError ? err.code : "";
-      this.event(s, { kind: "error", code: ["provider_busy", "provider_unavailable"].includes(why) ? why : "model_failed", text: (err as Error).message.slice(0, 300) });
+      this.event(s, { kind: "error", code: ["provider_busy", "provider_unavailable", "provider_paused"].includes(why) ? why : "model_failed", text: (err as Error).message.slice(0, 300) });
       await this.log(s, "model_failed", { error: (err as Error).message.slice(0, 300) });
       await this.finish(s, "error");
     }
@@ -3344,7 +3407,14 @@ export class ProjectManager {
           return `Rendering ${run.shots.map((x) => x.id).join(", ")} ${place === "mine" ? "on your computers, two shots at a time" : place === "rented" ? "on a rented graphics card, all together (about ten minutes to start)" : place === "kaggle" ? "on the person's Kaggle account, all together" : "where the person chose, two shots at a time"}; the video is put together when every frame is there. Wait for it with video_wait.`;
         }
         if (a.action === "make_video") return `Video ready: ${(await films.makeVideos(s.work, { allowIncomplete: a.allowIncomplete })).video}`;
-        if (a.action === "video_wait") return films.waitFilm(s.work, a.minutes ?? 30);
+        if (a.action === "video_wait") {
+          // "Still rendering" is no news for the AI, and each time it is woken the whole conversation is paid again: it
+          // sleeps until the end or a real problem, within the work's own time (2026-12-24).
+          for (;;) {
+            const said = await films.waitFilm(s.work, 55, undefined, s.stop.signal);
+            if (!said.startsWith("Still rendering") || s.stop.signal.aborted || Date.now() - s.used.since > s.limits.minutes * 60_000) return said;
+          }
+        }
         if (a.action === "video_check") return films.checkVideo(s.work);
         if (a.action === "video_resources") return films.videoResources(this.ctx, s.work);
         if (a.action === "video_stop") return (await films.stopFilm(this.ctx, s.work)) ? "Render stopped; the frames already made stay." : "No render of this video is running.";
@@ -3453,7 +3523,8 @@ export class ProjectManager {
       const r = await resolveInside(s.work, p, o);
       return { ...r, key: r.rel };
     }
-    const roots = [s.work, s.folder, ...(s.extraFolders ?? []), ...(this.ctx.config.folders ?? [])];
+    // A folder that holds the whole home folder ("/Users") counts for nothing, also when it was allowed before 1.78.0.
+    const roots = [s.work, s.folder, ...[...(s.extraFolders ?? []), ...(this.ctx.config.folders ?? [])].filter((f) => !holdsHome(f))];
     for (const root of roots) {
       const rel = relative(root, p);
       if (rel.startsWith("..") || isAbsolute(rel)) continue;
@@ -3466,6 +3537,9 @@ export class ProjectManager {
     // Never asked: the system's folders and the hidden ones of the home folder (keys, clouds' credentials,
     // other apps' settings, BitPull's own). A file there stays out of reach, as inside a project.
     if (sensitivePath(p)) throw new ToolError("outside_project");
+    // A file of its own to try something, written in /tmp: the project has room for it, and the person who left a long
+    // work alone must not find it stopped on this question (2026-12-24). Reading there is asked only where the person approves each step.
+    if ((o.write || s.mode === "auto") && /^\/(private\/)?tmp\//.test(p)) throw new ToolError("outside_project: write temporary files inside the project folder, with a relative path");
     // The folder to allow: the one named, or the nearest existing folder above a file.
     let folder = p;
     for (let i = 0; i < 40; i++) {
@@ -3475,7 +3549,8 @@ export class ProjectManager {
     }
     folder = await realpath(folder).catch(() => folder);
     // Never a whole disk or the whole home folder: too wide to say yes to by mistake.
-    if (folder === dirname(folder) || folder === homedir() || /^[A-Za-z]:\\?$/.test(folder)) throw new ToolError("folder_too_wide");
+    // Nor what holds it: a model made up "/Users/dowhile/…" and the person was asked for "/Users" (2026-12-24).
+    if (folder === dirname(folder) || folder === homedir() || holdsHome(folder) || /^[A-Za-z]:\\?$/.test(folder)) throw new ToolError("folder_too_wide");
     const answer = await this.askFolderScope(s, { type: "folder", folder });
     if (!answer) throw new ToolError("folder_refused");
     if (answer === "always") {

@@ -78,7 +78,7 @@ QUALITY = {   # samples, adaptive noise threshold, max bounces
 
 def setup_cycles(scene, quality='preview', device='auto', motion_blur=False, threads=None,
                  samples=None, look='AgX - Medium High Contrast'):
-    """Cycles with denoising, AgX colour, no caustics, threads = cores - 2; returns what was chosen."""
+    """Cycles with denoising, AgX colour, no caustics, threads = cores - 2 (a final scene: each computer's own); returns what was chosen."""
     spp, thr, bounces = QUALITY[quality]
     scene.render.engine = 'CYCLES'
     c = scene.cycles
@@ -97,8 +97,13 @@ def setup_cycles(scene, quality='preview', device='auto', motion_blur=False, thr
     c.transparent_max_bounces = 16
     c.caustics_reflective = c.caustics_refractive = False
     c.sample_clamp_indirect = 10.0
-    scene.render.threads_mode = 'FIXED'
-    scene.render.threads = threads or safe_threads()
+    # A final scene is rendered on other computers too: this one's number of processors must not travel with it
+    # (a laptop with 16 used 6). BitPull says on each computer how many to use.
+    if quality == 'final' and not threads:
+        scene.render.threads_mode = 'AUTO'
+    else:
+        scene.render.threads_mode = 'FIXED'
+        scene.render.threads = threads or safe_threads()
     scene.render.use_motion_blur = motion_blur
     scene.render.motion_blur_shutter = 0.5
     scene.render.use_persistent_data = quality == 'final'

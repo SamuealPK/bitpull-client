@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { defaultConfig } from "../src/config.js";
-import { addMedia, askChange, createFilm, filmStatus, filmStatusText, listFilms, listMedia, makeVideo, missingFrames, readFilm, removeMedia, saveFilm, setReferences, updateMedia, viewableFile } from "../src/films.js";
+import { addMedia, askChange, createFilm, filmStatus, filmStatusText, framesOfEngine, renderFilm, listFilms, listMedia, makeVideo, missingFrames, needsPerson, readFilm, removeMedia, saveFilm, setReferences, updateMedia, viewableFile } from "../src/films.js";
 import { mkdir } from "node:fs/promises";
 import type { AgentContext } from "../src/tools.js";
 
@@ -174,5 +174,43 @@ describe("videos and the media library", () => {
     const kept = (await setReferences(folder, { references: st.film.references })).film.references;
     expect(kept).toEqual([refs[0], { mediaId: fox.id, role: "character" }]);
     expect((await askChange(folder, { text: "warmer" })).prompt).toContain("warmer");
+  });
+});
+
+describe("waiting for a render", () => {
+  const busy = "Waiting for one of your computers: PC is busy with another job; Mac is busy with another job.";
+  it("a scene next in line does not wake the AI; a computer that is off, or nothing going on, does", () => {
+    expect(needsPerson([{ status: "running" }, { status: "queued", waiting: busy }])).toBe(false);
+    expect(needsPerson([{ status: "queued", waiting: busy }])).toBe(true);
+    expect(needsPerson([{ status: "running" }, { status: "queued", waiting: "Waiting for one of your computers: PC is busy with another job; Mac: offline." }])).toBe(true);
+    expect(needsPerson([{ status: "queued", waiting: "PC can take it and should start it within a few seconds" }])).toBe(false);
+  });
+});
+
+describe("Eevee or Cycles", () => {
+  it("keeps the frames of each engine apart, and finds them again", async () => {
+    const { mkdtemp, mkdir, readFile, readdir, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const dir = await mkdtemp(join(tmpdir(), "bp-engine-"));
+    const put = async (text: string) => { await mkdir(join(dir, "frames"), { recursive: true }); await writeFile(join(dir, "frames", "frame_0001.png"), text); };
+    const now = () => readFile(join(dir, "frames", "frame_0001.png"), "utf8").catch(() => null);
+    await put("cycles"); // made before 1.78.0: no file says whose
+    await framesOfEngine(dir, "cycles");
+    expect(await now()).toBe("cycles");
+    await framesOfEngine(dir, "eevee");
+    expect(await now()).toBeNull();
+    await put("eevee");
+    await framesOfEngine(dir, "cycles");
+    expect(await now()).toBe("cycles");
+    await framesOfEngine(dir, "eevee");
+    expect(await now()).toBe("eevee");
+    expect((await readdir(dir)).sort()).toEqual(["engine.txt", "frames", "frames-cycles"]);
+  });
+
+  it("refuses Eevee away from the person's own computers, before anything starts", async () => {
+    const folder = await createFilm({ title: "Quick", brief: "x" } as never).then((r: any) => r.folder ?? r);
+    const film = await readFilm(folder);
+    await saveFilm(folder, { ...film, engine: "eevee", shots: [{ id: "s1", title: "a", file: "shots/s1.blend" }] });
+    await expect(renderFilm({} as never, folder, { placement: "auto" })).rejects.toThrow("eevee_own_only");
   });
 });

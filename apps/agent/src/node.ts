@@ -1,5 +1,5 @@
 import { refreshTeamRules } from "./teammemory.js";
-import { warmBlenderGpu } from "./blenderlocal.js";
+import { tryEevee, warmBlenderGpu } from "./blenderlocal.js";
 import { checkWindow } from "./lendwindow.js";
 import { appVersion } from "./updatenote.js";
 import { managedOllama, managedOllamaExe } from "./ollama.js";
@@ -224,7 +224,7 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     .catch(() => undefined)
     .finally(() => (dockerReady = true));
   // The first use of the graphics card by Blender, prepared once in the background (macOS, 2026-12-09).
-  if (!process.env.VITEST) setTimeout(() => warmBlenderGpu(), 60_000).unref();
+  if (!process.env.VITEST) setTimeout(() => { warmBlenderGpu(); void tryEevee().catch(() => undefined); }, 60_000).unref();
   const worker = startWorker(ctx, {
     // Someone in the office is waiting for each answer.
     pollMs: opts.workerPollMs ?? (company ? 1000 : undefined),

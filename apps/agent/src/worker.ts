@@ -15,8 +15,8 @@ import { preventSleep } from "./awake.js";
 import { lemonade } from "./lemonade.js";
 import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
 import { downloadWeights, ensureWeightsVolume, weightsFrom } from "./jobweights.js";
-import { amdGpu, BLENDER_IMAGE_REPO, communitySafe, rocmImage, dockerExe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
-import { installedBlender } from "./blenderlocal.js";
+import { dockerCpus, amdGpu, BLENDER_IMAGE_REPO, communitySafe, rocmImage, dockerExe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
+import { eeveeWorks, installedBlender } from "./blenderlocal.js";
 import { RENDER_SCRIPT } from "./renderscript.js";
 import { memoryPressure, otherBlenders, ownBlenderPids, smallComputer, swapUsedMb } from "./memguard.js";
 import { ownRenderRunning } from "./render.js";
@@ -253,7 +253,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     communityContainers: rules.containers && communitySafe(sandbox),
     // Image systems it runs (its own, and amd64 with Rosetta on a Mac), and Blender for its owner's renders (2026-12-08).
     ...(rules.containers && sandbox ? { platforms: (await sandboxPlatforms(sandbox).catch(() => [nativePlatform()])) as Capacity["platforms"] } : {}),
-    ...(blender ? { nativeBlender: blender.version } : {}),
+    ...(blender ? { nativeBlender: blender.version, ...((await eeveeWorks().catch(() => null)) ? { eevee: true } : {}) } : {}),
     // Group models already on this disk: a group's copy starts here without downloading (2026-12-11).
     ...(await import("./group.js").then((g) => g.cachedGroupModels()).then((list) => (list.length ? { groupModelsCached: list } : {})).catch(() => ({}))),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
@@ -719,6 +719,16 @@ export function nativeRenderRange(secret: Record<string, unknown>): { start: num
   return { start, end, ...(device ? { device } : {}) };
 }
 
+/**
+ * Processors for a part of the owner's own render: all this computer lends, with 1–2 left free, not the number written
+ * in the job. That one is the weakest computer's, so that every computer can take the part: a laptop with 16 rendered
+ * with 4, because the Mac beside it lent 4 (2026-12-24). `docker`: what its engine has, when the part runs there.
+ */
+export function ownRenderCpus(asked: number, lent: number, cores: number, docker: number | null = cores): number {
+  if (docker === null) return asked;
+  return Math.max(1, Math.min(asked, docker), Math.floor(Math.min(lent, docker, cores - (cores > 4 ? 2 : 1))));
+}
+
 /** Renders one of the owner's own render parts with the Blender installed on this computer (Metal on a Mac). */
 async function runNativeRender(spec: ContainerJob, blender: string, range: { start: number; end: number; device?: string }, signal: AbortSignal): Promise<JobOutcome> {
   const workdir = await mkdtemp(join(await jobRoot(), "render-"));
@@ -879,9 +889,12 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
       // Mac, where Blender has no Linux build for the container), never someone else's job (2026-12-08).
       const range = job.mine === true && job.spec?.native === "blender" ? nativeRenderRange(secret) : null;
       const blender = range ? await installedBlender().catch(() => null) : null;
-      const nativeFirst = !!blender && (platform() === "darwin" || !sandbox);
+      const nativeFirst = !!blender && (platform() === "darwin" || !sandbox || job.spec?.nativeOnly === true);
+      if (range) safe.cpus = ownRenderCpus(safe.cpus, ctx.config.lending.maxCpus, cpus().length, nativeFirst ? undefined : sandbox && sandbox.runtime !== "apple" ? await dockerCpus() : undefined);
       outcome = range && blender && nativeFirst
         ? await runNativeRender(safe, blender.path, range, signal)
+        : job.spec?.nativeOnly === true
+          ? { ok: false, usage: {}, error: "no_blender" }
         : sandbox || process.env.BITPULL_TRAINER === "1"
           ? await runContainer(safe, sandbox as Sandbox, signal)
           : { ok: false, usage: {}, error: "no_sandbox" };

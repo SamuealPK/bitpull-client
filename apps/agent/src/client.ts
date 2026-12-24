@@ -139,6 +139,8 @@ export interface Capacity {
   platforms?: ("linux/amd64" | "linux/arm64")[];
   /** Blender installed here, for the owner's own renders without a container (0.1.62). */
   nativeBlender?: string;
+  /** That Blender draws with Eevee here (tried on this computer, from 1.78.0). */
+  eevee?: boolean;
   /** Only the owner's own jobs right now (lending to others paused, outside its hours, or the owner's own render). */
   ownOnly?: boolean;
   /** What limits the memory offered: the person's rule, the share of the computer, or Docker's own limit (from 0.1.63). */

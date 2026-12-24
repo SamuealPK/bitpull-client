@@ -431,6 +431,12 @@ export async function dockerMemoryMb(read?: () => Promise<string | null>): Promi
   return mb;
 }
 
+/** Processors the Docker engine really has (its virtual machine can have fewer than the computer). Null when it cannot say. */
+export async function dockerCpus(): Promise<number | null> {
+  const n = Number(String((await ok(dockerExe(), ["info", "--format", "{{.NCPU}}"], 15_000)) ?? "").trim());
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /** Whether the kernel stopped a job's container because it used all its memory. */
 export async function dockerOomKilled(name: string): Promise<boolean> {
   const out = await ok(dockerExe(), ["inspect", "--format", "{{.State.OOMKilled}}", name], 20_000);

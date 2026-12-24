@@ -28,6 +28,22 @@ end = int(arg("--end", scene.frame_end))
 want = arg("--device", "auto")
 report = {"blender": bpy.app.version_string, "engine": scene.render.engine, "frames": [], "device": "CPU"}
 
+# The scene carries the number of processors of the computer that made it: here, what this one gives to the render
+# (in a container its quota, otherwise the -t of the command line, which Blender puts before this).
+def quota():
+    try:
+        with open("/sys/fs/cgroup/cpu.max") as f:
+            most, period = f.read().split()[:2]
+        return max(1, int(most) // int(period))
+    except (OSError, ValueError):
+        return None
+
+
+given = quota()
+if given:
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = given
+
 # The strongest GPU kind the computer has (OptiX, then CUDA, HIP, oneAPI; Metal on a Mac running its own Blender),
 # all its cards; otherwise the processor.
 if scene.render.engine == "CYCLES" and want != "cpu":

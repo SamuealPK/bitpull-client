@@ -165,6 +165,8 @@ export function brainEnvironment(o: { controlPort: number; key: string; ownerTok
           // working, 5 right after an action, 1 when quiet; the last 3 stay in the model's mind (Freefall: 0.5/2.5/3 s/2).
           // A breath is not the end of a request: 0.3 s (Freefall's own) answered half sentences (owner, 2026-12-22).
           FREEFALL_LIVE_SILENCE_MS: "800",
+          // Waits when a sentence hangs, answers at once when it is complete; the silence above is the fallback.
+          FREEFALL_LIVE_TURNS: "semantic",
           // Requests understood better (owner, 2026-12-22), for a little more time and cost an answer. "low" is OpenAI's own.
           FREEFALL_LIVE_EFFORT: "medium",
           FREEFALL_LIVE_FPS: "2",

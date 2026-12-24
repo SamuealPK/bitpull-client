@@ -12,7 +12,7 @@
 // for a cookie that opens its own files (the editor), then loads them.
 (function () {
   var p = new URLSearchParams(location.hash.slice(1));
-  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", agent: p.get("agent") || "", preview: p.get("preview") === "1", prompt: (p.get("prompt") || "").slice(0, 20000) };
+  window.__BITPULL__ = { token: p.get("token") || "", lang: p.get("lang") || "", folder: p.get("folder") || "", agent: p.get("agent") || "", cloud: p.get("cloud") || "", preview: p.get("preview") === "1", prompt: (p.get("prompt") || "").slice(0, 20000) };
   fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": window.__BITPULL__.token } }).then(function (r) {
     if (!r.ok) { document.body.textContent = "BitPull: open this page from the app."; return; }
     // Monaco's own stylesheet: without it the editor has no gutter and draws its minimap anywhere.
@@ -234,6 +234,7 @@
         <ul id="agents-list" class="list agents"></ul>
       </div>
       <div class="agent-title"><span id="agents-toggle" class="muted small"></span></div>
+      <div id="agent-from" class="agent-worktree row small" hidden></div>
       <div id="agent-worktree" class="agent-worktree small" hidden></div>
       <div id="agent-todos" class="agent-todos small" hidden><div class="agent-todos-head"><span data-i18n="ide.todos.title"></span><span id="agent-todos-count" class="muted"></span></div><ol id="agent-todos-list"></ol></div>
       <div id="agent-log"></div>

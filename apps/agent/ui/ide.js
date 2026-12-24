@@ -323,7 +323,7 @@
       size += text.length;
       drafts[tab.path] = { text, mtime: tab.mtime };
     }
-    const w = { files: tabs.map((x) => x.path), active: active ? active.path : null, agent: session ? session.id : null, terminal: !!(layoutState.panelOpen && currentBottom() === "terminal"), drafts };
+    const w = { files: tabs.map((x) => x.path), active: active ? active.path : null, agent: session && sameProject() ? session.id : (savedWork(folder) || {}).agent || null, terminal: !!(layoutState.panelOpen && currentBottom() === "terminal"), drafts };
     try { localStorage.setItem(workKey(folder), JSON.stringify(w)); } catch { return false; }
     return all;
   }
@@ -360,7 +360,59 @@
     { side: 260, agent: 380, panel: 240, panelWide: 420, sideOpen: true, agentOpen: true, panelOpen: true, panelPos: "bottom", panelAlign: "center", panelMax: false, icons: false, sideView: "files", panes: { tree: true, outline: false, history: false } },
     store.get("layout", {}),
   );
+  /**
+   * Each project keeps its own arrangement: which parts are open (preview, terminal, agents, side bar) and how wide. One
+   * for all meant that the preview opened for a video was open in every other project too (owner, 2026-12-24). A project
+   * opened for the first time starts simple; where the panel sits and its icons are the person's taste, the same everywhere.
+   */
+  const OWN = ["side", "agent", "panel", "panelWide", "sideOpen", "agentOpen", "panelOpen", "panelMax", "sideView"];
+  const FRESH = { side: 260, agent: 380, panel: 240, panelWide: 420, sideOpen: true, agentOpen: true, panelOpen: false, panelMax: false, sideView: "files" };
+  let arranging = false; // while another project's arrangement is put in place, nothing is saved
+  const arrangement = (f) => store.get("layouts", {})[f] || null;
+  function keepArrangement(extra = {}) {
+    if (!folder || arranging || PHONE) return;
+    const all = store.get("layouts", {});
+    const { [folder]: was, ...rest } = all;
+    const now = { ...was, ...Object.fromEntries(OWN.map((k) => [k, layoutState[k]])), ...extra };
+    // The last used ones, at most 60.
+    store.set("layouts", Object.fromEntries([...Object.entries(rest).slice(-59), [folder, now]]));
+  }
+  function arrange(f) {
+    if (PHONE || !f) return;
+    const first = store.get("layouts", null) === null; // the update to 1.78.0: the project in use stays as it is
+    const own = arrangement(f);
+    arranging = true;
+    try {
+      if (!first) Object.assign(layoutState, FRESH, own ? Object.fromEntries(OWN.filter((k) => own[k] !== undefined).map((k) => [k, own[k]])) : {});
+      const pvOn = own ? !!own.pv : first && store.get("pvOpen", false);
+      if (own?.bottom && own.bottom !== "terminal") { const open = layoutState.panelOpen; showBottom(own.bottom); layoutState.panelOpen = open; }
+      for (const p of document.querySelectorAll("#side > section")) p.hidden = p.dataset.panel !== layoutState.sideView;
+      if (pv.open !== pvOn) previewShow(pvOn);
+      else if (pvOn) previewWidth(Number(own?.pvWidth ?? store.get("pvWidth", 46)));
+      layout();
+      renderActivity();
+    } finally { arranging = false; }
+    if (first) keepArrangement({ pv: pv.open });
+  }
   const narrow = () => innerWidth < 900;
+  /**
+   * The columns as wide as the window allows: the person's widths are kept, and only drawn smaller when the window has
+   * no room (before, a wide agent's column pushed its text out of the screen). `edit` is what the editor keeps.
+   */
+  function fitColumns(L, width, edit) {
+    const wide = L.panelOpen && !L.panelMax && (L.panelPos === "left" || L.panelPos === "right");
+    const w = { side: L.sideOpen ? L.side : 0, agent: L.agentOpen ? L.agent : 0, panelWide: wide ? L.panelWide : 0 };
+    let over = w.side + w.agent + w.panelWide + edit + 12 - width;
+    for (const [k, least] of [["agent", 180], ["panelWide", 220], ["side", 170]]) {
+      if (over <= 0) break;
+      const less = Math.min(over, Math.max(0, w[k] - least));
+      w[k] -= less;
+      over -= less;
+    }
+    return w;
+  }
+  /** With the preview open the middle holds two parts. */
+  const editorLeast = () => ($("preview-pane").hidden ? 200 : 445);
   function layout() {
     if (PHONE) return phoneLayout();
     // With VS Code in the middle, its own explorer and panel take the place of ours.
@@ -393,13 +445,13 @@
       ws.style.gridTemplateAreas = rows.map((r) => `"${r}"`).join(" ");
       ws.style.gridTemplateRows = heights.join(" ");
     } else {
-      const side = L.sideOpen ? `${L.side}px` : "0px";
-      const agent = L.agentOpen ? `${L.agent}px` : "0px";
+      const fit = fitColumns(L, innerWidth, editorLeast());
+      const side = `${fit.side}px`, agent = `${fit.agent}px`;
       const s1 = L.sideOpen ? "4px" : "0px", s3 = L.agentOpen ? "4px" : "0px";
       const panelOn = L.panelOpen;
       const max = panelOn && L.panelMax;
       if (!panelOn || L.panelPos === "bottom" || L.panelPos === "top") {
-        const ph = !panelOn ? "0px" : max ? "minmax(0, 1fr)" : `${L.panel}px`;
+        const ph = !panelOn ? "0px" : max ? "minmax(0, 1fr)" : `${Math.min(L.panel, Math.max(90, innerHeight - 200))}px`;
         const eh = max ? "0px" : "minmax(0, 1fr)";
         const s2 = panelOn && !max ? "4px" : "0px";
         const justify = L.panelAlign === "justify";
@@ -412,7 +464,7 @@
         ws.style.gridTemplateColumns = `0px ${side} ${s1} minmax(0, 1fr) ${s3} ${agent}`;
         ws.style.gridTemplateRows = top ? `${ph} ${s2} ${eh}` : `${eh} ${s2} ${ph}`;
       } else {
-        const pw = max ? "minmax(0, 1fr)" : `${L.panelWide}px`;
+        const pw = max ? "minmax(0, 1fr)" : `${fit.panelWide}px`;
         const ew = max ? "0px" : "minmax(0, 1fr)";
         const s2 = max ? "0px" : "4px";
         const left = L.panelPos === "left";
@@ -424,6 +476,7 @@
     // The debugger's panes start open, as in VS Code; the others as the person left them.
     for (const p of document.querySelectorAll(".pane")) p.classList.toggle("open", !!(L.panes[p.dataset.pane] ?? p.dataset.pane.startsWith("dbg-")));
     store.set("layout", L);
+    keepArrangement();
     relayout();
   }
   // ---- on a phone: one part at a time, chosen with the bar at the bottom ---------------------------------
@@ -526,15 +579,18 @@
       const L = layoutState;
       const rtl = document.documentElement.dir === "rtl";
       const vertical = s.classList.contains("v");
-      const start = { x: e.clientX, y: e.clientY, side: L.side, agent: L.agent, panel: L.panel, panelWide: L.panelWide };
+      // From what is on the screen, up to all the room there is: the divider stays under the pointer and stops with it.
+      const fit = fitColumns(vs.on ? { ...L, sideOpen: false, panelOpen: false } : L, innerWidth, editorLeast());
+      const start = { x: e.clientX, y: e.clientY, side: fit.side, agent: fit.agent, panel: Math.min(L.panel, Math.max(90, innerHeight - 200)), panelWide: fit.panelWide };
+      const most = (k) => innerWidth - 12 - editorLeast() - (fit.side + fit.agent + fit.panelWide - fit[k]);
       s.classList.add("drag");
       const move = (m) => {
         const dx = (m.clientX - start.x) * (rtl ? -1 : 1), dy = m.clientY - start.y;
-        if (which === "side") L.side = Math.min(700, Math.max(170, start.side + dx));
+        if (which === "side") L.side = Math.max(170, Math.min(most("side"), start.side + dx));
         // As narrow as Cursor lets it be: many keep the agent's column small.
-        if (which === "agent") L.agent = Math.min(900, Math.max(180, start.agent - dx));
-        if (which === "panel" && !vertical) L.panel = Math.min(innerHeight - 140, Math.max(90, start.panel + (L.panelPos === "top" ? dy : -dy)));
-        if (which === "panel" && vertical) L.panelWide = Math.min(innerWidth - 400, Math.max(220, start.panelWide + (L.panelPos === "left" ? dx : -dx)));
+        if (which === "agent") L.agent = Math.max(180, Math.min(most("agent"), start.agent - dx));
+        if (which === "panel" && !vertical) L.panel = Math.min(innerHeight - 200, Math.max(90, start.panel + (L.panelPos === "top" ? dy : -dy)));
+        if (which === "panel" && vertical) L.panelWide = Math.max(220, Math.min(most("panelWide"), start.panelWide + (L.panelPos === "left" ? dx : -dx)));
         layout();
       };
       const up = () => { s.classList.remove("drag"); removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
@@ -1752,7 +1808,8 @@
   $("review-next").addEventListener("click", () => reviewStep(1));
   async function reviewAllAt(keep) {
     if (!reviewList || !session) return;
-    const ok = await confirmBox(t(keep ? "ide.review.keepall" : "ide.review.undoall"), t(keep ? "ide.review.keepall.q" : "ide.review.undoall.q", { n: reviewList.paths.length }), t(keep ? "ide.review.keepall" : "ide.review.undoall"), !keep);
+    // Keeping loses nothing: only undoing asks.
+    const ok = keep || await confirmBox(t("ide.review.undoall"), t("ide.review.undoall.q", { n: reviewList.paths.length }), t("ide.review.undoall"), true);
     if (!ok) return;
     const paths = reviewList.paths;
     reviewList = null;
@@ -1920,17 +1977,14 @@
     } catch (err) { $("git-msg").textContent = explain(err); }
   }
   const CONFLICT = new Set(["UU", "AA", "DD", "AU", "UA", "DU", "UD"]);
-  /** The model chosen for agents, for one answer; a model outside this computer asks once per page. */
-  let remoteYesFor = null;
+  /**
+   * The model chosen for agents, for one answer. Nothing asks again whether the project may go to a model outside this
+   * computer: choosing it is the yes, and the privacy policy says it (owner, 2026-12-24).
+   */
   async function modelForOneAnswer() {
     const m = chosenModel();
     if (!m) { output(t("pj.err.project_needs_model")); return null; }
-    let remoteConfirmed;
-    if (!m.own) {
-      if (remoteYesFor !== m.key) { if (!(await remoteOk(false))) return null; remoteYesFor = m.key; }
-      remoteConfirmed = true;
-    }
-    return { model: m.model, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(remoteConfirmed ? { remoteConfirmed } : {}) };
+    return { model: m.model, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(m.own ? {} : { remoteConfirmed: true }) };
   }
   // The pull request's title and description, written by the model from the branch's changes; the person copies them.
   $("git-ai-pr").addEventListener("click", async () => {
@@ -2014,7 +2068,6 @@
     try { const r = await api("/api/ws/git/commit", { folder, message: $("git-message").value }); $("git-message").value = ""; output(r.output); gitRefresh(); } catch (err) { $("git-msg").textContent = explain(err); }
   });
   $("git-push").addEventListener("click", async () => {
-    if (!(await confirmBox(t("ide.git.push"), t("ide.git.push.confirm"), t("ide.git.push")))) return;
     try { const r = await api("/api/ws/git/push", { folder, confirmed: true }); output(r.output || t("ide.git.pushed")); } catch (err) { $("git-msg").textContent = explain(err); }
   });
 
@@ -2129,16 +2182,18 @@
     pv.open = on;
     // Remembered: after a restart of BitPull the preview is there again, as it was.
     store.set("pvOpen", on);
+    keepArrangement({ pv: on });
     $("preview-pane").hidden = !on;
     $("preview-sash").hidden = !on;
     $("ide").classList.toggle("with-preview", on);
     $("toggle-preview").classList.toggle("on", on);
-    $("ide").style.setProperty("--preview-w", `${store.get("pvWidth", 46)}%`);
-    if (on) requestAnimationFrame(() => previewWidth(Number(store.get("pvWidth", 46))));
+    const pct = Number(arrangement(folder)?.pvWidth ?? store.get("pvWidth", 46));
+    $("ide").style.setProperty("--preview-w", `${pct}%`);
+    if (on) requestAnimationFrame(() => previewWidth(pct));
     clearTimeout(pv.timer);
     previewPoll();
     if (!on && filmBoard) filmBoard.stop();
-    relayout();
+    layout();  // the columns leave room for it
   }
   /** `url`: the proxy's address shown in the frame; `target`: the site's own address, shown to the person. */
   /**
@@ -2221,7 +2276,7 @@
     if (!window.BitPullVideoLive) await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/videolive.js"; sc.onload = sc.onerror = r; document.body.append(sc); });
     filmBoard ||= window.BitPullVideoLive?.mount($("pv-film"), {
       api, t, phone: PHONE, say: explain,
-      session: () => (session && session.id) || "",
+      session: () => (session && sameProject() && session.id) || "",
       file: (path) => fetch(`/api/video/file?path=${encodeURIComponent(path)}`, { headers: { "x-bitpull-token": BP.token } }).then((r) => (r.ok ? r.blob() : null)),
     });
     if (pv.open) filmBoard?.show(f); else filmBoard?.stop();
@@ -2278,7 +2333,8 @@
     phoneCheck();
     if (pv.open) previewForFolder();
     // A video opens with its live preview beside the conversation: nothing to look for.
-    else if (!PHONE) filmForFolder().then((film) => { if (film && !pv.open) { previewShow(true); previewForFolder(); } });
+    // Closed by the person in this project, it stays closed.
+    else if (!PHONE) { const chosen = arrangement(folder)?.pv; filmForFolder().then((film) => { if (film && !pv.open && chosen === undefined) { previewShow(true); previewForFolder(); } }); }
   }
   async function previewPoll() {
     clearTimeout(pv.timer);
@@ -2537,6 +2593,7 @@
     const v = Math.min(maxPct, Math.max(minPct, pct));
     $("ide").style.setProperty("--preview-w", `${v}%`);
     store.set("pvWidth", Math.round(v * 10) / 10);
+    keepArrangement({ pvWidth: Math.round(v * 10) / 10 });
     return v;
   }
   const sashEl = $("preview-sash");
@@ -3389,7 +3446,10 @@
   function renderStatusModel() {
     const m = chosenModel();
     $("sb-model").textContent = m ? m.label : t("ide.model.none");
-    $("model-btn-name").textContent = m ? m.label : t("ide.model.none");
+    // With a conversation open, the model it really works with: another one here made people believe it was that one.
+    const at = session && session.modelName && `${session.modelAuto ? `${t("ide.model.auto.short")} · ` : ""}${session.modelName}`;
+    if (at) $("sb-model").textContent = at;
+    $("model-btn-name").textContent = at || (m ? m.label : t("ide.model.none"));
   }
   function renderModelPop() {
     BPModelPicker.render($("model-pop"), {
@@ -3427,7 +3487,25 @@
   $("model-pop").addEventListener("click", (e) => e.stopPropagation());
   document.addEventListener("click", () => { if (!$("model-pop").hidden) openModelPop(false); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("model-pop").hidden) { openModelPop(false); $("model-btn").focus(); } });
-  $("model").addEventListener("change", () => { store.set("model", $("model").value); renderStatusModel(); syncVscodeModel(); });
+  const modelBody = (m) => ({ model: m.model, modelName: m.name || m.label, modelAuto: $("model").value === "auto", paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(m.own ? {} : { remoteConfirmed: true }) });
+  $("model").addEventListener("change", async () => {
+    store.set("model", $("model").value);
+    renderStatusModel();
+    syncVscodeModel();
+    // The conversation open here goes on with it from the next step, also while it works.
+    const m = chosenModel();
+    if (!session || !m) return;
+    const { modelAuto, ...body } = modelBody({ ...m, label: (models.find((x) => x.key === m.key) || m).label });
+    const id = session.id;
+    try { const v = await api("/api/projects/model", { id, ...body, auto: modelAuto }); if (session && session.id === id) renderAgent(v); }
+    catch (err) { output(explain(err)); say(explain(err), "warn"); showSessionModel(); }
+  });
+  /** The menu says what the open conversation works with. */
+  function showSessionModel() {
+    const s = session && session.model ? models.find((m) => m.model === session.model && !!m.paid === !!session.leaves && m.available !== false) || models.find((m) => m.model === session.model && m.available !== false) : null;
+    if (session && session.model) { if (session.modelAuto) $("model").value = "auto"; else if (s) $("model").value = s.key; }
+    renderStatusModel();
+  }
   /** VS Code's AI buttons (commit message, conflicts) use the model chosen here. */
   function syncVscodeModel() {
     if (!vs.on) return;
@@ -3456,6 +3534,7 @@
     if (f === BP.folder) BP.agent = "";
     for (const tab of [...tabs]) closeTab(tab, true);
     folder = f;
+    arrange(f);
     if (lsp) lsp.reset();
     if (vs.on) { vs.folderShown = null; setTimeout(showVscodeFolder, 0); }
     store.set("folder", f);
@@ -3473,7 +3552,7 @@
     treeCache.clear();
     await refreshGit();
     refreshTree();
-    if (terminal && terminal.folderChanged) terminal.folderChanged(f);
+    if (terminal && terminal.folderChanged) terminal.folderChanged(f, layoutState.panelOpen && currentBottom() === "terminal");
     previewReset();
     if (quick) quick.refreshSkills();
     try { await refreshAgents(); } finally { restoreWork(f).catch(() => {}); }
@@ -3492,7 +3571,7 @@
     $("mode").value = mode;
     renderModeHint();
     if (!session) return;
-    try { await api("/api/projects/mode", { id: session.id, mode, remoteConfirmed: mode === "auto" && session.leaves ? await remoteOk(true) : undefined }); }
+    try { await api("/api/projects/mode", { id: session.id, mode, remoteConfirmed: session.leaves ? true : undefined }); }
     catch (err) { $("mode").value = prev; renderModeHint(); output(explain(err)); }
   }
   const cycleMode = () => setMode(MODES[(MODES.indexOf($("mode").value) + 1) % MODES.length]);
@@ -3504,10 +3583,6 @@
     try { renderAgent(await api("/api/projects/send", { id: session.id, text: t("ide.plan.run") })); } catch (err) { output(explain(err)); }
   });
   $("sb-mode").addEventListener("click", cycleMode);
-  /** Content that leaves this computer: the person says yes once, knowing it. */
-  async function remoteOk(auto) {
-    return !!(await confirmBox(t("ide.remote.title"), t(auto ? "pj.auto.confirm" : "pj.remote"), t("pj.yes")));
-  }
   const limitsExplained = () => el("dl", {}, el("dt", { text: t("ide.limits.why.title") }), el("dd", { text: t("ide.limits.why") }), el("dt", { text: t("ide.limits.not.title") }), el("dd", { text: t("ide.limits.not") }), el("dt", { text: t("ide.limits.auto.title") }), el("dd", { text: t("ide.limits.auto") }));
   async function editLimits() {
     // Before an agent exists there is nothing to change yet, but the explanation is useful already.
@@ -3532,8 +3607,26 @@
 
   // ---- agents ---------------------------------------------------------------------------------------
   let agentList = [];
+  let elsewhere = []; // every other agent of the app: other projects, videos, chat, tasks, cloud, Volo (allagents.ts)
+  const sameProject = () => !session || !session.folder || session.folder === folder;
+  /** From an agent of another project to that project, with the same conversation open. */
+  async function goToAgentProject() {
+    const { id, folder: f } = session;
+    if (![...$("folder").options].some((o) => o.value === f)) return;
+    $("folder").value = f;
+    await setFolder(f);
+    if (folder === f) await selectAgent(id);
+  }
+  // Its files are not this project's: a click on one goes there first.
+  for (const id of ["agent-log", "agent-changes"]) $(id).addEventListener("click", (e) => {
+    if (sameProject() || !e.target.closest("a, .row, button.restore")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    goToAgentProject().catch((err) => output(explain(err)));
+  }, true);
   async function refreshAgents() {
-    const r = await api("/api/projects");
+    const [r, all] = await Promise.all([api("/api/projects"), api("/api/agents").catch(() => ({ agents: [] }))]);
+    elsewhere = all.agents.filter((s) => s.folder !== folder && !s.parent);
     agentList = (r.sessions || []).filter((s) => s.folder === folder).sort((x, y) => y.updated - x.updated);
     drawAgents();
     if (!session && agentList.length) {
@@ -3560,10 +3653,55 @@
         el("span", { class: "name grow", text: a.title || t("ide.agent.untitled") }),
         // An agent working in its own copy of the project (git worktree): marked, with its branch.
         a.worktree ? el("span", { class: "muted small", title: a.worktree, "data-tip": "tip.ide.wt.badge", text: "⑂" }) : "",
-        el("span", { class: "muted small", text: t(`pj.status.${a.status}`).replace(/[.…]$/, "") })));
+        el("span", { class: "muted small", text: t(`pj.status.${a.status}`).replace(/[.…]$/, "") }),
+        el("button", { type: "button", class: "ib agent-del", "data-tip": "tip.ide.agent.del", "aria-label": t("ide.agent.del"), "data-icon": "close", onclick: (e) => { e.stopPropagation(); deleteAgents([a]); } })));
     }
+    // The finished ones can go all together; the open one, those at work and those with a copy of their own stay.
+    const old = finishedAgents();
+    if (old.length > 1 && !q) list.append(el("li", { class: "agents-clean muted small", "data-tip": "tip.ide.agents.clean", onclick: () => deleteAgents(finishedAgents()) }, el("span", { text: t("ide.agents.clean", { n: old.length }) })));
+    drawIcons(list);
+    // One that waits for the person must be noticed from any project.
+    const asks = elsewhere.some((x) => x.status === "waiting" && x.where !== "cloud");
+    $("toggle-agent").classList.toggle("asks", asks);
+    const away = elsewhere.filter((x) => !q || (x.title || "").toLowerCase().includes(q));
+    if (away.length) list.append(el("li", { class: "agents-away muted small", text: t("ide.agents.elsewhere") }));
+    // At work first; the others only while there is room, all of them with a search.
+    for (const a of q ? away : away.filter((x, n) => x.busy || n < 12)) list.append(el("li", { class: `${session && a.id === session.id ? "on" : ""}${a.status === "waiting" && a.where !== "cloud" ? " asks" : ""}${a.busy ? "" : " muted"}`, "data-tip": a.folder ? "tip.ide.agents.elsewhere" : "tip.agents.open", onclick: () => openAnyAgent(a) },
+      el("span", { class: "name grow", text: `${t(`agents.where.${a.where}`)} · ${a.project && a.where === "project" ? `${a.project} · ` : ""}${a.title || t("ide.agent.untitled")}` }),
+      el("span", { class: "muted small", text: t(`${a.where === "cloud" ? "cloud.st" : "pj.status"}.${a.status}`).replace(/[.…]$/, "") })));
+    // The conversation shown is another project's: said on top of it, with the way there.
+    const box = clear($("agent-from"));
+    box.hidden = sameProject();
+    if (!box.hidden) box.append(el("span", { class: "grow", text: t("ide.agent.from", { project: folderLabel(session.folder) }) }), el("button", { type: "button", class: "ghost small", text: t("ide.agent.goto"), "data-tip": "tip.ide.agent.goto", onclick: () => goToAgentProject().catch((err) => output(explain(err))) }));
   }
   $("agents-q").addEventListener("input", drawAgents);
+  /** An agent of another part of the app: projects and videos open here, the others where they live. */
+  function openAnyAgent(a) {
+    if (a.folder) return selectAgent(a.id);
+    if (a.where === "cloud") return cloudView(a.id);
+    const to = a.where === "volo" ? "view=panel&section=cu.title" : a.where === "task" ? "view=chat&tasks=1" : `view=chat&chat=${encodeURIComponent(a.id)}`;
+    location.href = `${PHONE ? "/remote/" : "/"}#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}&${to}`;
+  }
+  const finishedAgents = () => agentList.filter((a) => !a.parent && !a.worktree && !STATUS_BUSY.has(a.status) && !(session && session.id === a.id) && !agentList.some((c) => c.parent === a.id && (c.worktree || STATUS_BUSY.has(c.status))));
+  /** Agents removed for good, one question for all of them (the owner, 2026-12-24). The project's files stay. */
+  async function deleteAgents(list) {
+    if (!list.length) return;
+    const one = list.length === 1 ? list[0] : null;
+    const text = one ? t(STATUS_BUSY.has(one.status) ? "ide.agent.del.busy" : "ide.agent.del.q", { name: one.title || t("ide.agent.untitled") }) : t("ide.agents.clean.q", { n: list.length });
+    if (!(await confirmBox(t("ide.agent.del"), text, t("ide.agent.del.yes"), true))) return;
+    for (const a of list) {
+      try { await api("/api/projects/close", { id: a.id }); } catch (err) { if (!/project_not_found/.test(err.message)) { output(explain(err)); say(explain(err), "warn"); } }
+    }
+    const { sessions = [] } = await api("/api/projects").catch(() => ({ sessions: null }));
+    if (session && sessions && !sessions.some((x) => x.id === session.id)) {
+      session = null;
+      cursor = 0; renderAgent.live = false;
+      for (const id of ["agent-log", "agent-changes", "agent-todos-list"]) clear($(id));
+      $("agent-todos").hidden = true;
+      drawWorktree(null);
+    }
+    await refreshAgents();
+  }
   async function selectAgent(id) {
     session = await api("/api/projects/state", { id, after: 0 });
     cursor = 0; renderAgent.live = false;
@@ -3571,6 +3709,7 @@
     $("mode").value = session.mode;
     renderModeHint();
     renderAgent(session);
+    showSessionModel();
     drawAgents();
   }
   /** Agents written as files of the project (.bitpull/agents/*.md): start them, write one, link a webhook. */
@@ -3581,9 +3720,7 @@
     const modelArgs = async () => {
       const m = chosenModel();
       if (!m) { output(t("pj.err.project_needs_model")); return null; }
-      let remoteConfirmed;
-      if (!m.own) { remoteConfirmed = await remoteOk(true); if (!remoteConfirmed) return null; }
-      return { model: m.model, modelName: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(remoteConfirmed ? { remoteConfirmed: true } : {}) };
+      return { model: m.model, modelName: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", ...(m.own ? {} : { remoteConfirmed: true }) };
     };
     // The list closes first: what follows asks its own questions.
     const closeModal = () => $("modal-buttons").firstChild?.click();
@@ -3749,7 +3886,6 @@
   }
   /** An agent that works for hours: on with the window closed, the computer kept awake, a notification at the end. */
   async function newBackgroundAgent() {
-    if (!(await confirmBox(t("ide.agent.new.bg"), t("ide.agent.bg.about"), t("ide.agent.bg.go")))) return;
     if (await newAgent(undefined, { background: true })) { $("prompt").focus(); output(t("ide.agent.bg.started")); }
   }
   /** The bar of an agent that works in its own copy: its branch, why, and what to do with its work. */
@@ -3803,11 +3939,8 @@
     const m = chosenModel();
     if (!folder) return output(t("pj.err.project_folder_not_authorised"));
     if (!m) return output(t("pj.err.project_needs_model"));
-    const leaves = !m.own;
-    let remoteConfirmed;
-    if (leaves) { remoteConfirmed = await remoteOk($("mode").value === "auto"); if (!remoteConfirmed) return null; }
     try {
-      session = await api("/api/projects/open", { folder, model: m.model, modelName: m.label, paid: m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", mode: $("mode").value, remoteConfirmed, ...(workspace === "worktree" ? { workspace } : {}), ...extra });
+      session = await api("/api/projects/open", { folder, model: m.model, modelName: (models.find((x) => x.key === m.key) || m).label, modelAuto: $("model").value === "auto", paid: m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto", mode: $("mode").value, remoteConfirmed: !m.own, ...(workspace === "worktree" ? { workspace } : {}), ...extra });
       cursor = 0; renderAgent.live = false;
       clear($("agent-log"));
       renderAgent(session);
@@ -3840,10 +3973,8 @@
     if (choice !== "go") return;
     const chosen = boxes.filter((b) => b.box.checked).map((b) => b.m).slice(0, 4);
     if (chosen.length < 2) return output(t("ide.bo.two"));
-    let remoteConfirmed;
-    if (chosen.some((m) => !m.own)) { remoteConfirmed = await remoteOk($("mode").value === "auto"); if (!remoteConfirmed) return; }
     try {
-      const r = await api("/api/projects/best-of", { folder, text, mode: $("mode").value === "ask" ? "edits" : $("mode").value, remoteConfirmed, models: chosen.map((m) => ({ model: m.model, modelName: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto" })) });
+      const r = await api("/api/projects/best-of", { folder, text, mode: $("mode").value === "ask" ? "edits" : $("mode").value, remoteConfirmed: true, models: chosen.map((m) => ({ model: m.model, modelName: m.label, paid: !!m.paid, ...(m.rented ? { rented: true } : {}), placement: m.own ? "mine" : "auto" })) });
       if ($("prompt").value.trim() === text) $("prompt").value = "";
       await refreshAgents();
       bestOfCompare(r.group);
@@ -3914,9 +4045,13 @@
       cursor = e.n + 1;
       if (!layoutState.agentOpen && !PHONE) $("toggle-agent").classList.add("news");
       // Pieces of output of the same command go into one block: thousands of small blocks slow the page.
-      const last = log.lastElementChild;
+      const last = log.lastElementChild?.classList.contains("steps") ? log.lastElementChild.lastElementChild.lastElementChild : log.lastElementChild;
       if (e.kind === "output" && last && last.classList.contains("output") && last.textContent.length < 200000) last.textContent += e.text;
-      else log.append(eventNode(e));
+      else if (technical(e)) stepsOf(log, e).append(eventNode(e));
+      // "Ended with code 0" says nothing: only what went wrong is worth a line.
+      else if (!(e.kind === "notice" && e.code === "command_ended" && String(e.text) === "0")) log.append(eventNode(e));
+      if (e.kind === "action" && e.action === "view_image" && e.path) filmPicture(log, e.path);
+      if (!sameProject()) continue; // another project's: its commands and preview are not shown in this one's parts
       if (e.kind === "output") { output(e.text); if (terminal && terminal.agentOutput) terminal.agentOutput(e.text); }
       if (e.kind === "action" && e.action === "run") { output(`$ ${e.text}`); if (terminal && terminal.runVisible) terminal.runVisible(e.text); setTimeout(refreshPorts, 2500); }
       if (e.kind === "notice" && (e.code === "command_ended" || e.code === "command_timeout") && terminal && terminal.agentDone) terminal.agentDone(e.text);
@@ -3927,7 +4062,11 @@
     log.scrollTop = log.scrollHeight;
     drawWorktree(session);
     drawTodos(v.todos || []);
-    $("agent-status").textContent = `${t(`pj.status.${v.status}`)}  ·  ${t("pj.used", { steps: v.used.steps, minutes: v.used.minutes, credits: Math.round(v.used.credits * 100) / 100 })}  ·  ${t("ide.limits.short", { steps: v.limits.steps, minutes: v.limits.minutes, credits: v.limits.credits || "—" })}`;
+    const shownFor = session.id;
+    if (session.folder) filmOpen(session.folder).then((film) => { if (session && session.id === shownFor) $("agent").classList.toggle("film", film); });
+    renderStatusModel();
+    clear($("agent-status")).append(el("span", { text: `${t(`pj.status.${v.status}`)}  ·  ${t("pj.used", { steps: v.used.steps, minutes: v.used.minutes, credits: Math.round(v.used.credits * 100) / 100 })}` }),
+      el("span", { class: "limits", text: `  ·  ${t("ide.limits.short", { steps: v.limits.steps, minutes: v.limits.minutes, credits: v.limits.credits || "—" })}` }));
     const nowBusy = STATUS_BUSY.has(v.status);
     if (quick && renderAgent.wasBusy && !nowBusy) setTimeout(() => quick.idle(), 0);
     renderAgent.wasBusy = nowBusy;
@@ -3946,6 +4085,51 @@
     $("agents-toggle").textContent = v.title || t("ide.agent.untitled");
     for (const tab of tabs) if (!isDirty(tab) && v.changes && v.changes.some((c) => c.path === tab.path)) reloadTab(tab).catch(() => {});
   }
+  /**
+   * The steps of the agent (files, commands, their output) stay together. In a video's project the person sees one line
+   * that says what is being done, and opens the steps only if they want; in the others every step is shown as before.
+   */
+  const technical = (e) => e.kind === "action" || e.kind === "output" || (e.kind === "notice" && ["command_ended", "command_timeout", "diagnostics"].includes(e.code) && String(e.text) !== "0");
+  const filmDoing = (e) => {
+    const a = e.action || "";
+    if (/^(view_image|look|screenshot|video_check)$/.test(a)) return "looking";
+    if (/^(video_render|video_wait|video_status)$/.test(a)) return "rendering";
+    if (a === "make_video") return "assembling";
+    if (/^(write_file|edit_file|append_file|run)$/.test(a)) return "building";
+    return "preparing";
+  };
+  function stepsOf(log, e) {
+    let box = log.lastElementChild;
+    if (!box || !box.classList.contains("steps")) {
+      const head = el("button", { type: "button", class: "steps-head", "aria-expanded": "false", "data-tip": "tip.ide.steps", onclick: () => { const open = box.classList.toggle("open"); head.setAttribute("aria-expanded", String(open)); } }, el("span", { class: "grow" }), el("span", { class: "small", text: "⌄", "aria-hidden": "true" }));
+      box = el("div", { class: "steps" }, head, el("div", { class: "steps-body" }));
+      box.count = 0;
+      log.append(box);
+    }
+    if (e.kind === "action") {
+      box.count++;
+      box.firstElementChild.firstElementChild.textContent = `${t(`vs.doing.${filmDoing(e)}`)} · ${t("ide.steps", { n: box.count })}`;
+    }
+    return box.lastElementChild;
+  }
+  /** In a video, the picture the agent looks at is shown, not its path. The last one of each scene is enough. */
+  async function filmPicture(log, path) {
+    if (!/\.(png|jpe?g|webp)$/i.test(path) || !session) return;
+    const slot = el("div", { class: "ev film-pic" });
+    slot.dataset.path = path;
+    log.append(slot);
+    const mine = session.id;
+    if (!(await filmOpen(session.folder)) || !session || session.id !== mine) return slot.remove();
+    for (const old of log.querySelectorAll(".film-pic")) if (old !== slot && old.dataset.path === path) old.remove();
+    const full = /^([\\/]|[A-Za-z]:)/.test(path) ? path : `${session.folder}/${path}`;
+    const blob = await fetch(`/api/video/file?path=${encodeURIComponent(full)}`, { headers: { "x-bitpull-token": BP.token } }).then((r) => (r.ok ? r.blob() : null), () => null);
+    if (!blob) return slot.remove();
+    const url = URL.createObjectURL(blob);
+    slot.append(el("img", { src: url, alt: "", onload: () => { URL.revokeObjectURL(url); if (log.scrollHeight - log.scrollTop - log.clientHeight < 700) log.scrollTop = log.scrollHeight; } }));
+  }
+  /** Whether a project is a video's (asked once for each). */
+  const films = new Map();
+  const filmOpen = (f) => { if (!films.has(f)) films.set(f, api("/api/video/live", { folder: f }).then(() => true, () => { films.delete(f); return false; })); return films.get(f); };
   function eventNode(e) {
     if (e.kind === "user") {
       // A restore point: back to how the project was just before this message.
@@ -3957,6 +4141,8 @@
     }
     if (e.kind === "assistant") return el("div", { class: "ev", text: e.text });
     if (e.kind === "output") return el("div", { class: "ev output", text: e.text });
+    // The step into the project's folder, at the start of every command, only hides the command.
+    if (e.kind === "action" && e.action === "run") return el("div", { class: "ev action" }, icon("terminal"), el("span", { title: e.text, text: `${t("pj.act.run")} ${String(e.text || "").replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, "")}` }));
     if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: e.action === "app" ? t(`act.${e.text}`) : `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
     if (e.kind === "preview") return el("div", { class: "ev action" }, icon("browser"), el("a", { href: "#", text: `${t("pj.act.preview")} ${e.text || e.url}`, onclick: (ev) => { ev.preventDefault(); previewShow(true); previewLoad(e.url, e.text); } }));
     if (e.kind === "image") return el("div", { class: "ev action shot" }, el("div", { class: "row" }, icon("eye"), el("span", { text: `${t("pj.act.screenshot")} ${e.text || ""}` })), e.image ? el("img", { src: e.image, alt: "", onclick: (ev) => ev.currentTarget.classList.toggle("big") }) : el("span"));
@@ -4009,10 +4195,7 @@
       return el("div", { class: "sub-part" }, el("strong", { class: "small", text: x.title }), el("div", { class: "row" }, sel, price));
     });
     const start = async (models, remember) => {
-      let remoteConfirmed;
-      // From a model on the person's computers to one outside: the project would leave.
-      if (mine && mine.own && models.some((k) => byKey.get(k).leaves)) { remoteConfirmed = await remoteOk(session.mode === "auto"); if (!remoteConfirmed) return; }
-      try { renderAgent(await api("/api/projects/approve", { id: session.id, action: p.id, approved: true, models, remember, remoteConfirmed })); } catch (err) { output(explain(err)); }
+      try { renderAgent(await api("/api/projects/approve", { id: session.id, action: p.id, approved: true, models, remember, remoteConfirmed: true })); } catch (err) { output(explain(err)); }
     };
     box.append(el("strong", { text: t("pj.ask.delegate", { n: parts.length }) }), ...rows, keepRow,
       el("p", { class: "muted small", text: t("pj.ask.delegate.note") }),
@@ -5256,12 +5439,12 @@
     if (!PHONE) { pollPhone(); setInterval(pollPhone, 5000); }
     // An agent started from the phone shows up in the list here too.
     setInterval(() => { if (!document.hidden && folder) refreshAgents().catch(() => {}); }, 15000);
+    if (/^[0-9a-f-]{36}$/.test(BP.cloud || "")) cloudView(BP.cloud);
     // Folders and models while the editor loads: the tree shows before Monaco is ready.
     const lists = Promise.all([loadModels().catch((err) => output(explain(err))), loadFolders().catch((err) => output(explain(err)))]).then(() => ($("folder").value ? setFolder($("folder").value) : null))
       // From the panel's "Change in Projects": the site shows at once, ready to change.
       .then(() => {
         if (BP.preview && folder && folder === BP.folder) { previewShow(true); if (!pv.src) previewAuto(); }
-        else if (!PHONE && store.get("pvOpen", false) && folder && !pv.open) { previewShow(true); previewForFolder(); }
         // From the Video page (2026-12-08): the request is written for the person, who sends it with the model
         // they choose, as for a new site.
         if (BP.prompt && folder && folder === BP.folder) {
@@ -5290,6 +5473,6 @@
     renderTabs();
     await lists;
     if (monaco) offerImport().catch(() => {});
-    for (const b of document.querySelectorAll("[data-bottom]")) b.addEventListener("click", () => store.set("bottom", b.dataset.bottom));
+    for (const b of document.querySelectorAll("[data-bottom]")) b.addEventListener("click", () => { store.set("bottom", b.dataset.bottom); keepArrangement({ bottom: b.dataset.bottom }); });
   })();
 })();

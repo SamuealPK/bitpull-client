@@ -84,16 +84,18 @@ function register() {
       if (current) current.done(code);
       current = null;
     },
-    folderChanged(folder) {
+    folderChanged(folder, visible = true) {
       if (!opts) return;
       opts.folder = folder;
       // Another project: its shells show here, and those of the project left keep running on the computer
       // (an AI assistant working in one goes on), back as they were when that project opens again.
       // Only where the terminal was already shown (open, or saying a folder was missing).
-      const shown = !!term || !!note;
+      // and still is in this project: with its panel closed, no shell starts until it is opened.
+      const shown = visible && (!!term || !!note);
       if (term) {
         term.dispose(false);
         term = null;
+        current = null;
       }
       if (shown) start();
     },

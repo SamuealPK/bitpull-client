@@ -262,6 +262,8 @@
   .chat-menu-pop hr { border:0; border-top:1px solid var(--line); margin:4px 2px; width:auto; }
   #chat-list button.more { background:transparent; color:var(--muted); padding:3px 6px; margin-inline-end:4px; border-radius:6px; min-height:0; visibility:hidden; } #chat-list button.more:hover { color:var(--text); background:color-mix(in srgb, var(--text) 10%, transparent); } #chat-list li:hover button.more, #chat-list li.on button.more { visibility:visible; }
   .chat-menu-pop { position:fixed; z-index:50; background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:4px; box-shadow:0 10px 30px rgba(0,0,0,.35); display:flex; flex-direction:column; min-width:170px; }
+  .agents-pop { max-width:min(420px, calc(100vw - 16px)); max-height:70vh; overflow:auto; }
+  .agents-pop button { display:flex; flex-direction:column; gap:2px; overflow-wrap:anywhere; } .agents-pop button.idle { opacity:.65; } .agents-pop button.asks { background:color-mix(in srgb, var(--warn) 22%, transparent); }
   .chat-menu-pop button { background:transparent; color:var(--text); font-weight:400; text-align:start; padding:7px 10px; border-radius:6px; }
   .chat-menu-pop button:hover { background:var(--bg); } .chat-menu-pop button.danger { color:var(--bad); }
   #chat-list input.chat-rename { width:100%; padding:6px 8px; border-radius:8px; }
@@ -511,6 +513,7 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
   <nav class="views"><button id="view-chat" data-i18n="view.chat" data-tip="tip.view.chat"></button><button id="view-projects" data-i18n="view.projects" data-tip="tip.view.projects"></button><button id="view-video" data-i18n="view.video" data-tip="tip.view.video"></button><button id="view-lab" data-i18n="view.lab" data-tip="tip.view.lab"></button><button id="view-panel" data-i18n="view.panel" data-tip="tip.view.panel"></button></nav>
   <div class="head-right">
     <div class="pills" id="pills"></div>
+    <button class="secondary" id="agents-btn" data-tip="tip.agents.all" aria-haspopup="menu"><span data-i18n="agents.all"></span><span class="badge" id="agents-n" hidden></span></button>
     <button class="secondary icon" id="theme-btn" data-tip="tip.theme" aria-label="Theme"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/></svg></button>
     <select id="lang" aria-label="Language" data-tip="tip.lang"></select>
   </div>
@@ -1455,7 +1458,7 @@ function explain(err) {
   if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
   { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
-  { const vd = /\b((?:video|media|assets?|library|sounds?|voice|music|studio)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) { const why = /^(asset_code_refused|asset_preview_failed)$/.test(vd[1]) ? m.slice(vd.index + vd[1].length).replace(/^[:\s]+/, "").slice(0, 300) : ""; return t(`video.err.${vd[1]}`) + (why ? ` (${why})` : ""); } }
+  { const vd = /\b((?:video|media|assets?|library|sounds?|voice|music|studio|eevee)_[a-z_]+)\b/.exec(m); if (vd && t(`video.err.${vd[1]}`) !== `video.err.${vd[1]}`) { const why = /^(asset_code_refused|asset_preview_failed)$/.test(vd[1]) ? m.slice(vd.index + vd[1].length).replace(/^[:\s]+/, "").slice(0, 300) : ""; return t(`video.err.${vd[1]}`) + (why ? ` (${why})` : ""); } }
   { const fr = /\bfar_(too_long|time_over|results_not_sent)\b/.exec(m); if (fr) return t(`err.far_${fr[1]}`); const rl = /\b(realistic_[a-z_]+)\b/.exec(m); if (rl) { const k = /^realistic_place_/.test(rl[1]) ? "err.realistic_no_place" : `err.${rl[1]}`; if (t(k) !== k) return t(k); } }
   { const pc = /pcfiles_([a-z_]+)/.exec(m); if (pc && t(`pc.err.${pc[1]}`) !== `pc.err.${pc[1]}`) return t(`pc.err.${pc[1]}`); }
   { const kr = /\bkaggle_render_(purpose|stopped)\b/.exec(m); if (kr) return t(`lab.err.kaggle_render_${kr[1]}`); }
@@ -2961,6 +2964,46 @@ function popMenu(anchor, items) {
   setTimeout(() => document.addEventListener("click", () => pop.remove(), { once: true }), 0);
   return pop;
 }
+/** Every agent of the app, wherever it works (allagents.ts): the same list as in Projects. A click goes there. */
+let allAgents = [];
+async function refreshAllAgents() {
+  allAgents = (await api("/api/agents")).agents.filter((a) => !a.parent);
+  const busy = allAgents.filter((a) => a.busy).length;
+  $("agents-n").hidden = !busy;
+  $("agents-n").textContent = String(busy);
+}
+async function goToAgent(a) {
+  const ide = (more) => location.assign(`/ide#token=${encodeURIComponent(token)}&lang=${encodeURIComponent(lang)}${more}`);
+  if (a.where === "project") return ide(`&folder=${encodeURIComponent(a.folder)}&agent=${encodeURIComponent(a.id)}`);
+  if (a.where === "cloud") return ide(`&cloud=${encodeURIComponent(a.id)}`);
+  if (a.where === "video") { showView("video"); return openVideo(a.folder); }
+  if (a.where === "volo") { showView("panel"); return openSection("cu.title"); }
+  showView("chat");
+  showSkills(false);
+  showSched(a.where === "task");
+  if (a.where === "task") return;
+  chat = await api("/api/chats/get", { id: a.id });
+  await reloadChats();
+  renderChat();
+}
+$("agents-btn").addEventListener("click", async () => {
+  await refreshAllAgents().catch(() => {});
+  const shown = allAgents.filter((a, n) => a.busy || n < 20);
+  const pop = popMenu($("agents-btn"), shown.length ? shown.map((a) => [a.title || t("ide.agent.untitled"), "tip.agents.open", () => goToAgent(a), a.status === "waiting" && a.where !== "cloud" ? "asks" : a.busy ? "" : "idle"]) : [[t("agents.none"), "tip.agents.all", () => {}, "idle"]]);
+  pop.classList.add("agents-pop");
+  pop.querySelectorAll("button").forEach((b, i) => {
+    const a = shown[i];
+    if (!a) return;
+    const line = document.createElement("span");
+    line.className = "hint";
+    line.textContent = `${t(`agents.where.${a.where}`)}${a.project && a.where === "project" ? ` · ${a.project}` : ""} · ${t(`${a.where === "cloud" ? "cloud.st" : "pj.status"}.${a.status}`).replace(/[.…]$/, "")}`;
+    b.append(line);
+  });
+  // Placed again: with two lines a row it is larger than when it was put there.
+  const r = $("agents-btn").getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8))}px`;
+  pop.style.top = `${Math.max(8, Math.min(r.bottom + 4, innerHeight - pop.offsetHeight - 8))}px`;
+});
 /** A name typed in place of a row: Enter keeps it, Esc leaves things as they were. */
 function nameInPlace(li, value, done) {
   const input = document.createElement("input");
@@ -3863,7 +3906,7 @@ async function drawVideo(quiet) {
   // Drawn again only when they changed elsewhere (an AI, another window), never while the person edits them.
   if (vv.refsKey !== vvRefsKey(f) && !$("vv-refs").contains(document.activeElement)) { vv.refsKey = vvRefsKey(f); vvTakeRefs(f); }
   const shown = vv.look === "realistic" && r.realistic ? r.realistic : r.video;
-  vvRealBox().then((b) => { if (vv.current === r.folder) b?.draw(r.folder, { video: r.video, realistic: r.realistic, making: r.making }); }).catch(() => {});
+  vvRealBox().then((b) => { if (vv.current === r.folder) b?.draw(r.folder, { video: r.video, realistic: r.realistic, making: r.making, quick: f.shots.some((x) => x.engine === "eevee"), busy: ["rendering", "assembling"].includes(r.run?.state) }); }).catch(() => {});
   if (shown) {
     // A new version of the video (made again after a change) is fetched again.
     const key = `${shown}|${f.updated}`;
@@ -4769,6 +4812,8 @@ window.addEventListener("scroll", hideTip, { passive: true });
   refreshTools();
   refreshRemote();
   setInterval(() => { if (!document.hidden) refreshRemote(); }, 4000);
+  refreshAllAgents().catch(() => {});
+  setInterval(() => { if (!document.hidden) refreshAllAgents().catch(() => {}); }, 10_000);
   let view = "panel";
   try { view = localStorage.getItem("bitpull.view") || "panel"; } catch {}
   if (view === "projects") view = "panel";
@@ -4779,6 +4824,9 @@ window.addEventListener("scroll", hideTip, { passive: true });
   if (params.get("view") === "lab") view = "lab";
   showView(view);
   // A command of Projects ("/usage", "/groups"…) opens the part of the panel it is about.
+  // From the list of every agent in Projects: that conversation, or the scheduled tasks.
+  if (params.get("tasks")) showSched(true);
+  if (/^[0-9a-f-]{36}$/.test(params.get("chat") || "")) goToAgent({ where: "chat", id: params.get("chat") }).catch(() => {});
   if (params.get("view") === "panel") setTimeout(() => openSection(params.get("section") || "folders.title"), 300);
   // A hidden window asks nothing: it updates as soon as it is seen again.
   setInterval(() => { if (!document.hidden) refresh(); }, 5000);

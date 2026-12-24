@@ -195,14 +195,9 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
     mode = next;
   }
 
-  /** The conversation with the agent, opened with the person's yes when the model is not on their computers. */
+  /** The conversation with the agent, opened with the model the person chose. */
   async function open(): Promise<boolean> {
-    remoteConfirmed = false;
-    if (!model!.own) {
-      tui.print(c.yellow(`${model!.name} runs ${model!.paid ? "at the platform's provider" : "on other people's computers"}: the files and output the agent reads leave this computer (files with keys never do).`));
-      remoteConfirmed = await tui.confirm("Continue with this model?", "Yes, continue", "No");
-      if (!remoteConfirmed) return false;
-    }
+    remoteConfirmed = !model!.own;
     session = (await pm.open({ folder, model: model!.model, modelName: model!.name, paid: model!.paid, placement: model!.own ? "mine" : "auto", mode, remoteConfirmed })) as { id: string };
     cursor = 0;
     shownDiffs.clear();
@@ -305,13 +300,8 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
       }
       if (choice === "main") picked.fill("main");
       const approved = choice === "yes" || choice === "main";
-      let leaves = false;
-      if (approved && modelOf("main")?.own && picked.some((k) => modelOf(k)?.leaves)) {
-        leaves = await tui.confirm("A model you chose is not on your computers: the files those parts read leave this computer. Continue?", "Yes, continue", "No, choose again");
-        if (!leaves) continue;
-      }
       const remember = approved && changed && choice === "yes" && (await tui.confirm("Use these models next time too, for parts like these?", "Yes, remember", "Only now"));
-      pm.approve({ id, action: p.id, approved, ...(approved ? { models: picked, remember, remoteConfirmed: leaves } : {}) });
+      pm.approve({ id, action: p.id, approved, ...(approved ? { models: picked, remember, remoteConfirmed: true } : {}) });
       return;
     }
   }
@@ -579,15 +569,9 @@ export async function runCode(cfg: Config, ctx: AgentContext, o: CodeOptions): P
           const id = await tui.pick("Which conversation?", saved.map((x) => ({ label: x.title || "(no title)", hint: `${x.modelName} · ${new Date(x.updated).toLocaleString()}`, value: x.id })));
           const one = saved.find((x) => x.id === id);
           if (!one) return;
-          let yes = false;
-          if (!one.own) {
-            tui.print(c.yellow(`${one.modelName} does not run on your computers: the files and output the agent reads leave this computer (files with keys never do).`));
-            yes = await tui.confirm("Continue with this model?", "Yes, continue", "No");
-            if (!yes) return;
-          }
           if (session) await pm.leave({ id: session.id }).catch(() => {});
           session = await pm.resumeSaved(one.id);
-          remoteConfirmed = yes;
+          remoteConfirmed = !one.own;
           pm.setMode({ id: session.id, mode, remoteConfirmed });
           model = list.find((m) => m.model === one.model) ?? model;
           shownDiffs.clear();

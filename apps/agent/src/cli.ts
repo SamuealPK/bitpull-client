@@ -897,6 +897,9 @@ async function main(argv: string[]): Promise<void> {
       if (arg === "render") {
         const shots = ((i) => (i >= 0 ? rest[i + 1] : undefined))(rest.indexOf("--shots"))?.split(",").map((x) => x.trim()).filter(Boolean);
         const place = placeFlag(rest) ?? (flag(rest, "--auto") ? "auto" : "mine");
+        const engineAt = rest.indexOf("--engine");
+        const engine = engineAt >= 0 ? rest[engineAt + 1] : undefined;
+        if (engineAt >= 0 && engine !== "eevee" && engine !== "cycles") throw new Error("--engine is eevee (quick) or cycles (best picture).");
         let maxCredits: number | undefined;
         if (place === "auto" || place === "rented") {
           const c = await films.renderCost(ctx, folder, place, shots);
@@ -908,7 +911,7 @@ async function main(argv: string[]): Promise<void> {
           }
           maxCredits = c.each;
         }
-        const run = await films.renderFilm(ctx, folder, { shots, placement: place, ...(maxCredits ? { maxCredits } : {}) });
+        const run = await films.renderFilm(ctx, folder, { shots, placement: place, ...(engine ? { engine: engine as "eevee" | "cycles" } : {}), ...(maxCredits ? { maxCredits } : {}) });
         let last = "";
         while (run.state === "rendering" || run.state === "assembling") {
           // The same short status as video_status, with why a part waits, printed only when it changes.
@@ -920,7 +923,7 @@ async function main(argv: string[]): Promise<void> {
         process.exitCode = run.state === "done" ? 0 : 1;
         return;
       }
-      throw new Error("Usage, in a BitPull video folder: bitpull video resources · bitpull video render [--shots s1,s2] [--place mine|group|community|cloud] · bitpull video status · bitpull video wait [--minutes 30] · bitpull video stop · bitpull video check · bitpull video make [--allow-incomplete] · bitpull video assets search|free|mine|get|take|use|save");
+      throw new Error("Usage, in a BitPull video folder: bitpull video resources · bitpull video render [--shots s1,s2] [--place mine|group|community|cloud] [--engine eevee|cycles] · bitpull video status · bitpull video wait [--minutes 30] · bitpull video stop · bitpull video check · bitpull video make [--allow-incomplete] · bitpull video assets search|free|mine|get|take|use|save");
     }
     case "job": {
       requireLogin(cfg);

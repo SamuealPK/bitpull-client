@@ -271,16 +271,11 @@ function w(key, vars) {
 }
 const explainErr = (code) => words[`pj.err.${code}`] || code;
 
-/** Code leaves this computer only after the person says yes here, once per model in this window. */
-const remoteYes = new Set();
+/** The model chosen in Projects is the person's yes: nothing asks again. */
 async function okToSend() {
   await loadWords();
   if (!chosen) { vscode.window.showWarningMessage(w("vsx.nomodel")); return null; }
-  if (!chosen.leaves || remoteYes.has(chosen.label)) return { remoteConfirmed: chosen.leaves };
-  const yes = await vscode.window.showWarningMessage(w("vsx.remote", { model: chosen.label }), { modal: true }, w("vsx.continue"));
-  if (yes !== w("vsx.continue")) return null;
-  remoteYes.add(chosen.label);
-  return { remoteConfirmed: true };
+  return { remoteConfirmed: chosen.leaves };
 }
 
 async function commitMessage(arg) {

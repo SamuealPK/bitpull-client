@@ -49,6 +49,9 @@ describe("videos made on the Video page", () => {
     // The newest one, wherever it is in the list, and never the batch version (it does not answer in a chat).
     const more = { client: { aiModels: async () => ({ models: [{ id: "old", name: "Claude Sonnet 5", provider: "Anthropic", modality: "chat" }, { id: "x:batch", name: "Claude Sonnet 5.7 (batch)", provider: "Anthropic", modality: "chat" }, ...models.models, { id: "new", name: "Claude Sonnet 5.6", provider: "Anthropic", modality: "chat" }] }) } };
     expect((await studioModel(more as never)).id).toBe("new");
+    // The person's own choice wins over the automatic one; one that does not exist is refused, never replaced in silence.
+    expect(await studioModel(ctx as never, "m-sonnet")).toEqual({ id: "m-sonnet", name: "Claude Sonnet 5.5" });
+    await expect(studioModel(ctx as never, "gone")).rejects.toThrow("studio_no_model");
   });
 
   it("starts the same agent as Projects, paid, with the place chosen and plain words, and remembers the choice when asked", async () => {
@@ -113,7 +116,7 @@ describe("videos made on the Video page", () => {
     await studioContinue(p as never, folder, { text: "Riprendi" });
     status = "running";
     await studioContinue(p as never, folder, { text: "again" });
-    expect(done).toEqual(["proceed", "Riprendi"]);
+    expect(done).toEqual(["proceed", expect.stringMatching(/^Riprendi\n\nIMPORTANT: this person is not technical\. /)]);
     // Another project's conversation is never driven from here.
     await expect(studioContinue({ ...p, state: async () => ({ folder: "/other", status }) } as never, folder)).rejects.toThrow("studio_not_started");
     await studioPlace(folder, "auto");

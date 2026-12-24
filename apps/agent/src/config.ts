@@ -2,7 +2,7 @@ import { appVault, isSealed, writeWhole } from "./vault.js";
 import { randomBytes, randomUUID, createHmac } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { generateBoxKeys, generateNodeKeys, type BoxKeys, type GpuClass, type NodeKeys } from "@bitpull/core";
 
 export interface PublishedRepo {
@@ -414,14 +414,21 @@ export function isInside(root: string, path: string): boolean {
   return p === r || p.startsWith(r.endsWith(sep) ? r : r + sep);
 }
 
+/** A folder above the home folder: allowing it would allow everything the person has. */
+export function holdsHome(folder: string): boolean {
+  const rel = relative(folder, homedir());
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
 /**
  * Resolves a folder and checks that the user authorised it.
  * Returns the real path, or null when it is outside every authorised folder.
  */
 export async function authorisedFolder(cfg: Config, folder: string): Promise<string | null> {
+  const folders = cfg.folders.filter((f) => !holdsHome(f));
   // An AI names an authorised folder by its last part ("site"): the one with that name, if only one has it.
   if (folder && !/[\\/]/.test(folder) && !/^[A-Za-z]:/.test(folder) && folder !== "~") {
-    const named = cfg.folders.filter((f) => f.split(/[\\/]/).filter(Boolean).pop() === folder);
+    const named = folders.filter((f) => f.split(/[\\/]/).filter(Boolean).pop() === folder);
     if (named.length !== 1) return null;
     folder = named[0]!;
   }
@@ -431,10 +438,10 @@ export async function authorisedFolder(cfg: Config, folder: string): Promise<str
   } catch {
     return null;
   }
-  if (cfg.folders.some((f) => isInside(f, real))) return real;
+  if (folders.some((f) => isInside(f, real))) return real;
   // A folder may have been saved under another name for the same place (a short 8.3 name on Windows, a
   // link, OneDrive): compared again by where each one really is.
-  const roots = await Promise.all(cfg.folders.map((f) => realpath(f).catch(() => f)));
+  const roots = await Promise.all(folders.map((f) => realpath(f).catch(() => f)));
   return roots.some((f) => isInside(f, real)) ? real : null;
 }
 

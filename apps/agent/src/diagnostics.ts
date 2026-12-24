@@ -9,7 +9,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { delimiter, extname, join } from "node:path";
+import { delimiter, dirname, extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { frame, prepareServer, reader, type LspId } from "./lsp.js";
 
@@ -25,6 +25,22 @@ const LANG: Record<string, { id: LspId; language: string }> = {
   ".py": { id: "python", language: "python" },
   ".go": { id: "go", language: "go" },
 };
+
+/** Modules that exist only inside the program that runs the file: Blender's, FreeCAD's, Maya's, a notebook's or a board's. */
+const HOST_MODULES = /^(bpy|bmesh|mathutils|bpy_extras|bgl|blf|gpu|gpu_extras|freestyle|aud|imbuf|idprop|FreeCAD|FreeCADGui|Part|maya|pymel|hou|unreal|c4d|nuke|machine|micropython|google\.colab)(\.|$)/;
+
+/**
+ * "Import … could not be resolved" that nobody can fix: a host program's module, or a file beside this one that the
+ * program finds when it runs. The agent was told to fix "bpy" after every change of a film (2026-12-24): paid steps
+ * for nothing.
+ */
+export function impossibleError(message: string, abs: string): boolean {
+  const name = /^Import "([^"]+)" could not be resolved/.exec(message)?.[1];
+  if (!name) return false;
+  if (HOST_MODULES.test(name)) return true;
+  const beside = join(dirname(abs), ...name.replace(/^\.+/, "").split(".").slice(0, 1));
+  return existsSync(`${beside}.py`) || existsSync(beside);
+}
 
 const IDLE_MS = 5 * 60_000;
 /** How long one check may take: the first one starts the server (a few seconds), later ones are quick. */
@@ -91,7 +107,7 @@ export class Diagnostics {
       else this.notify(server, "textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] });
     });
     return (diags ?? [])
-      .filter((d) => (d.severity ?? 1) === 1)
+      .filter((d) => (d.severity ?? 1) === 1 && !impossibleError(d.message, abs))
       .slice(0, max)
       .map((d) => `${d.range.start.line + 1}:${d.range.start.character + 1} ${d.message.split("\n")[0]!.slice(0, 300)}${d.source ? ` (${d.source})` : ""}`);
   }

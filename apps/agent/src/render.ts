@@ -46,6 +46,12 @@ const MIN_SECONDS_PER_FRAME = 10;
 /** Small parts: a computer that fails or sleeps loses little, and more computers share the work (2026-12-08). */
 const MAX_PARTS = 40;
 const FRAMES_PER_PART_TARGET = 4;
+/** With Eevee a frame takes seconds: larger parts, or starting Blender would cost more than the frames. */
+const FRAMES_PER_PART_EEVEE = 24;
+
+/** The two engines a person chooses between (2026-12-24): Eevee is quick, Cycles is the best picture. */
+export const ENGINES = ["eevee", "cycles"] as const;
+export type Engine = (typeof ENGINES)[number];
 
 export interface SceneInfo {
   file: string;
@@ -71,11 +77,14 @@ export interface SceneInfo {
 export { findBlender } from "./blenderlocal.js";
 import { hoursFor, isFar, leastRented, renderFar, RENTED_CARD, stopFar, type FarPlace, type RenderPlace } from "./farrender.js";
 import { BLENDER_FOR_RENDERS } from "./blenderlocal.js";
-import { findBlender } from "./blenderlocal.js";
+import { eeveeWorks, findBlender, SET_ENGINE, tryEevee } from "./blenderlocal.js";
 
 const INSPECT = `
 import bpy, json, os
+${SET_ENGINE}
 s = bpy.context.scene
+# Only the copy that is sent has the engine chosen: the person's scene stays as it is.
+bitpull_engine(s, os.environ.get("BITPULL_ENGINE"))
 info = {"frameStart": s.frame_start, "frameEnd": s.frame_end, "fps": round(s.render.fps / (s.render.fps_base or 1), 3),
         "width": int(s.render.resolution_x * s.render.resolution_percentage / 100), "height": int(s.render.resolution_y * s.render.resolution_percentage / 100),
         "engine": s.render.engine, "blenderVersion": bpy.app.version_string, "unbaked": [], "missing": [], "libraries": [l.filepath for l in bpy.data.libraries]}
@@ -102,13 +111,13 @@ print("BITPULL_INFO " + json.dumps(info))
 `;
 
 /** Reads a scene with this computer's Blender and makes the self-contained copy to upload. */
-export async function inspectScene(file: string, blender: string | null, workDir: string): Promise<SceneInfo> {
+export async function inspectScene(file: string, blender: string | null, workDir: string, engine?: Engine): Promise<SceneInfo> {
   if (!blender) throw new ToolError("No Blender on this computer.");
   const packed = join(workDir, `${basename(file, extname(file))}.bitpull-packed.blend`);
   const { stdout } = await exec(blender, ["-b", "--factory-startup", file, "--python-expr", INSPECT], {
     timeout: 10 * 60_000,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, BITPULL_PACKED: packed },
+    env: { ...process.env, BITPULL_PACKED: packed, ...(engine ? { BITPULL_ENGINE: engine } : {}) },
   });
   const line = stdout.split(/\r?\n/).find((l) => l.startsWith("BITPULL_INFO "));
   if (!line) throw new ToolError("Blender could not open this scene.");
@@ -155,6 +164,7 @@ export interface RenderPlan {
   scene: SceneInfo;
   frames: number;
   parts: [number, number][];
+  engine?: Engine;
   /** "none": processors (and the graphics card of a Mac rendering with its own Blender). */
   gpu: GpuClass | "none";
   /**
@@ -185,7 +195,7 @@ export interface RenderPlan {
 const GPU_ORDER: GpuClass[] = ["consumer", "high", "power", "ultra", "datacenter", "a100", "h100", "h200", "b200"];
 
 /** Plans a render: reads the scene, chooses the parts and the card, and says what it may cost. Spends nothing. */
-export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: RenderPlace; teamId?: string }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
+export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: RenderPlace; teamId?: string; engine?: Engine }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
   const file = input.file;
   if (!/\.blend$/i.test(file)) throw new ToolError("Give a Blender scene (a .blend file).");
   // A file the person typed in a terminal is theirs to send; an AI may use only authorised folders.
@@ -193,6 +203,7 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   if (!real) throw new ToolError(`${file} is not inside a folder you authorised in BitPull.`);
   const placement = input.placement ?? "auto";
   const paid = placement === "auto";
+  if (input.engine === "eevee" && placement !== "mine") throw new ToolError("eevee_own_only: Eevee renders only on the person's own computers. Choose their computers, or Cycles.");
   // Other people's graphics cards need a plan that includes them (Base: consumer cards; Pro, Max: all). The person's
   // own computers and other people's processors need no plan (owner, 2026-12-08). Checked before anything is read.
   const [me, plans] = await Promise.all([ctx.client.me().catch(() => null), ctx.client.plans().catch(() => null)]);
@@ -210,13 +221,15 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   let scene: SceneInfo;
   const warnings: string[] = [];
   if (blender) {
-    scene = await inspectScene(real, blender, work);
+    scene = await inspectScene(real, blender, work, input.engine);
   } else {
     if (!input.frames) throw new ToolError("Blender is not installed on this computer, so BitPull cannot read the scene's frames: say which frames to render (for example 1-250), or install Blender (blender.org).");
     scene = { file: real, frameStart: 1, frameEnd: 1, fps: 24, width: 0, height: 0, engine: "CYCLES", unbaked: [], missing: [], libraries: [], inspected: false };
     warnings.push("Blender is not on this computer: textures outside the .blend file cannot be packed, and the video cannot be made here (you get the frames).");
   }
-  if (scene.engine !== "CYCLES") warnings.push(`The scene uses ${scene.engine}: only Cycles renders on the GPUs of other computers; EEVEE needs a display and may fail there. Switch to Cycles for the best result.`);
+  const eevee = input.engine === "eevee";
+  if (eevee && !blender) throw new ToolError("eevee_needs_blender: Eevee needs Blender on this computer. Install it, or choose Cycles.");
+  if (scene.engine !== "CYCLES" && !eevee) warnings.push(`The scene uses ${scene.engine}: only Cycles renders on the GPUs of other computers; EEVEE needs a display and may fail there. Switch to Cycles for the best result.`);
   if (scene.unbaked.length) warnings.push(`Simulations not baked (${scene.unbaked.slice(0, 5).join(", ")}): bake them first (Physics › Bake All), otherwise each computer computes its own and the parts will not match.`);
   if (scene.missing.length) warnings.push(`Missing files: ${scene.missing.slice(0, 5).join(", ")}.`);
   if (scene.libraries.length) warnings.push("The scene links other .blend files: make them local first (File › External Data / Library Override), they are not sent.");
@@ -250,10 +263,14 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const memoryMb = renderMemoryMb(scene.width, scene.height);
   // The person's own computers that can render it: with Blender installed (processors, or a Mac's own card), or a
   // sandbox that runs BitPull's amd64 image (natively, or with Rosetta on a Mac), with the memory a part needs.
-  const canRender = (c: NonNullable<(typeof me.nodes)[number]["capacity"]>) =>
+  // Chosen before this computer tried Eevee (it does a minute after BitPull starts): tried now.
+  if (eevee && (await eeveeWorks()) === null) await tryEevee();
+  const here = eevee && !!(await eeveeWorks());
+  const canRender = (c: NonNullable<(typeof me.nodes)[number]["capacity"]>, id?: string) => eevee ? !!c.nativeBlender && c.memoryMb >= memoryMb && (!!c.eevee || (here && id === ctx.config.nodeId)) :
     (gpu === "none" && !!c.nativeBlender) ||
     (c.containers && (!c.platforms || c.platforms.includes("linux/amd64")) && c.memoryMb >= memoryMb && (gpu === "none" || !!c.containerGpu));
-  const own = placement === "group" ? [] : (me.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity));
+  const own = placement === "group" ? [] : (me.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity, n.id));
+  if (eevee && !own.length) throw new ToolError("eevee_no_computer: none of the person's computers that are on can use Eevee (Blender installed, a graphics card, BitPull 1.78.0 or later). Turn one on, or choose Cycles.");
   if (placement === "mine" && !own.length) {
     const mine = (me.nodes ?? []).filter((n) => n.inNetwork);
     const why = mine.length
@@ -272,10 +289,10 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const where: RenderPlan["where"] = placement === "mine" || placement === "group" ? placement : own.length ? "mine_first" : community > 0 ? "community" : "waiting";
   const price: RenderPlan["price"] = gpu === "none" ? { creditsPerPartHour: round2(rate) } : { creditsPerGpuHour: rate };
   // Small parts, a few per computer: whoever is free takes the next one.
-  const parts = splitFrames(frames, Math.min(MAX_PARTS, frames.length, Math.max(Math.ceil(frames.length / FRAMES_PER_PART_TARGET), computers * 2, 2)));
+  const parts = splitFrames(frames, Math.min(MAX_PARTS, frames.length, Math.max(Math.ceil(frames.length / (eevee ? FRAMES_PER_PART_EEVEE : FRAMES_PER_PART_TARGET)), computers * 2, 2)));
   const { maxCredits, secondsPerFrame } =
     !paid ? { maxCredits: 0, secondsPerFrame: OWN_SECONDS_PER_FRAME } : renderBudget(frames.length, parts.length, rate, input.maxCredits, gpu === "none" ? ASSUMED_CPU_SECONDS_PER_FRAME : ASSUMED_SECONDS_PER_FRAME);
-  return { file: real, scene, frames: frames.length, parts, gpu, placement, ...(teamId ? { teamId } : {}), where, ownComputers: placement === "group" ? helpers : own.map((n) => n.name ?? "a computer"), computers, cpus, memoryMb, price, maxCredits, secondsPerFrame, outputDir, warnings };
+  return { file: real, scene, frames: frames.length, parts, gpu, placement, ...(eevee ? { engine: "eevee" as const } : {}), ...(teamId ? { teamId } : {}), where, ownComputers: placement === "group" ? helpers : own.map((n) => n.name ?? "a computer"), computers, cpus, memoryMb, price, maxCredits, secondsPerFrame, outputDir, warnings };
 }
 
 /**
@@ -427,7 +444,7 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
         const job = await submitEncrypted(
           ctx,
           "container",
-          { cpus: plan.cpus, memoryMb: p.memoryMb, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" && plan.placement !== "group" ? { native: "blender" } : {}) },
+          { cpus: plan.cpus, memoryMb: p.memoryMb, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" && plan.placement !== "group" ? { native: "blender" as const, ...(plan.engine === "eevee" ? { nativeOnly: true } : {}) } : {}) },
           { image: RENDER_IMAGE, command: ["blender", "-b", "--factory-startup", "/work/scene.blend", "-P", "/opt/bitpull/render.py", "--", "--start", String(p.range[0]), "--end", String(p.range[1])], inputs: {}, files: [ref] },
           plan.placement === "group" ? "team" : plan.placement === "mine" ? "mine" : "auto",
           key,
@@ -499,7 +516,10 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
               } catch {}
             }
             const want = p.range[1] - p.range[0] + 1;
-            if (r?.exitCode === 0 && saved > 0 && saved < want && (p.tries ?? 0) < 2) {
+            // Also a part broken off halfway on the person's own computer (its lending rules changed, Docker restarted): one
+            // such part made the whole scene fail at the end (2026-12-24). On paid computers a part that ran out of time is
+            // not bought twice by itself.
+            if ((r?.exitCode === 0 || state.maxCredits === 0) && saved > 0 && saved < want && (p.tries ?? 0) < 2) {
               // Some frames never arrived (too big to send, or skipped): the part again, never a video with holes (2026-12-09).
               p.tries = (p.tries ?? 0) + 1;
               p.cost = round2((p.cost ?? 0) + Number(job.cost ?? 0));

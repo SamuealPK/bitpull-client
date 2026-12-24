@@ -62,6 +62,7 @@ import { assetType, builtInTranslations, contentPolicy, nonce, uiAsset, uiAssetT
 import { Workspace } from "./workspace.js";
 import { PcFiles } from "./pcfiles.js";
 import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, skillUpdatePreview, uninstallSkill, useSkill } from "./skillstore.js";
+import { allAgents } from "./allagents.js";
 import { answering, chatTurn, deleteChat, deleteGroup, getChat, keepReply, keepTurn, listChats, listGroups, moveChat, saveChat, saveGroup, streamChat } from "./chats.js";
 import { z } from "zod";
 import { ApiError, CoordinatorClient } from "./client.js";
@@ -94,13 +95,13 @@ import { screenChat, screenModel, screenModels } from "./computeruse.js";
 import { ComputerUse } from "./computerapp.js";
 import { sendRating } from "./rating.js";
 import { downloadInstaller, installersFor, installLemonadeTask, refreshPath, openInBrowser, pullLemonadeModel, pullModel, setupStatus, startApp, startDocker, resetMicrophone, openMicrophoneSettings } from "./setup.js";
-import { planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
+import { ENGINES, planRender, planText, renderStatus, startRender, stopRender } from "./render.js";
 import { kagglePurpose, PERSON_PLACES, RENDER_PLACES, renderPlaces } from "./farrender.js";
-import { addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideos, MEDIA_DIR, removeMedia, renderCost, renderFilm, setReferences, SOUND_ROLES, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
+import { editFilm, addMedia, askChange, checkVideo, videoResources, createFilm, filmFolder, filmStatus, filmStatusText, listFilms, listMedia, makeVideos, MEDIA_DIR, removeMedia, renderCost, renderFilm, setReferences, SOUND_ROLES, stopFilm, updateMedia, VIDEOS_DIR, viewableFile, waitFilm } from "./films.js";
 import { GPU_CLASSES as RENDER_GPUS } from "@bitpull/core";
 import { ASSETS_DIR, getAsset, listAssets, makeAssetPreviews, publishAsset, removeAsset, saveAssetFromVideo, searchLibraries, searchShared, takeFromLibrary, useAssetInVideo } from "./assets.js";
 import { makeMusic, makeVoice, searchSounds, takeSound } from "./videoaudio.js";
-import { readStudio, studioContinue, studioEstimate, studioLive, studioPlace, studioSend, studioStart, studioState, studioStop } from "./videostudio.js";
+import { readStudio, studioContinue, studioEstimate, studioLive, studioModels, studioPlace, studioSend, studioSetModel, studioStart, studioState, studioStop } from "./videostudio.js";
 const VideoReference = z.object({ mediaId: z.string().max(40).optional(), path: z.string().max(1000).optional(), name: z.string().max(200).optional(), role: z.string().min(1).max(40), note: z.string().max(2000).optional(), shot: z.string().max(40).optional() });
 const VideoSound = z.object({ mediaId: z.string().max(40), role: z.enum(SOUND_ROLES), startSec: z.number().min(0).max(3600).default(0), volume: z.number().min(0).max(2).default(1), note: z.string().max(500).optional() });
 const VideoNew = z.object({
@@ -120,7 +121,7 @@ const AssetPublish = z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}
 const VideoVoice = z.object({ text: z.string().min(1).max(20_000), voice: z.string().max(40).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoMusic = z.object({ prompt: z.string().min(1).max(2000), seconds: z.number().min(5).max(600).optional(), lyrics: z.string().max(4000).optional(), name: z.string().max(80).optional(), placement: z.enum(["mine", "auto"]).optional() });
 const VideoChange = z.object({ folder: z.string().min(1).max(1000), shot: z.string().max(40).nullable().optional(), text: z.string().min(1).max(4000), at: z.object({ x: z.number(), y: z.number() }).optional(), references: z.array(VideoReference).max(20).optional(), sounds: z.array(VideoSound.extend({ startSec: z.number().min(0).max(3600).optional() })).max(20).optional() });
-const VideoRender = z.object({ aiPurpose: z.boolean().optional(), folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(PERSON_PLACES).optional(), teamId: z.string().max(60).optional(), maxCredits: z.number().positive().max(100_000).optional() });
+const VideoRender = z.object({ aiPurpose: z.boolean().optional(), folder: z.string().min(1).max(1000), shots: z.array(z.string().max(40)).max(200).optional(), placement: z.enum(PERSON_PLACES).optional(), teamId: z.string().max(60).optional(), engine: z.enum(ENGINES).optional(), maxCredits: z.number().positive().max(100_000).optional() });
 const RenderInput = z.object({ file: z.string().min(1).max(1000), frames: z.string().max(200).optional(), gpu: z.enum(RENDER_GPUS).optional(), maxCredits: z.number().positive().max(100_000).optional(), placement: z.enum(RENDER_PLACES).optional() }).strict();
 import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 
@@ -1241,6 +1242,8 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/assistant/revoke": async (b) => assistant.revoke(b as never),
     // Working on a local folder. Only this page reaches these: the model never does.
     "GET /api/projects": async () => projects.overview(),
+    /** Every agent of the app, wherever it works: Projects, videos, chat, scheduled tasks, cloud, Volo. */
+    "GET /api/agents": async () => allAgents(ctx, { sessions: (await projects.overview()).sessions, tasks: scheduler.working(), volo: computer.last }),
     "GET /api/projects/log": async () => projects.logEntries(),
     "POST /api/projects/open": async (b) => projects.open(b),
     "POST /api/projects/state": async (b) => projects.state(b),
@@ -1254,6 +1257,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/projects/autopilot/list": async () => projects.autopilotList(),
     "POST /api/projects/autopilot/stop": async (b) => projects.autopilotStop(b),
     "POST /api/projects/resolve-conflict": async (b) => projects.resolveConflict(b as never),
+    "POST /api/projects/model": async (b) => projects.setModel(b),
     "POST /api/projects/mode": async (b) => projects.setMode(b),
     "GET /api/projects/subagents": async () => projects.subagentSettings(),
     "POST /api/projects/subagents": async (b) => projects.subagentSettings(b),
@@ -1574,6 +1578,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/video/sounds/apply": async (b) => {
       return makeVideos(await filmFolder(ctx, String(b.folder ?? "")));
     },
+    /** Eevee (quick) or Cycles (best): what this video's next render uses. */
+    "POST /api/video/engine": async (b) => {
+      const engine = z.enum(ENGINES).parse(b.engine);
+      await editFilm(await filmFolder(ctx, String(b.folder ?? "")), async (f) => void (f.engine = engine));
+      return { engine };
+    },
     "POST /api/video/render": async (b) => {
       const r = VideoRender.parse(b);
       kagglePurpose(r.placement, r.aiPurpose);
@@ -1587,10 +1597,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/video/studio/estimate": async (b) => studioEstimate(ctx, await filmFolder(ctx, String(b.folder ?? ""))),
     "GET /api/video/studio/prefs": async () => ({ placement: ctx.config.videoPlacement ?? null, teamId: ctx.config.videoTeamId ?? null }),
     "POST /api/video/studio/start": async (b) => {
-      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(PERSON_PLACES), aiPurpose: z.boolean().optional(), teamId: z.string().max(60).optional(), remember: z.boolean().optional(), lang: z.string().max(20).optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(1000), placement: z.enum(PERSON_PLACES), aiPurpose: z.boolean().optional(), teamId: z.string().max(60).optional(), remember: z.boolean().optional(), lang: z.string().max(20).optional(), model: z.string().max(200).optional() }).parse(b);
       kagglePurpose(o.placement, o.aiPurpose);
       return studioStart(ctx, projects, await filmFolder(ctx, o.folder), o);
     },
+    "POST /api/video/studio/models": async (b) => studioModels(ctx, b.folder ? await filmFolder(ctx, String(b.folder)) : undefined),
+    "POST /api/video/studio/model": async (b) => studioSetModel(ctx, projects, await filmFolder(ctx, String(b.folder ?? "")), z.string().max(200).optional().parse(b.model || undefined)),
     "POST /api/video/studio/state": async (b) => studioState(projects, await filmFolder(ctx, String(b.folder ?? "")), Number(b.after) || 0, Math.min(15_000, Number(b.wait) || 0)),
     "POST /api/video/studio/send": async (b) => studioSend(projects, await filmFolder(ctx, String(b.folder ?? "")), z.string().trim().min(1).max(8000).parse(b.text)),
     "POST /api/video/studio/answer": async (b) => {

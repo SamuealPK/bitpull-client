@@ -22,7 +22,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { promisify } from "node:util";
 import { findBlender } from "./blenderlocal.js";
 import { authorisedFolder, bitpullHome, isInside } from "./config.js";
-import { planRender, renderStatus, startRender, stopRender, type RenderPlan, type RenderState } from "./render.js";
+import { type Engine, planRender, renderStatus, startRender, stopRender, type RenderPlan, type RenderState } from "./render.js";
 import { ToolError, type AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -82,9 +82,11 @@ export interface FilmFile {
   /** Picture and length the person asked for. */
   format: { width: number; height: number; fps: number; seconds: number };
   /** Written by the AI as it builds the film (make-film skill): one Blender scene per shot. */
-  shots: { id: string; title: string; file: string; preview?: string; status?: "planned" | "built" | "rendered"; seconds?: number; /** "Make it realistic": the AI's version of the scene, a folder of frames as many as the render's (a clip, before 1.68.0). */ realistic?: string }[];
+  shots: { id: string; title: string; file: string; preview?: string; status?: "planned" | "built" | "rendered"; /** What made its frames; left out: Cycles. */ engine?: Engine; seconds?: number; /** "Make it realistic": the AI's version of the scene, a folder of frames as many as the render's (a clip, before 1.68.0). */ realistic?: string }[];
   /** Changes the person asked, one shot at a time; the AI marks them done. */
   changes: { id: string; shot: string | null; text: string; at?: { x: number; y: number }; when: string; done: boolean }[];
+  /** What the next render uses, chosen by the person (2026-12-24); left out: Cycles. */
+  engine?: Engine;
   /** The finished video, relative to the video's folder. */
   video?: string;
   /** The same video made realistic (2026-12-16): the first one stays, the person switches between the two. */
@@ -364,7 +366,7 @@ Follow the method below (BitPull's make-film skill). The source of truth is film
 ## From a terminal
 Any AI or person can use BitPull's command line here:
 - \`bitpull video resources\` — the computers that can render, this computer's Blender, a rough time, the options.
-- \`bitpull video render\` — renders the shots on the person's own computers (free, Macs too), two at a time, and puts the video together with its sounds into output/ once every frame is there; \`--shots s2,s3\` renders only those.
+- \`bitpull video render\` — renders the shots on the person's own computers (free, Macs too; \`--engine eevee\` is quick, \`--engine cycles\` the best picture), two at a time, and puts the video together with its sounds into output/ once every frame is there; \`--shots s2,s3\` renders only those.
 - \`bitpull video wait\` — waits until the render ends or needs attention (use it instead of asking the status again and again); \`bitpull video status\` — the same few lines at once; \`bitpull video stop\` — stops it.
 - \`bitpull video check\` — length, size and tracks of the MP4, missing frames, and a contact sheet of 9 frames.
 - \`bitpull video make\` — puts the rendered shots and the sounds together again, without rendering.
@@ -678,8 +680,10 @@ const SHOTS_AT_ONCE = 2;
  * Renders the shots (all, or the ones named) on BitPull, two at a time, then puts the video together. One shot that
  * fails or is stuck never blocks the others; the video is put together only when every shot has all its frames.
  */
-export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?: string[]; placement?: RenderPlace; teamId?: string; maxCredits?: number; /** Work sent before BitPull was closed. */ resume?: FilmRun } = {}): Promise<FilmRun> {
+export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?: string[]; placement?: RenderPlace; engine?: Engine; teamId?: string; maxCredits?: number; /** Work sent before BitPull was closed. */ resume?: FilmRun } = {}): Promise<FilmRun> {
   const film = await readFilm(folder);
+  const engine: Engine = o.engine ?? film.engine ?? "cycles";
+  if (engine === "eevee" && o.placement && o.placement !== "mine") throw new ToolError("eevee_own_only: Eevee renders only on the person's own computers. Choose their computers, or Cycles.");
   const chosen = film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id));
   if (!chosen.length) throw new ToolError("This video has no shots yet: ask the AI in Projects to build it first.");
   for (const s of chosen) if (!existsSync(join(folder, s.file))) throw new ToolError(`Shot ${s.id} has no Blender scene yet (${s.file}): ask the AI to build it.`);
@@ -690,6 +694,7 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
   if (real?.state === "making" || real?.state === "assembling") throw new ToolError("realistic_running");
   await roomFor(folder, film, chosen);
   const run: FilmRun = { folder, state: "rendering", shots: chosen.map((s) => ({ id: s.id, state: "waiting", framesDone: 0, frames: 0 })), startedAt: new Date().toISOString() };
+  if (o.engine && o.engine !== film.engine) await editFilm(folder, (f) => void (f.engine = o.engine));
   runs.set(folder, run);
   await saveRun(run);
   // Rendered again: the realistic version of these scenes was made from the old pictures.
@@ -697,12 +702,15 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
     const shot = f.shots.find((x) => x.id === id);
     if (!shot) return;
     shot.status = "rendered";
+    if (engine === "eevee") shot.engine = "eevee";
+    else delete shot.engine;
     if (shot.realistic) await rm(join(folder, shot.realistic), { recursive: true, force: true });
     delete shot.realistic;
   });
   void (async () => {
     try {
       // A rented GPU: every scene in one go on the same machine.
+      if (o.placement && isFar(o.placement)) for (const s of chosen) await framesOfEngine(dirname(shotFrames(folder, s.file)), engine);
       if (o.placement && isFar(o.placement)) await renderFilmFar(ctx, o.placement, folder, chosen, run, { maxCredits: o.maxCredits, resume: o.resume, onlyMissing: !!before && before.state !== "done" }, rendered);
       const queue = o.placement && isFar(o.placement) ? [] : [...chosen];
       const one = async () => {
@@ -710,22 +718,34 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
           const r = run.shots.find((x) => x.id === s!.id)!;
           if (run.state === "stopped") return;
           try {
-            const plan = await planRender(ctx, { file: join(folder, s.file), placement: o.placement ?? "mine", ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.maxCredits ? { maxCredits: o.maxCredits } : {}) });
+            const wanted = (frames?: string) => planRender(ctx, { file: join(folder, s.file), placement: o.placement ?? "mine", engine, ...(frames ? { frames } : {}), ...(o.teamId ? { teamId: o.teamId } : {}), ...(o.maxCredits ? { maxCredits: o.maxCredits } : {}) });
+            let plan = await wanted();
             // All rendered already and the scene did not change since: kept (2026-12-23: a long film stopped at half began again).
-            if (!o.shots?.length && (await framesSince(join(plan.outputDir, "frames"), join(folder, s.file))).size >= plan.frames) {
+            const framesDir = join(plan.outputDir, "frames");
+            await framesOfEngine(plan.outputDir, engine);
+            const have = await framesSince(framesDir, join(folder, s.file));
+            const all = plan.parts.flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => from + i));
+            const missing = all.filter((n) => !have.has(n));
+            if (!o.shots?.length && !missing.length) {
               Object.assign(r, { state: "done", frames: plan.frames, framesDone: plan.frames });
               if (plan.scene.packed) await rm(plan.scene.packed, { force: true }).catch(() => undefined);
               await saveRun(run);
               if (s.status !== "rendered") await rendered(s.id);
               continue;
             }
-            await rm(join(plan.outputDir, "frames"), { recursive: true, force: true });
+            // Some are missing and the scene did not change since: only those (one frame lost made all 36 again, 2026-12-24).
+            const kept = missing.length ? all.length - missing.length : 0;
+            if (kept) {
+              for (const f of await readdir(framesDir)) if (!have.has(Number(/^frame_(\d+)\./.exec(f)?.[1]))) await rm(join(framesDir, f), { recursive: true, force: true });
+              if (plan.scene.packed) await rm(plan.scene.packed, { force: true }).catch(() => undefined);
+              plan = await wanted(splitRuns(missing).map(([from, to]) => `${from}-${to}`).join(","));
+            } else await rm(framesDir, { recursive: true, force: true });
             const done = await new Promise<RenderState>((resolve) => {
               void startRender(ctx, plan, (st) => {
                 r.renderId = st.id;
                 r.state = st.state;
-                r.framesDone = st.framesDone;
-                r.frames = st.frames;
+                r.framesDone = kept + st.framesDone;
+                r.frames = kept + st.frames;
                 r.error = st.error;
                 void saveRun(run);
                 if (["done", "failed", "stopped"].includes(st.state)) resolve(st);
@@ -926,6 +946,25 @@ async function renderFilmFar(ctx: AgentContext, place: FarPlace, folder: string,
     await saveRun(run);
   }
 }
+/**
+ * Puts one engine's frames in "frames": the other's are kept beside ("frames-eevee", "frames-cycles"), never mixed in one
+ * scene, and going back to an engine finds what it had made. A file says whose they are (none: Cycles, as before 1.78.0).
+ */
+export async function framesOfEngine(outputDir: string, engine: Engine): Promise<void> {
+  const frames = join(outputDir, "frames");
+  const mark = join(outputDir, "engine.txt");
+  const has = (await readFile(mark, "utf8").catch(() => "cycles")).trim() === "eevee" ? "eevee" : "cycles";
+  if (has !== engine) {
+    if (existsSync(frames)) {
+      await rm(join(outputDir, `frames-${has}`), { recursive: true, force: true });
+      await rename(frames, join(outputDir, `frames-${has}`));
+    }
+    if (existsSync(join(outputDir, `frames-${engine}`))) await rename(join(outputDir, `frames-${engine}`), frames);
+  }
+  await mkdir(outputDir, { recursive: true });
+  await writeFile(mark, engine);
+}
+
 /** The frames already here that were made after the scene was last saved. */
 async function framesSince(dir: string, scene: string): Promise<Set<number>> {
   const out = new Set<number>();
@@ -1031,10 +1070,24 @@ export async function localNotes(): Promise<string[]> {
 }
 
 /**
+ * Whether a render waits for something the person could do. A part whose only reason is that the computers are busy,
+ * while other parts of the same video go on, is just the next in line: waking the AI for it cost about 10 credits
+ * every ten minutes, for nothing (seen 2026-12-24).
+ */
+export function needsPerson(parts: { status: string; waiting?: string | null }[]): boolean {
+  const going = parts.some((p) => p.status === "running" || p.status === "assigned");
+  return parts.some((p) => {
+    if (p.status !== "queued" || !p.waiting || /in a few seconds/.test(p.waiting)) return false;
+    const reasons = p.waiting.replace(/^Waiting for one of your computers:\s*/, "").split(";");
+    return !(going && reasons.every((r) => /is busy with another job\.?\s*$/.test(r)));
+  });
+}
+
+/**
  * Waits (up to `minutes`) for the render to end or to need attention, then answers with the short status: an AI
  * waits with one call instead of asking every few minutes (2026-12-09: 227 answers to follow one render).
  */
-export async function waitFilm(folder: string, minutes = 20, pollMs = 10_000): Promise<string> {
+export async function waitFilm(folder: string, minutes = 20, pollMs = 10_000, signal?: AbortSignal): Promise<string> {
   const end = Date.now() + Math.min(55, Math.max(1, minutes)) * 60_000;
   let stuckSince: number | null = null;
   for (;;) {
@@ -1044,10 +1097,10 @@ export async function waitFilm(folder: string, minutes = 20, pollMs = 10_000): P
     if ((!run || !["rendering", "assembling"].includes(run.state)) && !making) return filmStatusText(folder);
     // A part that waits with a reason for 10 minutes: the person may need to act (a computer off, too little memory).
     const st = await filmStatus(folder);
-    const waiting = (st.run?.parts ?? []).flat().some((p) => p.status === "queued" && p.waiting && !/within a few seconds|in a few seconds/.test(p.waiting));
+    const waiting = needsPerson((st.run?.parts ?? []).flat());
     stuckSince = waiting ? (stuckSince ?? Date.now()) : null;
     if (stuckSince && Date.now() - stuckSince > 10 * 60_000) return `Needs attention:\n${await filmStatusText(folder)}`;
-    if (Date.now() > end) return `Still rendering:\n${await filmStatusText(folder)}`;
+    if (Date.now() > end || signal?.aborted) return `Still rendering:\n${await filmStatusText(folder)}`;
     await new Promise((r) => setTimeout(r, pollMs));
   }
 }

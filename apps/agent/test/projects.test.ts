@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { bitpullHome } from "../src/config.js";
 import { startControlServer } from "../src/control.js";
@@ -472,16 +472,17 @@ describe("limits and stopping", () => {
     let calls = 0;
     const model: ProjectOptions["model"] = async () => {
       calls++;
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 1500));
       return { content: calls > 2 ? '{"action":"done"}' : write(`${calls}.txt`) };
     };
-    const p = await start([], { pageTimeoutMs: 80, model });
+    const p = await start([], { pageTimeoutMs: 1200, model });
     const id = await p.open("auto");
     await p.say(id);
+    // Margins wide enough for a Mac that is rendering: with 80 ms it paused before the first call.
     // On a busy computer the first call can take longer than half a second: wait for it (without asking for
     // the state, which counts as an open page), then see that no other comes.
     for (let i = 0; i < 200 && !calls; i++) await new Promise((r) => setTimeout(r, 50));
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 2500));
     expect(calls).toBe(1);
     expect((await p.stateOf(id)).status).toBe("paused");
     expect(existsSync(join(p.root, "2.txt"))).toBe(false);
@@ -814,6 +815,79 @@ describe("one agent, several projects", () => {
     await p.until(id, ["done"]);
     expect(readFileSync(join(outside, "a.txt"), "utf8")).toBe("kept");
     expect((await p.api("/api/projects")).body.folders).toContain(outside);
+  });
+
+  it("never offers a folder that holds the home folder, and ignores one allowed before", async () => {
+    // A model made up "/Users/dowhile/…": the nearest folder that exists was "/Users" (2026-12-24).
+    const above = dirname(homedir());
+    const made = join(above, "nobody-bitpull-test", "a.txt");
+    for (const folders of [[], [above]]) {
+      const p = await start([write(made, "x")], { folders });
+      const id = await p.open("edits");
+      await p.say(id);
+      const s = await p.until(id, ["done"]);
+      expect(s.pending).toBeFalsy();
+      expect(existsSync(made)).toBe(false);
+      expect(JSON.stringify(p.seen.at(-1))).toContain("folder_too_wide");
+    }
+  });
+
+  it("never stops a work to ask for /tmp: the model is told to write in the project", async () => {
+    const made = "/tmp/bitpull-test-never-written.py";
+    const p = await start([write(made, "x")], { folders: [] });
+    const id = await p.open("auto");
+    await p.say(id);
+    const s = await p.until(id, ["done"]);
+    expect(s.pending).toBeFalsy();
+    expect(existsSync(made)).toBe(false);
+    expect(JSON.stringify(p.seen.at(-1))).toContain("inside the project folder");
+  });
+
+  it("an agent deleted is gone for good, the others and the project's files stay", async () => {
+    const p = await start([]);
+    writeFileSync(join(p.root, "kept.txt"), "mine");
+    const [id, second, other] = [await p.open("edits"), await p.open("edits"), await p.open("edits")];
+    await p.say(id);
+    await p.until(id, ["done"]);
+    expect((await p.api("/api/projects/close", { id })).body.ok).toBe(true);
+    expect((await p.api("/api/projects/state", { id })).status).not.toBe(200);
+    expect((await p.api("/api/projects")).body.sessions.map((s: any) => s.id).sort()).toEqual([second, other].sort());
+    expect(existsSync(join(p.root, "kept.txt"))).toBe(true);
+  });
+
+  it("another model chosen in an open conversation is the one that works from the next step", async () => {
+    const asked: string[] = [];
+    const p = await start([], { model: async (r) => { asked.push(`${r.model}|${r.paid}`); return { content: '{"action":"done","message":"ok"}' }; } });
+    const id = await p.open("edits");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    expect((await p.api("/api/projects/model", { id, model: "big", modelName: "Big", paid: true, placement: "auto" })).status).not.toBe(200);
+    const v = (await p.api("/api/projects/model", { id, model: "big", modelName: "Big", paid: true, placement: "auto", remoteConfirmed: true, auto: true })).body;
+    expect([v.model, v.modelName, v.modelAuto, v.leaves]).toEqual(["big", "Big", true, true]);
+    expect(v.limits.credits).toBeGreaterThan(0);
+    await p.say(id);
+    await p.until(id, ["done"]);
+    expect(asked).toEqual(["m|false", "big|true"]);
+    expect((await p.stateOf(id)).events.some((e: any) => e.code === "model_changed" && e.text === "Big")).toBe(true);
+  });
+
+  it("an action a model writes out in its words never reaches the person", async () => {
+    const { wordsOnly } = await import("../src/projects.js");
+    expect(wordsOnly('I lift the roofs.\n{"path":"src/world.py","find":"a","replace":"b","action":"edit_file"}')).toBe("I lift the roofs.");
+    expect(wordsOnly('{"action":"read_file","path":"a"}')).toBe("");
+    expect(wordsOnly('Use {"name":"x"} in package.json\n{"name":"x"}')).toBe('Use {"name":"x"} in package.json\n{"name":"x"}');
+  });
+
+  it("in a video's project the rule on how to speak is in the standing instructions, elsewhere not", async () => {
+    const systems: string[] = [];
+    const p = await start([], { model: async (r) => { systems.push(r.system); return { content: '{"action":"done","message":"ok"}' }; } });
+    const id = await p.open("edits");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    writeFileSync(join(p.root, "film.json"), "{}");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    expect(systems.map((x) => x.includes("not technical"))).toEqual([false, true]);
   });
 
   it("finds folders by name in the usual places, exact names first", async () => {

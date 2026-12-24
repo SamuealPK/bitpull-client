@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_LENDING } from "../src/config.js";
 import { dockerMemoryMb, nativePlatform, sandboxArgs, sandboxPlatforms, safeEntrypoint } from "../src/sandbox.js";
-import { containerJobFrom, nativeRenderRange } from "../src/worker.js";
+import { containerJobFrom, nativeRenderRange, ownRenderCpus } from "../src/worker.js";
 
 // 2026-12-08, the owner's first Blender video: images made only for amd64 on Macs, an s6 image that needed root in its
 // entrypoint, Docker with 2 GB on a Windows PC, renders that only the Mac's own Blender could do.
@@ -42,5 +42,19 @@ describe("which system, which entrypoint, how much memory", () => {
     expect(nativeRenderRange({ image: "evil/blender:1", command: cmd })).toBeNull();
     expect(nativeRenderRange({ image: "ghcr.io/samuealpk/bitpull-blender:5.3.1", command: [...cmd.slice(0, 7), "--python-expr", "import os"] })).toBeNull();
     expect(nativeRenderRange({ image: "ghcr.io/samuealpk/bitpull-blender:5.3.1", command: [...cmd, "--out", "/etc"] })).toBeNull();
+  });
+});
+
+// 2026-12-24: every part had the processors of the weakest computer.
+describe("processors for the owner's own render", () => {
+  it("each computer gives what it lends, not the weakest one's number, and keeps some free", () => {
+    expect(ownRenderCpus(4, 16, 16)).toBe(14);
+    expect(ownRenderCpus(4, 4.25, 8)).toBe(4);
+    expect(ownRenderCpus(1, 2, 2)).toBe(1);
+  });
+  it("never more than Docker has, and the number asked when Docker cannot say", () => {
+    expect(ownRenderCpus(4, 16, 16, 8)).toBe(8);
+    expect(ownRenderCpus(4, 16, 16, 2)).toBe(2);
+    expect(ownRenderCpus(4, 16, 16, null)).toBe(4);
   });
 });

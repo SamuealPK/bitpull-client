@@ -64,6 +64,23 @@ describe("an agent that makes a film", () => {
     expect(v.events.at(-1)).toMatchObject({ kind: "error", code: "provider_unavailable" });
   });
 
+  it("waits for a model paused on BitPull's side, says it once, and goes on by itself or with another model", async () => {
+    const p = await start(Array.from({ length: 8 }, () => new ApiError(503, "provider_paused")), { waits: Array(12).fill(0.01) });
+    const s = await p.open();
+    await p.api("/api/projects/send", { id: s.id, text: "go" });
+    const v = await p.until(s.id, ended);
+    expect(v.status).toBe("done");
+    expect(p.asked).toHaveLength(9);
+    expect(v.events.filter((e: any) => e.code === "model_paused")).toHaveLength(1);
+    // Waiting for a long time: another model is asked at once.
+    const q = await start([new ApiError(503, "provider_paused")], { waits: [600] });
+    const t = await q.open();
+    await q.api("/api/projects/send", { id: t.id, text: "go" });
+    await q.until(t.id, (x) => x.events.some((e: any) => e.code === "model_paused"));
+    await q.api("/api/projects/model", { id: t.id, model: "other", paid: true, remoteConfirmed: true });
+    expect((await q.until(t.id, ended)).status).toBe("done");
+  });
+
   it("tells a passing problem from one that is not", () => {
     expect([new ApiError(503, "x"), new ApiError(429, "x"), new TypeError("fetch failed")].map(passingProblem)).toEqual([true, true, true]);
     expect([new ApiError(402, "x"), new ApiError(400, "x"), new TypeError("x is not a function")].map(passingProblem)).toEqual([false, false, false]);

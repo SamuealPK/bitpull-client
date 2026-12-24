@@ -118,3 +118,93 @@ export function warmBlenderGpu(): void {
     }
   })().finally(() => (warming = null));
 }
+
+// ---- Eevee (2026-12-24, owner: Eevee or Cycles, by choice) -------------------------------------------------------------
+// Eevee draws with the graphics card, like a game: seconds a frame instead of minutes. It needs the installed Blender
+// (no card inside Docker), so each computer tries it once per Blender version with a tiny picture, and says it can only
+// when the picture came out.
+
+/** Sets the scene to one engine. Eevee changed its name between versions. Shared by the check and by the render's copy. */
+export const SET_ENGINE = `
+def bitpull_engine(s, wanted):
+    if wanted == "cycles":
+        s.render.engine = "CYCLES"
+        return
+    if wanted != "eevee":
+        return
+    for name in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
+        try:
+            s.render.engine = name
+            break
+        except TypeError:
+            continue
+    e = s.eevee
+    for key, value in (("taa_render_samples", 48), ("use_raytracing", True), ("use_shadows", True)):
+        try:
+            setattr(e, key, value)
+        except (AttributeError, TypeError):
+            pass
+    bitpull_free_lights(s)
+
+
+def bitpull_free_lights(s):
+    # A lamp is often a light inside its globe or on top of its pole. Cycles lets it out, because the light is wider than
+    # them; Eevee shuts it in and the street is black (seen on 2026-12-24). Those pieces stop making shadows, nothing else.
+    from mathutils import Vector
+    meshes = []
+    for o in s.objects:
+        if o.type == "MESH" and not o.hide_render:
+            c = [o.matrix_world @ Vector(b) for b in o.bound_box]
+            meshes.append((o, [min(v[i] for v in c) for i in range(3)], [max(v[i] for v in c) for i in range(3)]))
+    for l in s.objects:
+        if l.type != "LIGHT" or l.data.type not in {"POINT", "SPOT"}:
+            continue
+        at, wide = l.matrix_world.translation, 2 * l.data.shadow_soft_size
+        for o, lo, hi in meshes:
+            if all(lo[i] <= at[i] <= hi[i] for i in range(3)) and sorted(hi[i] - lo[i] for i in range(3))[1] <= wide:
+                o.visible_shadow = False
+`;
+const EEVEE_CHECK = `
+import bpy, os
+${SET_ENGINE}
+s = bpy.context.scene
+bitpull_engine(s, "eevee")
+s.render.resolution_x = s.render.resolution_y = 64
+s.render.image_settings.file_format = "PNG"
+s.render.filepath = os.environ["BITPULL_EEVEE_OUT"]
+bpy.ops.render.render(write_still=True)
+`;
+const eeveeFile = () => join(bitpullHome(), "blender-eevee.json");
+let eeveeTry: Promise<void> | null = null;
+
+/** Whether this computer renders with Eevee: true or false once tried with this Blender, null before. */
+export async function eeveeWorks(): Promise<boolean | null> {
+  const b = await installedBlender();
+  if (!b) return false;
+  const { readFile } = await import("node:fs/promises");
+  const all = await readFile(eeveeFile(), "utf8").then((t) => JSON.parse(t) as Record<string, boolean>).catch(() => ({}) as Record<string, boolean>);
+  return typeof all[b.version] === "boolean" ? all[b.version]! : null;
+}
+
+/** Tries it, once per Blender version (at the start of BitPull, or when someone chooses Eevee before that). */
+export function tryEevee(): Promise<void> {
+  if (process.env.BITPULL_BLENDER === "none") return Promise.resolve();
+  return (eeveeTry ??= (async () => {
+    if ((await eeveeWorks()) !== null) return;
+    const b = await installedBlender();
+    if (!b) return;
+    const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const dir = await mkdtemp(join(tmpdir(), "bitpull-eevee-"));
+    const out = join(dir, "try.png");
+    try {
+      await exec(b.path, ["-b", "--factory-startup", "--python-expr", EEVEE_CHECK], { timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, BITPULL_EEVEE_OUT: out } }).catch(() => undefined);
+      const ok = await stat(out).then((x) => x.size > 100, () => false);
+      const all = await readFile(eeveeFile(), "utf8").then((t) => JSON.parse(t) as Record<string, boolean>).catch(() => ({}) as Record<string, boolean>);
+      await mkdir(bitpullHome(), { recursive: true });
+      await writeFile(eeveeFile(), JSON.stringify({ ...all, [b.version]: ok }));
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  })().finally(() => (eeveeTry = null)));
+}

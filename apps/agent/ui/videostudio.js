@@ -251,18 +251,22 @@
       draw(folder, s) {
         const run = s.making;
         const working = run && (run.state === "making" || run.state === "assembling");
-        const now = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look]);
+        const now = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look, s.quick, s.busy]);
         if (now === key) return;
         if (key && !JSON.parse(key)[2] && s.realistic) { look = "realistic"; host.look(look); }
         if (!s.realistic && look === "realistic") { look = "render"; host.look(look); }
-        key = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look]);
+        key = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look, s.quick, s.busy]);
         box.hidden = !s.video;
         if (box.hidden) return;
         const done = run?.shots?.filter((x) => x.state === "done").length ?? 0;
         box.innerHTML = `${s.realistic ? `<div class="vv-row" role="group"><button type="button" data-look="render" class="${look === "render" ? "" : "secondary"}" aria-pressed="${look === "render"}" data-tip="vs.tip.real.render">${esc(t("vs.real.render"))}</button><button type="button" data-look="realistic" class="${look === "realistic" ? "" : "secondary"}" aria-pressed="${look === "realistic"}" data-tip="vs.tip.real.real">${esc(t("vs.real.real"))}</button></div>` : ""}
           ${working ? `<div class="vv-row"><span class="spin" aria-hidden="true"></span><span>${esc(run.state === "assembling" ? t("vs.doing.assembling") : t("vs.real.making", { name: run.name, done, n: run.shots.length }))}</span><button type="button" class="secondary" data-stop data-tip="vs.tip.real.stop">${esc(t("vs.stop"))}</button></div>` : `<div class="vv-row"><button type="button" class="${s.realistic ? "secondary" : ""}" data-real data-tip="vs.tip.real">${esc(t(s.realistic ? "vs.real.again" : "vs.real"))}</button>${s.realistic ? "" : `<span class="hint">${esc(t("vs.real.hint"))}</span>`}</div>`}
+          ${s.quick && !working ? `<div class="vv-row"><button type="button" class="secondary" data-best data-tip="vs.tip.best" ${s.busy ? "disabled" : ""}>${esc(t("vs.best"))}</button><span class="hint">${esc(t("vs.best.hint"))}</span></div>` : ""}
           <div class="msg ${run?.state === "failed" ? "error" : ""}" data-msg>${run && !working && run.state !== "done" && run.error && run.error !== "stopped" ? esc(say(run.error)) : ""}</div>`;
         box.querySelectorAll("[data-look]").forEach((b) => (b.onclick = () => { look = b.dataset.look; host.look(look); this.draw(folder, s); }));
+        // From the quick version to the best one, scene by scene, without building anything again.
+        const best = box.querySelector("[data-best]");
+        if (best) best.onclick = async () => { best.disabled = true; try { await api("/api/video/render", { folder, engine: "cycles" }); host.refresh(); } catch (e) { best.disabled = false; fail(box.querySelector("[data-msg]"), e); } };
         const real = box.querySelector("[data-real]");
         if (real) real.onclick = () => choose(folder);
         // The sound apart: voices made again, music and effects added (BitPull Studio).
@@ -289,6 +293,8 @@
     let session = null;
     const shown = new Set();
     box.innerHTML = `
+      <div class="vv-row" id="vs-ai-row" style="margin:0 0 8px"><label class="hint" for="vs-ai">${esc(t("vs.ai"))}</label><select id="vs-ai" data-tip="vs.tip.ai" style="flex:1 1 200px;width:auto;min-width:0"></select></div>
+      <div class="vv-row" style="margin:0 0 8px"><label class="hint" for="vs-eng">${esc(t("vs.engine"))}</label><select id="vs-eng" data-tip="vs.tip.engine" style="flex:1 1 200px;width:auto;min-width:0"><option value="cycles">${esc(t("vs.engine.cycles"))}</option><option value="eevee">${esc(t("vs.engine.eevee"))}</option></select></div>
       <div id="vs-live"></div>
       <div id="vs-intro" hidden><p>${esc(t("vs.intro"))}</p><div class="vv-row"><button type="button" id="vs-go" data-tip="vs.tip.go">${esc(t("vs.go"))}</button><button type="button" class="secondary" id="vs-proj0" data-tip="vs.tip.projects">${esc(t("vs.projects"))}</button></div></div>
       <div id="vs-chat" hidden>
@@ -302,6 +308,31 @@
       <div class="msg" id="vs-msg"></div>`;
     const $ = (id) => box.querySelector(`#${id}`);
     const fail = (e) => { $("vs-msg").textContent = explain ? explain(e) : String(e.message || e); $("vs-msg").className = "msg bad"; };
+    // Eevee (quick) or Cycles (best): counts from the next render.
+    async function drawEngine() {
+      const f = folder;
+      const r = await api("/api/video/info", { folder: f }).catch(() => null);
+      if (r && f === folder) $("vs-eng").value = r.film.engine || "cycles";
+    }
+    $("vs-eng").addEventListener("change", async () => {
+      try { await api("/api/video/engine", { folder, engine: $("vs-eng").value }); } catch (e) { fail(e); drawEngine(); }
+    });
+    // Which AI makes the video: automatic, or the one the person chooses; it counts from the next step.
+    async function drawModels() {
+      const f = folder;
+      const r = await api("/api/video/studio/models", { folder: f }).catch(() => null);
+      if (f !== folder) return;
+      $("vs-ai-row").hidden = !r || !r.models.length;
+      if (!r) return;
+      const now = r.now && !r.now.chosen ? r.now.name : r.auto?.name;
+      $("vs-ai").innerHTML = `<option value="">${esc(t("ide.model.auto"))}${now ? ` · ${esc(now)}` : ""}</option>${r.models.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}`;
+      $("vs-ai").value = r.now?.chosen ? r.now.id : "";
+    }
+    $("vs-ai").addEventListener("change", async () => {
+      if (!started) return; // it is sent with the start
+      try { await api("/api/video/studio/model", { folder, model: $("vs-ai").value }); } catch (e) { fail(e); }
+      drawModels();
+    });
     // The live preview: what is happening, scene by scene, with Stop, Continue, Go ahead and where it is made.
     let board = null;
     const live = async () => (board ||= (await host.live())?.mount($("vs-live"), {
@@ -367,7 +398,8 @@
       $("vs-msg").textContent = t("vs.starting");
       $("vs-msg").className = "msg";
       try {
-        await api("/api/video/studio/start", { folder, placement: where.placement, ...(where.aiPurpose ? { aiPurpose: true } : {}), teamId: where.teamId, remember: !!where.remember, lang: host.lang });
+        await api("/api/video/studio/start", { folder, placement: where.placement, ...(where.aiPurpose ? { aiPurpose: true } : {}), teamId: where.teamId, remember: !!where.remember, lang: host.lang, ...($("vs-ai").value ? { model: $("vs-ai").value } : {}) });
+        drawModels();
         $("vs-msg").textContent = "";
         tick();
         board?.refresh();
@@ -395,6 +427,8 @@
         if (f !== folder) { folder = f; after = 0; shown.clear(); $("vs-msgs").innerHTML = ""; session = null; }
         clearTimeout(timer);
         alive++;
+        drawModels();
+        drawEngine();
         live().then((b) => { if (folder === f) b?.show(f); }).catch(() => {});
         await tick();
         if (o.startNow && !started) await start();

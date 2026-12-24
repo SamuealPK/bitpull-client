@@ -250,7 +250,7 @@ export interface SchedulerOptions {
 
 export class Scheduler {
   private timer: NodeJS.Timeout | null = null;
-  private running = new Set<string>();
+  private running = new Map<string, { title: string; since: number }>();
 
   constructor(
     private ctx: AgentContext,
@@ -283,13 +283,18 @@ export class Scheduler {
     return due.map((t) => t.id);
   }
 
+  /** The tasks at work now, for the list of every agent (allagents.ts). */
+  working() {
+    return [...this.running].map(([id, r]) => ({ id, ...r }));
+  }
+
   /** Runs one task now: when it is due, or when someone asks ("Run now"). */
   async run(id: string, manual = true) {
     if (this.running.has(id)) throw new ToolError("task_running");
     const task = (await loadSchedule()).tasks.find((t) => t.id === id);
     if (!task) throw new ToolError("task_not_found");
-    this.running.add(id);
     const started = this.now();
+    this.running.set(id, { title: task.title, since: started });
     const late = !manual && task.nextAt !== null && started - task.nextAt > LATE_MS;
     let last: NonNullable<ScheduledTask["last"]>;
     let notice: { title: string; body: string; chatId?: string; failed?: boolean };
