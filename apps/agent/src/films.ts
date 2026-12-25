@@ -254,6 +254,11 @@ export async function readFilm(folder: string): Promise<FilmFile> {
   }
   // An AI writes this file too: a list left out, or the finished video under "output", must not break the page.
   for (const k of ["references", "sounds", "shots", "changes"] as const) if (!Array.isArray(film[k])) (film as unknown as Record<string, unknown>)[k] = [];
+  // Scenes without their file (2026-12-25): the live preview failed every second, and the agent's chat became a list of commands.
+  film.shots.forEach((s, i) => {
+    if (typeof s.id !== "string" || !s.id) s.id = `s${i + 1}`;
+    if (typeof s.file !== "string" || !s.file) s.file = `shots/${s.id}.blend`;
+  });
   if (!film.video && typeof film.output === "string" && /^output\/[^/]+\.mp4$/i.test(film.output) && existsSync(join(folder, film.output))) film.video = film.output;
   return film;
 }

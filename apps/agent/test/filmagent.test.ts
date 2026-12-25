@@ -16,7 +16,7 @@ afterEach(() => { for (const s of servers.splice(0)) s.close(); delete process.e
 
 const film = (shots: object[], more: object = {}) => ({ version: 1, title: "Fox", brief: "A fox.", references: [], sounds: [], changes: [], updated: "", format: { width: 640, height: 360, fps: 4, seconds: 2 }, shots, ...more });
 
-async function start(replies: (string | Error | { content: string; toolCalls: any[] })[], o: { shots?: object[]; waits?: number[] } = {}) {
+async function start(replies: (string | Error | { content: string; toolCalls?: any[]; cutOff?: boolean })[], o: { shots?: object[]; waits?: number[] } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bp-film-")));
   if (o.shots) writeFileSync(join(root, "film.json"), JSON.stringify(film(o.shots)));
   const asked: { messages: { role: string; content: string }[] }[] = [];
@@ -48,6 +48,27 @@ describe("an agent that makes a film", () => {
     const v = await p.until(s.id, ended);
     expect(v.status).toBe("done");
     expect(v.events.filter((e: any) => e.code === "model_wait")).toHaveLength(2);
+  });
+
+  it("asks for smaller parts when an action was cut, instead of the same long file again", async () => {
+    const p = await start([
+      { content: "", cutOff: true },
+      { content: "", toolCalls: [{ name: "write_file", arguments: { path: "a.py", content: "one" } }], cutOff: true },
+    ]);
+    const s = await p.open();
+    await p.api("/api/projects/send", { id: s.id, text: "go" });
+    const v = await p.until(s.id, ended);
+    expect(v.status).toBe("done");
+    expect(readFileSync(join(p.root, "a.py"), "utf8")).toBe("one");
+    expect(p.asked[1]!.messages.at(-1)!.content).toMatch(/cut off.*append_file/s);
+    expect(p.asked[2]!.messages.at(-1)!.content).toMatch(/another action was cut off/);
+    expect(p.asked.flatMap((a) => a.messages).every((m) => m.content)).toBe(true);
+    // Cut every time: it ends, it does not go on paying.
+    const q = await start(Array.from({ length: 9 }, () => ({ content: "", cutOff: true })));
+    const t = await q.open();
+    await q.api("/api/projects/send", { id: t.id, text: "go" });
+    expect((await q.until(t.id, ended)).status).toBe("error");
+    expect(q.asked).toHaveLength(4);
   });
 
   it("stops with the reason when the person must act, or when the model never answers", async () => {
@@ -185,6 +206,16 @@ describe("the live preview", () => {
     expect(v.scenes[0]!.frames.map((f) => f.split("_").at(-1))).toEqual(["0001.png", "9999.png", "10000.png"]);
     expect(v.scenes[1]!.still).toContain("s2.png");
     expect(v.frames).toEqual({ done: 3, total: 8 });
+  });
+
+  it("a scene written without its file does not break the live view, and the chat knows it is a video", async () => {
+    const p = await start([], { shots: [{ id: "s1", title: "One", seconds: 1, status: "planned" }, { title: "Two", seconds: 1 }] });
+    const v = await filmLive(p.root);
+    expect(v.scenes.map((s) => [s.id, s.state])).toEqual([["s1", "planned"], ["s2", "planned"]]);
+    const s = await p.open();
+    expect((await p.api("/api/projects/state", { id: s.id })).film).toBe(true);
+    const q = await start([]);
+    expect((await q.api("/api/projects/state", { id: (await q.open()).id })).film).toBe(false);
   });
 
   it("refuses before hours of work when the disk cannot hold the pictures", async () => {

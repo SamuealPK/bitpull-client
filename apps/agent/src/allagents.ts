@@ -42,7 +42,9 @@ function cloudAgents(ctx: AgentContext): AppAgent[] {
     asking = Promise.resolve()
       .then(() => ctx.client.cloud("GET", ""))
       .then((r) => {
-        const agents = ((r as { agents?: { id: string; title?: string; status: string; updated?: number | string; createdAt?: number | string }[] }).agents ?? []);
+        const agents = ((r as { agents?: { id: string; title?: string; status: string; updated?: number | string; createdAt?: number | string; workspace?: boolean; editor?: object }[] }).agents ?? [])
+          // A machine opened in the browser or for an editor is no agent: once it is off there is nothing to open or close (2026-12-25).
+          .filter((a) => CLOUD_BUSY.has(a.status) || !(a.workspace || a.editor));
         cloud = { at: Date.now(), user, list: agents.map((a) => ({ id: a.id, where: "cloud", title: a.title ?? "", status: a.status, busy: CLOUD_BUSY.has(a.status), updated: new Date(a.updated ?? a.createdAt ?? 0).getTime() || 0 })) };
       })
       .catch(() => void (cloud = { ...cloud, at: Date.now() }))

@@ -14,7 +14,10 @@ it("lists every agent of the app, wherever it works, those waiting for the perso
   writeFileSync(join(film, "film.json"), "{}");
   answering.set("c1", { since: 5 });
   let asked = 0;
-  const ctx = { config: { token: "x" }, client: { loggedIn: true, cloud: async () => (asked++, { agents: [{ id: "k1", title: "Fix", status: "running", updated: 3 }] }) } } as never;
+  const ctx = { config: { token: "x" }, client: { loggedIn: true, cloud: async () => (asked++, { agents: [{ id: "k1", title: "Fix", status: "running", updated: 3 },
+    // Machines opened in the browser: the one that is off is not an agent any more.
+    { id: "k2", title: "BitPull in the browser", status: "finished", workspace: true }, { id: "k3", title: "BitPull in the browser", status: "running", workspace: true, updated: 2 },
+    { id: "k4", title: "Tests", status: "finished", updated: 1 }] }) } } as never;
   const from = {
     sessions: [
       { id: "s1", folder: site, title: "Home page", status: "done", updated: 9 },
@@ -28,8 +31,8 @@ it("lists every agent of the app, wherever it works, those waiting for the perso
   await new Promise((r) => setTimeout(r, 10));
   const { agents } = await allAgents(ctx, from);
   expect(agents[0]).toMatchObject({ id: "s3", where: "project", project: "site", busy: true });
-  expect(agents.at(-1)).toMatchObject({ id: "s1", busy: false });
-  expect(Object.fromEntries(agents.map((a) => [a.id, a.where]))).toEqual({ s1: "project", s2: "video", s3: "project", c1: "chat", t1: "task", k1: "cloud", volo: "volo" });
+  expect(agents.filter((a) => !a.busy).map((a) => a.id)).toEqual(["s1", "k4"]);
+  expect(Object.fromEntries(agents.map((a) => [a.id, a.where]))).toEqual({ s1: "project", s2: "video", s3: "project", c1: "chat", t1: "task", k1: "cloud", k3: "cloud", k4: "cloud", volo: "volo" });
   // The cloud is not asked at every look.
   expect(asked).toBe(1);
 });

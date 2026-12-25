@@ -54,6 +54,30 @@ export interface RentedQuote {
   inside?: boolean;
 }
 
+/** The server writes at least every 15 s while a model answers: silence for this long is a lost connection. */
+const AI_SILENCE_MS = 90_000;
+
+export interface AiChatRequest {
+  model: string;
+  system?: string;
+  messages: { role: "user" | "assistant"; content: string; images?: string[] }[];
+  maxTokens?: number;
+  webSearch?: boolean;
+  tools?: { name: string; description: string; parameters: Record<string, unknown> }[];
+}
+
+export interface AiChatAnswer {
+  model: string;
+  content: string;
+  toolCalls?: { name: string; arguments: Record<string, unknown> }[];
+  /** Cut before its end (length limit, broken connection): only the calls that were whole are here. */
+  cutOff?: boolean;
+  refused: boolean;
+  servedBy: string;
+  usage: { inputTokens: number; outputTokens: number };
+  cost: number;
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -879,9 +903,48 @@ export class CoordinatorClient {
   companyModels() {
     return this.call<AgentClientCompany>("GET", "/v1/business/models");
   }
-  aiChat(body: { model: string; system?: string; messages: { role: "user" | "assistant"; content: string; images?: string[] }[]; maxTokens?: number; webSearch?: boolean; tools?: { name: string; description: string; parameters: Record<string, unknown> }[] }) {
-    return this.call<{ model: string; content: string; toolCalls?: { name: string; arguments: Record<string, unknown> }[]; refused: boolean; servedBy: string; usage: { inputTokens: number; outputTokens: number }; cost: number }>(
-      "POST", "/v1/ai/chat", body, 300_000);
+  /**
+   * An answer of a paid model, however long (2026-12-25). It comes as lines while the model writes, with a sign of life every
+   * 15 s: there is no limit on the whole, only on silence. Waited for in one piece, a long file was given up after five
+   * minutes, charged, and asked again from the start. `signal` stops the model too, not only the waiting.
+   */
+  async aiChat(body: AiChatRequest, signal?: AbortSignal): Promise<AiChatAnswer> {
+    const url = new URL("/v1/ai/agent/stream", this.baseUrl);
+    const ctl = new AbortController();
+    const quiet = () => ctl.abort(new DOMException("BitPull sent nothing for too long while the model was answering.", "TimeoutError"));
+    let timer = setTimeout(quiet, AI_SILENCE_MS);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...this.authFor(url) },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([ctl.signal, signal]) : ctl.signal,
+      });
+      // A server from before this version.
+      if (res.status === 404) return await this.call<AiChatAnswer>("POST", "/v1/ai/chat", body, 660_000);
+      if (!res.ok || !res.body) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string; details?: string[]; message?: string };
+        throw new ApiError(res.status, data.error ?? `http_${res.status}`, data.details, data.message);
+      }
+      const dec = new TextDecoder();
+      let rest = "";
+      for await (const part of res.body as unknown as AsyncIterable<Uint8Array>) {
+        clearTimeout(timer);
+        timer = setTimeout(quiet, AI_SILENCE_MS);
+        rest += dec.decode(part, { stream: true });
+        const lines = rest.split("\n");
+        rest = lines.pop()!;
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const l = JSON.parse(line) as { t: string; error?: string; status?: number; message?: string } & AiChatAnswer;
+          if (l.t === "done") return l;
+          if (l.t === "error") throw new ApiError(l.status ?? 500, l.error ?? "provider_error", undefined, l.message);
+        }
+      }
+      throw new Error("network error: the answer broke off before its end");
+    } finally {
+      clearTimeout(timer);
+    }
   }
   /** TikTok, Instagram, YouTube (2026-12-11): the person's connected accounts, and a fresh token to upload a video. */
   socialAccounts() {

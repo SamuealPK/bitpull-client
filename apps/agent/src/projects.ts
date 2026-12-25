@@ -292,6 +292,7 @@ const AGENT_MAX_TOKENS = 8192;
 const AGENT_MAX_TOKENS_PAID = 32_000;
 /** How many cut replies in a row before giving up. */
 const CUT_REPLIES = 4;
+const CUT_NOTE = `Your reply was cut off by the length limit before the action was complete. Nothing was done. Make the change in smaller steps: several edit_file actions with shorter "find" and "replace", or write_file with the first part of the file (at most 300 lines) and then append_file with the rest, a part at a time, one part in each reply.`;
 
 // ---- Jupyter notebooks: cells instead of JSON, for the agent ---------------------------------------------
 
@@ -1027,8 +1028,10 @@ export interface ProjectModelRequest {
   webSearch?: boolean;
   /** Tools the model may call (native tool calling); a model or computer without them answers in words. */
   tools?: ToolDef[];
+  /** Stops the model too, not only the waiting: what it has not written is not paid. */
+  signal?: AbortSignal;
 }
-export type ProjectModel = (r: ProjectModelRequest) => Promise<{ content: string; cost?: number | null; toolCalls?: ToolCall[] }>;
+export type ProjectModel = (r: ProjectModelRequest) => Promise<{ content: string; cost?: number | null; toolCalls?: ToolCall[]; /** Cut before its end: calls that were not whole are left out. */ cutOff?: boolean }>;
 
 /**
  * How to speak to who makes a video, in the standing instructions: said only in a message, it was lost when a long
@@ -1257,8 +1260,8 @@ export class ProjectManager {
 
   private async askModel(r: ProjectModelRequest) {
     if (r.paid) {
-      const a = await this.ctx.client.aiChat({ model: r.model, system: r.system, messages: r.messages, maxTokens: AGENT_MAX_TOKENS_PAID, ...(r.webSearch ? { webSearch: true } : {}), ...(r.tools?.length ? { tools: r.tools } : {}) });
-      return { content: a.content, cost: a.cost, ...(a.toolCalls?.length ? { toolCalls: a.toolCalls } : {}) };
+      const a = await this.ctx.client.aiChat({ model: r.model, system: r.system, messages: r.messages, maxTokens: AGENT_MAX_TOKENS_PAID, ...(r.webSearch ? { webSearch: true } : {}), ...(r.tools?.length ? { tools: r.tools } : {}) }, r.signal);
+      return { content: a.content, cost: a.cost, ...(a.toolCalls?.length ? { toolCalls: a.toolCalls } : {}), ...(a.cutOff ? { cutOff: true } : {}) };
     }
     const a = await askOpenModel(this.ctx, { messages: [{ role: "system", content: r.system }, ...r.messages], model: r.model, placement: r.placement, temperature: 0.2, maxTokens: AGENT_MAX_TOKENS, ...(r.rented ? { rented: true } : {}), ...(r.tools?.length ? { tools: r.tools } : {}) });
     return { content: a.content, cost: a.cost, ...(a.toolCalls?.length ? { toolCalls: a.toolCalls } : {}) };
@@ -1373,6 +1376,8 @@ export class ProjectManager {
       todos: s.todos ?? [],
       ...(s.bestOf ? { bestOf: s.bestOf } : {}),
       canUndo: s.hasCheckpoint && !s.running,
+      /** A video's project: the page shows what is being done, not the commands. */
+      film: existsSync(join(s.work, "film.json")),
     };
   }
 
@@ -2963,7 +2968,7 @@ export class ProjectManager {
         // The state of the person's Kaggle account is told at every step: it can change while the agent works.
         const kaggle = await (await import("./kaggle.js")).kaggleForAgents().catch(() => "");
         const system = (TOOL_CALLING ? SYSTEM_TOOLS : SYSTEM) + (kaggle ? `\n\n${kaggle}` : "") + (s.mode === "plan" ? PLAN_SYSTEM : "") + (existsSync(join(s.work, "film.json")) ? FILM_MANNER : "");
-        const reply = await this.askPatiently(s, () => this.model({ model: s.model, paid: s.paid, rented: s.rented, placement: s.placement, system, messages: this.history(s), ...(webSearch ? { webSearch } : {}), ...(TOOL_CALLING ? { tools: AGENT_TOOLS } : {}) }), aborted);
+        const reply = await this.askPatiently(s, () => this.model({ model: s.model, paid: s.paid, rented: s.rented, placement: s.placement, system, messages: this.history(s), ...(webSearch ? { webSearch } : {}), ...(TOOL_CALLING ? { tools: AGENT_TOOLS } : {}), signal: s.stop.signal }), aborted);
         if (!reply) return await this.finish(s, "stopped");
         s.used.credits += Number(reply.cost ?? 0);
         const calls = (reply.toolCalls ?? []).slice(0, MAX_CALLS);
@@ -2993,18 +2998,19 @@ export class ProjectManager {
             if (s.stop.signal.aborted) return await this.finish(s, "stopped");
             results.push(`<result action="${action.action}">\n${maskSecrets(result).slice(0, memoryOf(s).result)}\n</result>`);
           }
+          if (reply.cutOff) results.push(`(BitPull, not the person) After these, another action was cut off. ${CUT_NOTE.replace("Nothing was done.", "That one was not done.")}`);
           s.messages.push({ role: "user", content: (await this.together(s, results)) || "<result>\n(no action was run)\n</result>" });
           continue;
         }
         const parsed = parseAction(reply.content);
-        s.messages.push({ role: "assistant", content: reply.content.slice(0, memoryOf(s).result) });
-        if (!parsed.action && looksCut(reply.content)) {
+        s.messages.push({ role: "assistant", content: reply.content.slice(0, memoryOf(s).result) || (reply.cutOff ? "(cut off)" : "") });
+        if (!parsed.action && (reply.cutOff || looksCut(reply.content))) {
           // Cut by the length limit, not a wrong answer: asked again in smaller pieces.
           if ((s.cutReplies = (s.cutReplies || 0) + 1) >= CUT_REPLIES) {
             this.event(s, { kind: "error", code: "cut_reply", text: reply.content.slice(-500) });
             return await this.finish(s, "error");
           }
-          s.messages.push({ role: "user", content: `Your reply was cut off by the length limit before the action was complete. Nothing was done. Make the change in smaller steps: several edit_file actions with shorter "find" and "replace", or write_file with the first part of the file and then append_file with the rest, a part at a time.` });
+          s.messages.push({ role: "user", content: CUT_NOTE });
           this.event(s, { kind: "notice", code: "cut_retry" });
           continue;
         }
@@ -3766,9 +3772,15 @@ export class ProjectManager {
   /** A model that sees images describes the picture for the agent's model. */
   private async describe(s: Session, base64: string, prompt = SCREENSHOT_PROMPT): Promise<string> {
     if (s.paid) {
-      const r = await this.ctx.client.aiChat({ model: s.model, messages: [{ role: "user", content: prompt, images: [base64] }], maxTokens: 1024 });
-      s.used.credits += Number(r.cost ?? 0);
-      return r.content;
+      // A model that thinks first spent a short limit before its first word: five answers out of six were empty, and paid
+      // (2026-12-25). More room, once more with much more, and an empty answer is said, never passed on as a description.
+      for (const maxTokens of [6000, 20_000]) {
+        const r = await this.ctx.client.aiChat({ model: s.model, messages: [{ role: "user", content: prompt, images: [base64] }], maxTokens }, s.stop.signal);
+        s.used.credits += Number(r.cost ?? 0);
+        if (r.content.trim()) return r.content;
+        if (!r.cutOff) break;
+      }
+      throw new ToolError("the model gave an empty answer: do not ask again with other words, go on with what you know");
     }
     const r = (await useOpenModel(this.ctx, { task: "vision", prompt, fileBytes: [Buffer.from(base64, "base64")], placement: s.placement })) as { content?: string; text?: string; cost?: number };
     s.used.credits += Number(r.cost ?? 0);

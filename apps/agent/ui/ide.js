@@ -4044,6 +4044,8 @@
       if (e.n < cursor) continue;
       cursor = e.n + 1;
       if (!layoutState.agentOpen && !PHONE) $("toggle-agent").classList.add("news");
+      // "Trying again in 10 seconds" is true only until the next thing happens: one line, never a list of old ones.
+      log.querySelector(":scope > .waiting-model")?.remove();
       // Pieces of output of the same command go into one block: thousands of small blocks slow the page.
       const last = log.lastElementChild?.classList.contains("steps") ? log.lastElementChild.lastElementChild.lastElementChild : log.lastElementChild;
       if (e.kind === "output" && last && last.classList.contains("output") && last.textContent.length < 200000) last.textContent += e.text;
@@ -4062,8 +4064,8 @@
     log.scrollTop = log.scrollHeight;
     drawWorktree(session);
     drawTodos(v.todos || []);
-    const shownFor = session.id;
-    if (session.folder) filmOpen(session.folder).then((film) => { if (session && session.id === shownFor) $("agent").classList.toggle("film", film); });
+    $("agent").classList.toggle("film", !!session.film);
+    if (!STATUS_BUSY.has(v.status)) log.querySelector(":scope > .waiting-model")?.remove();
     renderStatusModel();
     clear($("agent-status")).append(el("span", { text: `${t(`pj.status.${v.status}`)}  ·  ${t("pj.used", { steps: v.used.steps, minutes: v.used.minutes, credits: Math.round(v.used.credits * 100) / 100 })}` }),
       el("span", { class: "limits", text: `  ·  ${t("ide.limits.short", { steps: v.limits.steps, minutes: v.limits.minutes, credits: v.limits.credits || "—" })}` }));
@@ -4114,36 +4116,33 @@
   }
   /** In a video, the picture the agent looks at is shown, not its path. The last one of each scene is enough. */
   async function filmPicture(log, path) {
-    if (!/\.(png|jpe?g|webp)$/i.test(path) || !session) return;
+    if (!/\.(png|jpe?g|webp)$/i.test(path) || !session?.film) return;
     const slot = el("div", { class: "ev film-pic" });
     slot.dataset.path = path;
     log.append(slot);
     const mine = session.id;
-    if (!(await filmOpen(session.folder)) || !session || session.id !== mine) return slot.remove();
     for (const old of log.querySelectorAll(".film-pic")) if (old !== slot && old.dataset.path === path) old.remove();
     const full = /^([\\/]|[A-Za-z]:)/.test(path) ? path : `${session.folder}/${path}`;
     const blob = await fetch(`/api/video/file?path=${encodeURIComponent(full)}`, { headers: { "x-bitpull-token": BP.token } }).then((r) => (r.ok ? r.blob() : null), () => null);
-    if (!blob) return slot.remove();
+    if (!blob || !session || session.id !== mine) return slot.remove();
     const url = URL.createObjectURL(blob);
     slot.append(el("img", { src: url, alt: "", onload: () => { URL.revokeObjectURL(url); if (log.scrollHeight - log.scrollTop - log.clientHeight < 700) log.scrollTop = log.scrollHeight; } }));
   }
-  /** Whether a project is a video's (asked once for each). */
-  const films = new Map();
-  const filmOpen = (f) => { if (!films.has(f)) films.set(f, api("/api/video/live", { folder: f }).then(() => true, () => { films.delete(f); return false; })); return films.get(f); };
   function eventNode(e) {
     if (e.kind === "user") {
       // A restore point: back to how the project was just before this message.
       const back = el("button", { type: "button", class: "ib restore", text: "↺", "data-tip": "tip.ide.restore", onclick: (ev) => { ev.stopPropagation(); restoreBefore(e.n); } });
       // A request BitPull wrote for a video: its first line, with the instructions for the AI folded under it.
       const film = /^Make the video "[^\n]*make-film skill/.test(e.text || "") && e.text.indexOf("\n");
-      if (film > 0) return el("div", { class: "ev user" }, el("details", {}, el("summary", { text: e.text.slice(0, film) }), el("span", { text: e.text.slice(film).trim() })), PHONE ? "" : back);
+      if (film > 0) return el("div", { class: "ev user" }, el("details", {}, el("summary", { text: /^Make the video "(.+?)" in this folder/.exec(e.text)?.[1] ?? e.text.slice(0, film) }), el("span", { text: e.text.slice(film).trim() })), PHONE ? "" : back);
       return el("div", { class: "ev user" }, el("span", { text: e.text }), PHONE ? "" : back);
     }
-    if (e.kind === "assistant") return el("div", { class: "ev", text: e.text });
+    // **Bold** as the models write it; the rest stays plain text.
+    if (e.kind === "assistant") return el("div", { class: "ev" }, ...String(e.text || "").split(/\*\*([^*\n]+)\*\*/).map((x, i) => (i % 2 ? el("strong", { text: x }) : x)));
     if (e.kind === "output") return el("div", { class: "ev output", text: e.text });
     // The step into the project's folder, at the start of every command, only hides the command.
     if (e.kind === "action" && e.action === "run") return el("div", { class: "ev action" }, icon("terminal"), el("span", { title: e.text, text: `${t("pj.act.run")} ${String(e.text || "").replace(/^cd\s+("[^"]*"|'[^']*'|\S+)\s*&&\s*/, "")}` }));
-    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { text: e.action === "app" ? t(`act.${e.text}`) : `${t(`pj.act.${e.action}`)} ${e.path || e.text || ""}` }));
+    if (e.kind === "action") return el("div", { class: "ev action" }, icon(e.action === "run" || e.action === "serve" ? "terminal" : e.action === "search" || e.action === "find_code" ? "search" : e.action === "look" || e.action === "screenshot" ? "eye" : e.action === "click" || e.action === "type" || e.action === "scroll" ? "pointer" : "files"), el("span", { title: e.path || "", text: e.action === "app" ? t(`act.${e.text}`) : `${t(`pj.act.${e.action}`)} ${(e.action === "view_image" ? String(e.path || "").split(/[\\/]/).pop() : e.path) || e.text || ""}` }));
     if (e.kind === "preview") return el("div", { class: "ev action" }, icon("browser"), el("a", { href: "#", text: `${t("pj.act.preview")} ${e.text || e.url}`, onclick: (ev) => { ev.preventDefault(); previewShow(true); previewLoad(e.url, e.text); } }));
     if (e.kind === "image") return el("div", { class: "ev action shot" }, el("div", { class: "row" }, icon("eye"), el("span", { text: `${t("pj.act.screenshot")} ${e.text || ""}` })), e.image ? el("img", { src: e.image, alt: "", onclick: (ev) => ev.currentTarget.classList.toggle("big") }) : el("span"));
     if (e.kind === "error") return el("div", { class: "ev error", text: `${explain(e.code)}${e.text ? `\n${e.text}` : ""}` });
@@ -4151,7 +4150,7 @@
     const key = `pj.note.${e.code}`;
     // A service the AI needs and the person has not connected yet: one click opens it in Connectors.
     if (e.code === "connector_needed") return el("div", { class: "ev notice" }, el("span", { text: `${t(key, { code: e.text })} ` }), el("button", { type: "button", class: "primary small", "data-tip": "tip.conn.chat", text: t("conn.chat.connect", { name: e.text }), onclick: () => openConnector(e.action, e.text) }));
-    return el("div", { class: "ev notice", text: t(key, { code: e.text }) });
+    return el("div", { class: `ev notice${e.code === "model_wait" ? " waiting-model" : ""}`, text: t(key, { code: e.text }) });
   }
   async function restoreBefore(n) {
     if (!session) return;
