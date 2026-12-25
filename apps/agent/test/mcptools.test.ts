@@ -29,6 +29,8 @@ const OLD_TOOLS = [
       "bitpull_use_machine",
       // Models without refusals (1.68.0).
       "bitpull_lab_unfilter_places", "bitpull_lab_unfilter", "bitpull_lab_stop",
+      // The engines of the open models (1.79.0).
+      "bitpull_lab_watch", "bitpull_engines", "bitpull_engine_update",
       // BitPull Stretch, and the models on the disk (1.75.0).
       "bitpull_models_stored", "bitpull_models_remove", "bitpull_stretch_models", "bitpull_stretch_start", "bitpull_stretch_stop", "bitpull_stretch_lend",
 ];

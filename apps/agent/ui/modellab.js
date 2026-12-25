@@ -29,6 +29,7 @@
         <div class="row"><input id="lab-q" type="search" maxlength="100" placeholder="${esc(t("lab.get.placeholder"))}" data-tip="tip.lab.search"><button id="lab-search" data-tip="tip.lab.search">${esc(t("lab.get.search"))}</button></div>
         <div id="lab-results"></div>
         <div id="lab-files"></div>
+        <div id="lab-engine"></div>
       </section>
       <section class="lab-sec" id="lab-train" hidden></section>
       <section class="lab-sec" id="lab-stretch">
@@ -126,18 +127,54 @@
       } catch (err) { $("lab-results").innerHTML = `<p class="msg error">${esc(say(err))}</p>`; }
     }
 
+    // Ollama: its version, its automatic updates, the models waited for (2026-12-25).
+    async function updateEngine(b) {
+      b.disabled = true;
+      try {
+        const r = await api("/api/engines/update", {});
+        msg(t(r.state === "none" ? "lab.engine.none" : "lab.engine.started", { version: r.version || "" }));
+      } catch (err) {
+        // The person's own Ollama: its page opens, and they update it.
+        if (/lab_ollama_theirs/.test(String((err && err.message) || err))) await api("/api/open", { url: "https://ollama.com/download" }).catch(() => undefined);
+        msg(say(err), true);
+      }
+      b.disabled = false;
+    }
+    async function engine() {
+      let r;
+      try { r = await api("/api/engines"); } catch { return; }
+      const o = r.ollama;
+      $("lab-engine").innerHTML = `${o.version ? `<p class="hint">${esc(t(o.update ? "lab.engine.new" : "lab.engine.now", { version: o.version, newest: o.newest || "" }))}${o.update ? ` <button class="secondary" data-engine-update data-tip="tip.lab.engine.update">${esc(t("lab.engine.update"))}</button>` : ""}</p>` : ""}
+        ${o.ours ? `<label class="check"><input type="checkbox" id="lab-engine-auto" ${o.auto ? "checked" : ""} data-tip="tip.lab.engine.auto"><span>${esc(t("lab.engine.auto"))}</span></label>` : ""}
+        ${r.watched.length ? `<p class="hint">${esc(t("lab.watch.list"))}</p><ul class="lab-list">${r.watched.map((w) => `<li><button class="link" data-watched="${esc(w.repo)}" data-tip="tip.lab.pick">${esc(w.repo)}</button> <span class="hint">${esc(t(w.ready ? "lab.watch.yes" : "lab.watch.no"))}</span></li>`).join("")}</ul>` : ""}`;
+      $("lab-engine").querySelector("[data-engine-update]")?.addEventListener("click", (e) => updateEngine(e.target));
+      $("lab-engine").querySelector("#lab-engine-auto")?.addEventListener("change", async (e) => { const on = e.target.checked; try { await api("/api/engines/auto", { on }); } catch (err) { e.target.checked = !on; msg(say(err), true); } });
+      for (const b of $("lab-engine").querySelectorAll("[data-watched]")) b.addEventListener("click", () => files(b.dataset.watched));
+    }
+
     async function files(repo) {
       $("lab-files").innerHTML = `<p class="hint">${esc(t("lab.searching"))}</p>`;
       try {
         const r = await api("/api/lab/files", { repo });
-        $("lab-files").innerHTML = `<div class="card"><b>${esc(repo)}</b> <span class="hint">${esc(r.license || t("lab.license.unknown"))} · ${esc(r.lendable ? t("lab.lendable") : t("lab.notlendable"))}${r.trainBase ? ` · ${esc(t("lab.trainbase", { base: r.trainBase }))}` : ` · ${esc(t("lab.notrainbase"))}`}</span>
+        const fit = r.fit || { me: "unknown", group: "unknown" };
+        // Said before the download: it starts here, after updating Ollama, or in no version yet.
+        const bad = fit.me === "update" || fit.me === "unsupported";
+        const fitLine = fit.me === "unknown" ? "" : `<p class="${bad ? "missing" : "hint"}">${esc(t(`lab.fit.${fit.me}`, { arch: fit.arch, version: fit.newest || "" }))}${fit.group === "unsupported" && fit.me !== "unsupported" ? ` ${esc(t("lab.fit.group.no"))}` : ""}${fit.me === "update" ? ` <button class="secondary" data-engine-update data-tip="tip.lab.engine.update">${esc(t("lab.engine.update"))}</button>` : ""}${fit.me === "unsupported" ? ` <button class="secondary" data-watch data-tip="tip.lab.watch">${esc(t(r.watched ? "lab.watch.off" : "lab.watch.on"))}</button>` : ""}</p>`;
+        $("lab-files").innerHTML = `<div class="card"><b>${esc(repo)}</b> <span class="hint">${esc(r.license || t("lab.license.unknown"))} · ${esc(r.lendable ? t("lab.lendable") : t("lab.notlendable"))}${r.trainBase ? ` · ${esc(t("lab.trainbase", { base: r.trainBase }))}` : ` · ${esc(t("lab.notrainbase"))}`}</span>${fitLine}
           <table class="lab-versions"><tbody>${r.files.map((f) => `<tr><td>${esc(f.quant || f.file)}</td><td>${esc(gb(f.bytes))}</td><td class="lab-actions"><button class="secondary" data-get="${esc(f.file)}" data-scope="me" data-tip="tip.lab.get.me">${esc(t("lab.get.me"))}</button> <button class="secondary" data-get="${esc(f.file)}" data-scope="group" data-tip="tip.lab.get.group">${esc(t("lab.get.group"))}</button></td></tr>`).join("") || `<tr><td>${esc(t("lab.nofiles"))}</td></tr>`}</tbody></table></div>`;
+        $("lab-files").querySelector("[data-engine-update]")?.addEventListener("click", (e) => updateEngine(e.target));
+        $("lab-files").querySelector("[data-watch]")?.addEventListener("click", async (e) => {
+          e.target.disabled = true;
+          try { await api("/api/lab/watch", { repo, on: !r.watched }); msg(t(r.watched ? "lab.watch.off.ok" : "lab.watch.on.ok")); files(repo); engine(); } catch (err) { msg(say(err), true); e.target.disabled = false; }
+        });
         for (const b of $("lab-files").querySelectorAll("[data-get]")) b.addEventListener("click", async () => {
           // No licence stated: said, and confirmed by the person.
           if (!r.license && !confirm(t("lab.license.none.confirm", { repo }))) return;
+          const wont = b.dataset.get.endsWith(".gguf") && (b.dataset.scope === "group" ? fit.group === "unsupported" : bad);
+          if (wont && !confirm(t("lab.fit.anyway", { repo }))) return;
           b.disabled = true;
           try {
-            await api("/api/lab/download", { repo, file: b.dataset.get, scope: b.dataset.scope, accept: !r.license });
+            await api("/api/lab/download", { repo, file: b.dataset.get, scope: b.dataset.scope, accept: !r.license, force: wont });
             msg(t(b.dataset.scope === "group" ? "lab.get.group.ok" : "lab.get.me.ok"));
             draw();
           } catch (err) { msg(say(err), true); b.disabled = false; }
@@ -306,9 +343,10 @@
     $("lab-search").addEventListener("click", search);
     $("lab-q").addEventListener("keydown", (e) => { if (e.key === "Enter") search(); });
     draw();
+    engine();
     stretch();
     stored();
-    return { refresh: () => { stretch(); stored(); return draw(); } };
+    return { refresh: () => { engine(); stretch(); stored(); return draw(); } };
   }
 
   window.BitPullModelLab = { mount };

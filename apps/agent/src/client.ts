@@ -125,6 +125,8 @@ export interface Capacity {
   /** What this computer gives its colleagues now, or why not (the office's power, 2026-12-17). */
   office?: { cpus: number; memoryMb: number; communityContainers?: boolean; platforms?: Capacity["platforms"] };
   officeWhy?: string;
+  /** This computer's system ("darwin-arm64"): said by apps that take a group's engine from its order (2026-12-25). */
+  system?: string;
   /** Questions answered at once, said by a company's computer (2026-12-17). */
   slots?: number;
   /** Group models whose files are complete here (2026-12-11). */

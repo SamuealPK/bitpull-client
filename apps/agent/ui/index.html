@@ -1477,6 +1477,8 @@ function explain(err) {
   if (/group_needs_update: /.test(m)) return t("mygroup.err.update.who", { names: m.replace(/^.*group_needs_update:\s*/, "") });
   if (/group_needs_update/.test(m)) return t("mygroup.err.update");
   if (/custom_model_not_found/.test(m)) return t("mygroup.err.custom");
+  if (/group_model_not_supported/.test(m)) return t("mygroup.err.arch");
+  { const en = /\blab_engine_(unsupported|update)\b/.exec(m); if (en) return t(`lab.err.lab_engine_${en[1]}`); }
   if (/group_custom_private/.test(m)) return t("mygroup.err.private");
   if (/group_needs_plan/.test(m)) return t("mygroup.err.plan");
   if (/group_hours_used/.test(m)) return t("mygroup.err.hours");

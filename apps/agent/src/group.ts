@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { readToolCalls, type ToolDef } from "./aitasks.js";
 import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, statSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile, utimes } from "node:fs/promises";
 import { noteSpeed } from "./modelspeed.js";
 import { request } from "node:http";
 import net from "node:net";
@@ -35,6 +35,8 @@ export interface GroupOrder {
   custom?: GroupModel;
   /** A separate relay server, with a ticket for each tunnel. */
   tunnel?: { url: string; tickets: Record<string, string> };
+  /** The llama.cpp build every computer of the group runs, chosen by the server (2026-12-25); absent: the older apps' one. */
+  engine?: GroupEngine;
   /** "Ready by" for the morning warm-up (2026-12-11). */
   ready?: GroupReady;
   /** Network cards of the group's other computers on this network, to wake before "ready by". */
@@ -214,10 +216,9 @@ const run = (cmd: string, args: string[]) =>
     c.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`${cmd} failed (${code})`))));
   });
 
-/** The engine, installed once in ~/.bitpull/runtimes. No administrator rights needed. */
 /**
- * The llama.cpp build to use (2026-12-11): the one the server names, so security fixes arrive without a new app and
- * every computer of a group runs the same build; the build inside the app when the server cannot be asked.
+ * The build of a group whose order names none, because one of its computers has an older app: the one the server gives
+ * those apps, or the one inside the app when it cannot be asked.
  */
 export async function currentEngine(coordinatorUrl?: string, fetchFn: typeof fetch = fetch): Promise<GroupEngine> {
   const fallback = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES };
@@ -231,34 +232,88 @@ export async function currentEngine(coordinatorUrl?: string, fetchFn: typeof fet
   }
 }
 
-/** Older builds left in ~/.bitpull/runtimes after a new one is installed are removed (both CPU and graphics variants). */
-async function dropOldEngines(build: string) {
+/** Builds given to something in this app since it started: they may be running, so they are never removed. */
+const inUse = new Set<string>();
+const OLD_MS = 30 * 86_400_000;
+/**
+ * Builds nobody has asked for in a month are removed. Never the others: groups, BitPull Stretch and CLM can each be
+ * running their own (until 2026-12-25 installing one removed all the rest, even one that was running).
+ */
+export async function dropOldEngines(now = Date.now()) {
   const root = join(bitpullHome(), "runtimes");
   for (const e of await readdir(root, { withFileTypes: true }).catch(() => [])) {
-    const m = /^llama-(b\d+)(-vulkan)?$/.exec(e.name);
-    if (e.isDirectory() && m && m[1] !== build) await rm(join(root, e.name), { recursive: true, force: true }).catch(() => {});
+    const m = /^llama-(b\d+)(-vulkan)?(\.new)?$/.exec(e.name);
+    if (!e.isDirectory() || !m || inUse.has(m[1]!)) continue;
+    const used = (await stat(join(root, e.name)).catch(() => null))?.mtimeMs ?? now;
+    if (now - used > OLD_MS) await rm(join(root, e.name), { recursive: true, force: true }).catch(() => {});
   }
 }
 
-export async function ensureEngine(onProgress: (percent: number) => void, gpu = false, engine: GroupEngine = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES }): Promise<string> {
-  const asset = groupEngineAsset(platform(), arch(), gpu, engine) ?? groupEngineAsset(platform(), arch(), gpu);
-  const dir = engineDir(gpu, asset?.build);
-  if (await findExe(dir, exeName("llama-server"))) return dir;
-  if (!asset) throw new Error("Group models are not available on this computer.");
-  await rm(dir, { recursive: true, force: true });
-  await mkdir(dir, { recursive: true });
-  const archive = join(dir, asset.file);
-  await downloadVerified(asset.url, archive, asset.sha256, onProgress);
-  // bsdtar (macOS, Windows 10+) and GNU tar unpack .tar.gz; bsdtar also unpacks .zip on Windows.
-  await run("tar", ["-xf", archive, "-C", dir]);
-  await rm(archive, { force: true });
-  for (const name of ["llama-server", "ggml-rpc-server"]) {
-    const exe = await findExe(dir, exeName(name));
-    if (!exe) throw new Error(`${name} is missing from the engine`);
-    if (platform() !== "win32") await chmod(exe, 0o755);
+/** The options BitPull gives the engine: a build that lost one of them would only fail later, with a model loaded. */
+const SERVER_OPTIONS = ["--rpc", "--tensor-split", "--api-key", "--device", "--fit-target", "--load-mode"];
+const RPC_OPTIONS = ["--host", "--port", "--cache", "--device"];
+
+/** Starts both programs of a new build only to read their help: they run on this computer and know BitPull's options. */
+async function tryEngine(dir: string, build: string) {
+  for (const [name, options] of [["llama-server", SERVER_OPTIONS], ["ggml-rpc-server", RPC_OPTIONS]] as const) {
+    const exe = (await findExe(dir, exeName(name)))!;
+    const env = { ...process.env, LD_LIBRARY_PATH: dirname(exe), DYLD_LIBRARY_PATH: dirname(exe) };
+    const out = await new Promise<string | null>((resolve) =>
+      execFile(exe, ["--help"], { cwd: dirname(exe), env, windowsHide: true, timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => resolve(err ? null : `${stdout}\n${stderr}`)));
+    const missing = out === null ? "does not start" : options.filter((o) => !new RegExp(`${o}(?![\\w-])`).test(out)).join(" ");
+    if (missing) throw new Error(`engine_unusable: ${build} ${name} ${missing}`);
   }
-  if (asset) await dropOldEngines(asset.build);
-  return dir;
+}
+
+const installing = new Map<string, Promise<string>>();
+/**
+ * The folder of an engine build, installed if it is not here. A new one is unpacked and tried beside the others, and
+ * takes its name only when it works: a download cut halfway never looks like an engine.
+ */
+export async function ensureEngine(onProgress: (percent: number) => void, gpu = false, engine: GroupEngine = { build: GROUP_ENGINE_BUILD, files: ENGINE_FILES }): Promise<string> {
+  const asset = groupEngineAsset(platform(), arch(), gpu, engine);
+  // Never another build in its place: the computers of a group must all run the same one.
+  if (!asset) throw new Error(engine.build === GROUP_ENGINE_BUILD ? "Group models are not available on this computer." : `engine_unusable: ${engine.build} has no file for this computer`);
+  const dir = engineDir(gpu, asset.build);
+  inUse.add(asset.build);
+  const running = installing.get(dir);
+  if (running) return running;
+  const work = (async () => {
+    if (await findExe(dir, exeName("llama-server"))) {
+      const now = new Date();
+      await utimes(dir, now, now).catch(() => undefined);
+      return dir;
+    }
+    const fresh = `${dir}.new`;
+    await rm(fresh, { recursive: true, force: true });
+    await mkdir(fresh, { recursive: true });
+    try {
+      const archive = join(fresh, asset.file);
+      await downloadVerified(asset.url, archive, asset.sha256, onProgress);
+      // bsdtar (macOS, Windows 10+) and GNU tar unpack .tar.gz; bsdtar also unpacks .zip on Windows.
+      await run("tar", ["-xf", archive, "-C", fresh]);
+      await rm(archive, { force: true });
+      for (const name of ["llama-server", "ggml-rpc-server"]) {
+        const exe = await findExe(fresh, exeName(name));
+        if (!exe) throw new Error(asset.build === GROUP_ENGINE_BUILD ? `${name} is missing from the engine` : `engine_unusable: ${asset.build} has no ${name}`);
+        if (platform() !== "win32") await chmod(exe, 0o755);
+      }
+      if (asset.build !== GROUP_ENGINE_BUILD) await tryEngine(fresh, asset.build);
+      await rm(dir, { recursive: true, force: true });
+      await rename(fresh, dir);
+    } catch (err) {
+      await rm(fresh, { recursive: true, force: true }).catch(() => undefined);
+      throw err;
+    }
+    await dropOldEngines();
+    return dir;
+  })();
+  installing.set(dir, work);
+  try {
+    return await work;
+  } finally {
+    installing.delete(dir);
+  }
 }
 
 /** A chosen model comes only from Hugging Face and always with its fingerprints, whoever says otherwise. */
@@ -600,6 +655,8 @@ export class GroupManager {
     return [...this.running.values()].map((r) => r.order.model);
   }
 
+  /** The build each group was last asked to run. */
+  private builds = new Map<string, string>();
   /** Last day each group's computers were woken, and the "ready by" already given to the system (warm-up). */
   private wokenOn = new Map<string, string>();
   private scheduled = "";
@@ -637,6 +694,15 @@ export class GroupManager {
       }
     }
     for (const o of wanted) {
+      // Another build for this group: its computers all change together, and what failed with the old one is forgotten.
+      const build = o.engine?.build ?? "";
+      if ((this.builds.get(o.id) ?? build) !== build) {
+        this.running.get(o.id)?.stop();
+        this.running.delete(o.id);
+        this.failures.delete(o.id);
+        this.failedAt.delete(o.id);
+      }
+      this.builds.set(o.id, build);
       if (this.running.has(o.id)) continue;
       if ((this.failures.get(o.id) ?? 0) >= MAX_FAILURES) continue;
       if (Date.now() - (this.failedAt.get(o.id) ?? 0) < (this.options.retryMs ?? RETRY_MS)) continue;
@@ -680,7 +746,7 @@ export class GroupManager {
       const { program, modelFile } = this.options;
       // With a graphics card on Windows or Linux, the build that uses it (2026-12-07; before, the processor only).
       const gpu = !program && (await wantsGpuEngine());
-      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`), gpu, await currentEngine(config.coordinatorUrl));
+      const dir = program ? "" : await ensureEngine((p) => this.set(o.id, "installing", `${p}%`), gpu, o.engine ?? (await currentEngine(config.coordinatorUrl)));
       if (!alive()) return;
       const engine = async (name: "llama-server" | "ggml-rpc-server") => program?.(name) ?? { exe: (await findExe(dir, exeName(name)))!, args: [] as string[] };
       // This computer's part of the model, in GB: on the card when it fits there, otherwise in memory.

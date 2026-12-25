@@ -2,7 +2,7 @@ import { downloadFile, placeIn, uploadFile, type JobFileRef } from "./jobfiles.j
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
-import { cpus, platform, tmpdir, totalmem } from "node:os";
+import { arch, cpus, platform, tmpdir, totalmem } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { decryptJson, encryptJson, GPU_CLASSES_VERSION, gpuCovers, gpuRank, isShareable, normalizeRepoPath, openJobKey, resultCommitment } from "@bitpull/core";
@@ -236,6 +236,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
   return {
     cpus: Math.min(rules.maxCpus, cpus().length),
     memoryMb,
+    system: `${platform()}-${arch()}`,
     memoryLimitedBy,
     ...(dockerMb ? { dockerMb } : {}),
     // No limit unless the person set one: what the disk can spare above the 5 GB that always stay free.

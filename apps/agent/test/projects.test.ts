@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { bitpullHome } from "../src/config.js";
 import { startControlServer } from "../src/control.js";
 import { autoLimits, commandRisk, diffText, isSecretPath, looksCut, parseAction, type ProjectOptions } from "../src/projects.js";
@@ -786,10 +786,21 @@ describe("the agent's browser (the person's own, through the extension)", () => 
   });
 });
 
+/** A folder outside the projects that is not in /tmp (on Linux tmpdir() is /tmp, where the agent is never asked). */
+const outsideMade: string[] = [];
+function outsideFolder(name: string): string {
+  const base = join(process.cwd(), "node_modules", ".cache");
+  mkdirSync(base, { recursive: true });
+  const folder = realpathSync(mkdtempSync(join(base, name)));
+  outsideMade.push(folder);
+  return folder;
+}
+afterAll(() => { for (const f of outsideMade) rmSync(f, { recursive: true, force: true }); });
+
 describe("one agent, several projects", () => {
   it("writes in an authorised project by full path, and asks once or always for a folder outside", async () => {
     const other = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-other-")));
-    const outside = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-outside-")));
+    const outside = outsideFolder("bitpull-outside-");
     const p = await start([write(join(other, "x.txt"), "in other"), write(join(outside, "y.txt"), "outside"), write(join(outside, "z.txt"), "again"), JSON.stringify({ action: "projects" })], { folders: [other] });
     const id = await p.open("edits");
     await p.say(id);
@@ -806,7 +817,7 @@ describe("one agent, several projects", () => {
   });
 
   it("'Always' adds the folder to the person's projects", async () => {
-    const outside = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-always-")));
+    const outside = outsideFolder("bitpull-always-");
     const p = await start([write(join(outside, "a.txt"), "kept")]);
     const id = await p.open("edits");
     await p.say(id);

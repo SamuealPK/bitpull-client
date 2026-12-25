@@ -4,10 +4,11 @@ import { rm } from "node:fs/promises";
 import { arch, platform, totalmem } from "node:os";
 import { isStretchModel, MIN_LEND_SPEED, STRETCH_MODELS, stretchModel, stretchPlan, stretchSuggestion, type StretchMachine, type StretchPlan } from "@bitpull/core";
 import type { ToolDef } from "./aitasks.js";
-import { askEngine, cachedGroupModels, currentEngine, ensureEngine, ensureModel, exeName, findExe, freePort, groupFileOf, startEngine, stopLeftovers, streamEngine, wantsGpuEngine } from "./group.js";
+import { askEngine, cachedGroupModels, ensureEngine, ensureModel, exeName, findExe, freePort, groupFileOf, startEngine, stopLeftovers, streamEngine, wantsGpuEngine } from "./group.js";
 import { machineInfo } from "./hardware.js";
 import { modelSpeeds, noteSpeed, usualSpeed } from "./modelspeed.js";
 import { ToolError, type AgentContext } from "./tools.js";
+import { enginesNow, newestBuild } from "./engines.js";
 
 /**
  * BitPull Stretch: an open model larger than this computer's graphics card, on this computer alone (packages/core
@@ -118,13 +119,24 @@ export class StretchManager {
     return this.now;
   }
 
+  /** The newest engine that passed the try; one that does not run on this computer leaves its place to the app's own. */
+  private async install(onProgress: (p: number) => void) {
+    const gpu = await wantsGpuEngine();
+    try {
+      return await ensureEngine(onProgress, gpu, newestBuild(await enginesNow(this.ctx.config.coordinatorUrl)));
+    } catch (err) {
+      if (!/^engine_unusable/.test((err as Error).message)) throw err;
+      return ensureEngine(onProgress, gpu);
+    }
+  }
+
   private async run(id: string, plan: StretchPlan, stopped: AbortSignal) {
     const model = stretchModel(id)!;
     const say = (state: StretchState["state"], detail?: string) => !stopped.aborted && this.set({ model: id, state, ...(detail ? { detail } : {}) });
     const { program, modelFile } = this.options;
     say("installing");
     await stopLeftovers("stretch").catch(() => undefined);
-    const dir = program ? "" : await ensureEngine((p) => say("installing", `${p}%`), await wantsGpuEngine(), await currentEngine(this.ctx.config.coordinatorUrl));
+    const dir = program ? "" : await this.install((p) => say("installing", `${p}%`));
     stopped.throwIfAborted();
     say("downloading");
     const file = modelFile ?? (await ensureModel(model, (p) => say("downloading", `${p}%`), this.ctx.config.modelFolders, undefined, stopped));

@@ -58,6 +58,8 @@ export interface AgentContext {
   capacity?: () => Promise<import("./client.js").Capacity | null>;
   /** Groups of this person's computers running one model, while the app runs. */
   groups?: GroupManager;
+  /** Whether this computer is working on someone's job now. */
+  jobRunning?: () => boolean;
   /** BitPull Stretch: large models on this computer alone. */
   stretch?: import("./stretch.js").StretchManager;
   /** How long a question waits for a group that is about to be ready. */

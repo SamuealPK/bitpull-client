@@ -163,6 +163,8 @@ export interface Config {
   updateLater?: string | null;
   /** The desktop app installs new versions by itself when BitPull is not in use (default true; main.rs reads it too). */
   autoUpdate?: boolean;
+  /** The Ollama that BitPull installed updates itself when no model is in use (default true, 2026-12-25). */
+  engineAutoUpdate?: boolean;
   /** The version of the desktop app that ran last, and the one just installed, until the person has read the notice. */
   seenVersion?: string;
   updatedTo?: string | null;

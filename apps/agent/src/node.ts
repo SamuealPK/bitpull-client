@@ -2,7 +2,7 @@ import { refreshTeamRules } from "./teammemory.js";
 import { tryEevee, warmBlenderGpu } from "./blenderlocal.js";
 import { checkWindow } from "./lendwindow.js";
 import { appVersion } from "./updatenote.js";
-import { managedOllama, managedOllamaExe } from "./ollama.js";
+import { managedOllama, managedOllamaExe, recoverOllama } from "./ollama.js";
 import { officialOllama } from "./setup.js";
 import { companySlots, followCompany } from "./company.js";
 import { officeNow, officeOffer } from "./office.js";
@@ -77,11 +77,13 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
   };
 
   ctx.home = home;
+  ctx.jobRunning = () => !!status.worker.currentJob;
   // The image/speech/music engine, if the user installed it from the dashboard.
   void lemonade.start().catch(() => false);
   // The Ollama BitPull put in ~/.bitpull (Tab completion), when no other Ollama answers.
   // How many questions this computer answers at once when it lends (hardware.ts), for Ollama and for the worker.
   const slots = process.env.VITEST ? Promise.resolve(1) : machineInfo().then(inferenceSlots, () => 1);
+  await recoverOllama();
   if (managedOllamaExe() && !officialOllama()) void slots.then((n) => managedOllama.start(ctx.config.ollamaUrl, n)).catch(() => false);
   const sandbox = async () => (ctx.config.lending.containers ? (await selectSandbox(ctx.config.lending.sandbox)).sandbox : null);
   // Progress reaches the other computers within seconds, not at the next regular heartbeat.
@@ -209,6 +211,12 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     };
     setTimeout(() => void skillsTick(), 20_000).unref();
     setInterval(() => void skillsTick(), 12 * 3600_000).unref();
+  }
+  // Ollama kept up to date and the models the person waits for (enginetick.ts, 2026-12-25).
+  if (!process.env.VITEST) {
+    const engineTick = () => import("./enginetick.js").then((e) => e.engineTick(ctx)).catch(() => undefined);
+    setTimeout(() => void engineTick(), 5 * 60_000).unref();
+    setInterval(() => void engineTick(), 30 * 60_000).unref();
   }
   const timer = setInterval(tick, opts.heartbeatMs ?? 30_000);
   // Windows, once per app version: Docker gets the memory jobs need before this computer takes any (2026-12-08).

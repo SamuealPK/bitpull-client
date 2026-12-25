@@ -4,6 +4,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { bitpullHome } from "./config.js";
+import { modelFit } from "./engines.js";
 import { downloadVerified } from "./group.js";
 import { neededWeightFile, type JobWeights } from "./jobweights.js";
 import { ToolError, type AgentContext } from "./tools.js";
@@ -182,7 +183,10 @@ export async function modelFiles(repo: string, http: typeof fetch = fetch) {
   const st = (tree as { path: string; size?: number; lfs?: { oid?: string; size?: number } }[]).filter((f) => neededWeightFile(f.path, true));
   const stBytes = st.filter((f) => f.path.endsWith(".safetensors")).reduce((n, f) => n + (f.lfs?.size ?? f.size ?? 0), 0);
   if (mlxHere() && stBytes > 0) files.push({ file: SAFETENSORS, bytes: stBytes, sha256: null, quant: "MLX" });
-  return { repo, license, lendable: lendable(license), gated, trainBase: base && /^[\w.-]+\/[\w.-]+$/.test(base) ? base : null, files };
+  const a = (info as { gguf?: { architecture?: unknown } }).gguf?.architecture;
+  // What the engine must be able to read (engines.ts); Hugging Face reads it in the file.
+  const arch = typeof a === "string" && a.length <= 60 ? a : null;
+  return { repo, arch, license, lendable: lendable(license), gated, trainBase: base && /^[\w.-]+\/[\w.-]+$/.test(base) ? base : null, files };
 }
 /** The "file" that means the whole safetensors model, run with MLX on Apple silicon (2026-12-12). */
 export const SAFETENSORS = "(safetensors for MLX)";
@@ -210,7 +214,7 @@ export const say = (t: LabTask, line: string) => {
  * Downloads a GGUF model for the person (Ollama pulls it from Hugging Face) and makes it the first version of a model
  * in the Models tab. For a group, the group's own start (custom Hugging Face model) downloads it on the group's computers.
  */
-export async function downloadModel(o: { ollamaUrl: string; repo: string; file: string; name?: string; scope?: "me" | "group"; accept?: boolean }, http: typeof fetch = fetch) {
+export async function downloadModel(o: { ollamaUrl: string; repo: string; file: string; name?: string; scope?: "me" | "group"; accept?: boolean; coordinatorUrl?: string; /** Downloads it even if no engine here reads it. */ force?: boolean }, http: typeof fetch = fetch) {
   const info = await modelFiles(o.repo, http);
   const f = info.files.find((x) => x.file === o.file);
   if (!f) throw new ToolError("lab_file_not_found");
@@ -218,6 +222,12 @@ export async function downloadModel(o: { ollamaUrl: string; repo: string; file: 
   if (!info.license && !o.accept) throw new ToolError("lab_license_confirm");
   if (info.gated && !(await hfToken())) throw new ToolError("lab_needs_hf_token");
   if (info.gated && (o.scope ?? "me") === "group") throw new ToolError("lab_gated_group");
+  // Said before several GB, not after (2026-12-25). What cannot be told never stops anyone.
+  if (!o.force && o.file !== SAFETENSORS && info.arch) {
+    const fit = await modelFit(info.arch, o, http).catch(() => null);
+    if ((o.scope ?? "me") === "group" ? fit?.group === "unsupported" : fit?.me === "unsupported") throw new ToolError(`lab_engine_unsupported: ${info.arch}`);
+    if ((o.scope ?? "me") === "me" && fit?.me === "update") throw new ToolError(`lab_engine_update: ${fit.newest}`);
+  }
   const list = await labModels();
   const name = slugName(o.name || o.repo.split("/")[1]!.replace(/-gguf$/i, ""));
   if (list.some((m) => slugName(m.name) === name)) throw new ToolError("lab_name_taken");

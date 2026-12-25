@@ -823,6 +823,13 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       const model = String(b.model ?? "");
       const runtime = catalogModel(model)?.runtime;
       if (runtime === "clm") return (await import("./setup.js")).pullClm();
+      // A model of Hugging Face that this Ollama cannot start is said before downloading it (2026-12-25).
+      const repo = /^(?:hf\.co|huggingface\.co)\/([\w.-]+\/[\w.-]+)(?::|$)/.exec(model)?.[1];
+      if (repo && b.force !== true) {
+        const fit = await (async () => (await import("./engines.js")).modelFit((await (await import("./modellab.js")).modelFiles(repo)).arch, ctx.config))().catch(() => null);
+        if (fit?.me === "unsupported") throw new ToolError(`lab_engine_unsupported: ${fit.arch}`);
+        if (fit?.me === "update") throw new ToolError(`lab_engine_update: ${fit.newest}`);
+      }
       return runtime === "lemonade" ? pullLemonadeModel(model) : pullModel(ctx.config.ollamaUrl, model);
     },
     /** Opens a web page in the computer's default browser (the desktop window cannot open new windows). */
@@ -1768,8 +1775,25 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { lend: ctx.config.stretchLend };
     },
     "POST /api/lab/search": async (b) => ({ models: await (await import("./modellab.js")).searchModels(String(b.q ?? "").slice(0, 100)) }),
-    "POST /api/lab/files": async (b) => (await import("./modellab.js")).modelFiles(String(b.repo ?? "")),
-    "POST /api/lab/download": async (b) => (await import("./modellab.js")).downloadModel({ ollamaUrl: ctx.config.ollamaUrl, repo: String(b.repo ?? ""), file: String(b.file ?? ""), name: typeof b.name === "string" ? b.name : undefined, scope: b.scope === "group" ? "group" : "me", accept: b.accept === true }),
+    "POST /api/lab/files": async (b) => {
+      const r = await (await import("./modellab.js")).modelFiles(String(b.repo ?? ""));
+      const e = await import("./engines.js");
+      return { ...r, fit: await e.modelFit(r.arch, ctx.config), watched: (await e.watched()).some((w) => w.repo === r.repo) };
+    },
+    // The engines that run open models (2026-12-25): versions, whether Ollama updates itself, models waited for.
+    "GET /api/engines": async () => (await import("./enginetick.js")).enginesStatus(ctx),
+    "POST /api/engines/auto": async (b) => {
+      ctx.config.engineAutoUpdate = z.object({ on: z.boolean() }).strict().parse(b).on;
+      await ctx.save();
+      return { auto: ctx.config.engineAutoUpdate };
+    },
+    "POST /api/engines/update": async () => (await import("./enginetick.js")).updateNow(ctx),
+    "POST /api/lab/watch": async (b) => {
+      const q = z.object({ repo: z.string().min(3).max(200), on: z.boolean() }).strict().parse(b);
+      const e = await import("./engines.js");
+      return { watched: await e.watchModel(q.repo, q.on ? (await (await import("./modellab.js")).modelFiles(q.repo)).arch : null, q.on) };
+    },
+    "POST /api/lab/download": async (b) => (await import("./modellab.js")).downloadModel({ ollamaUrl: ctx.config.ollamaUrl, repo: String(b.repo ?? ""), file: String(b.file ?? ""), name: typeof b.name === "string" ? b.name : undefined, scope: b.scope === "group" ? "group" : "me", accept: b.accept === true, force: b.force === true, coordinatorUrl: ctx.config.coordinatorUrl }),
     "POST /api/lab/train": async (b) => {
       const lab = await import("./modellab.js");
       // The data: a file on this computer (assistants) or the rows the page read from the file the person picked.
