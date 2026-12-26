@@ -87,6 +87,8 @@ for name, path, ch, mode in (("add", args["add"], 3, "ADD"), ("sub", args["sub"]
     m.frame_final_duration = n
     m.blend_type = mode
 s.render.resolution_x, s.render.resolution_y = int(w), int(h)
+# The pictures already have their look (AgX): once more on top of it made the finished video grey (2026-12-25).
+s.view_settings.view_transform = "Standard"
 s.render.resolution_percentage = 100
 s.render.fps = max(1, int(round(fps)))
 s.render.fps_base = s.render.fps / fps if fps else 1
@@ -109,6 +111,7 @@ const FRAMES = `
 import bpy, json, os, sys
 args = json.loads(sys.argv[sys.argv.index("--") + 1])
 s = bpy.context.scene
+s.view_settings.view_transform = "Standard"
 if hasattr(s.render.image_settings, "media_type"):
     s.render.image_settings.media_type = "IMAGE"
 s.render.image_settings.file_format = "PNG"

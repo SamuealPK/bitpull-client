@@ -1,3 +1,4 @@
+import { STUDIO_TOOLS, studioSpends, TAKE_AS } from "./filmstudio.js";
 import { REFERENCE_ROLES, SOUND_ROLES } from "./films.js";
 import { RENDER_PLACES } from "./farrender.js";
 import { ToolError } from "./tools.js";
@@ -392,7 +393,7 @@ export const APP_ACTIONS: AppAction[] = [
         title: z.string().min(1).max(80),
         brief: z.string().min(1).max(8000).describe("What happens, in the person's words"),
         references: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(REFERENCE_ROLES), note: z.string().max(500).optional() })).max(20).optional(),
-        sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(["music", "voice", "sound"]), startSec: z.number().min(0).max(3600).optional(), volume: z.number().min(0).max(2).optional(), note: z.string().max(500).optional() })).max(20).optional(),
+        sounds: z.array(z.object({ mediaId: z.string().max(40), role: z.enum(SOUND_ROLES), startSec: z.number().min(0).max(3600).optional(), volume: z.number().min(0).max(2).optional(), note: z.string().max(500).optional() })).max(20).optional(),
         seconds: z.number().min(1).max(3600).optional(),
         quality: z.enum(["draft", "hd", "full-hd", "4k"]).optional().describe("Sets the short side: draft 480, hd 720, full-hd 1080, 4k 2160 (about four times the rendering work of full-hd)"),
         fps: z.union([z.literal(24), z.literal(30), z.literal(60)]).optional().describe("Frames per second: 24 (default, cinema), 30, or 60 (smooth motion, twice the frames of 30)"),
@@ -624,20 +625,24 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "video_realistic",
     mcp: "bitpull_video_realistic",
-    description: "\"Make it realistic\": once the Blender video is rendered, an AI makes the same scenes photorealistic, following the render's camera and movements; the sound (voices, music) and the cuts stay exactly as they are, and the Blender video stays beside it. First call with quote: true: the paid models of BitPull Studio (from 1.73.0) with their price as a range (low usually, credits at most, for all the scenes; follows: true keeps every movement best), and the open model Wan VACE (model \"open\") with the places where it can run (mine: this computer's NVIDIA card, network, kaggle: free; rented: bought credits). With Studio each scene is looked at beside its render before it is kept and made again once if it still looks 3D, the framing or movement changed, people differ or faces or hands are wrong; it never goes over the price. shots makes only some scenes, also one at a time: scenes already made realistic are sent as references, so the people look the same. Tell the person the price and ask before starting. stop: true stops it; what is ready stays.",
+    description: "\"Make it realistic\": once the Blender video is rendered, an AI makes the same scenes photorealistic, following the render's camera and movements; the film's voices and music and the cuts stay as they are; the model also makes the sounds of each scene (sound: true or false; when left out: yes if the film has no effects of its own), kept as tracks to change with video_mix, and the Blender video stays beside it. First call with quote: true: the paid models of BitPull Studio (from 1.73.0) with their price as a range (low usually, credits at most, for all the scenes; only models that follow every movement), and the open model Wan VACE (model \"open\") with the places where it can run (mine: this computer's NVIDIA card, network, kaggle: free; rented: bought credits). With Studio each scene is looked at beside its render before it is kept and made again once if it still looks 3D, the framing or movement changed, people differ or faces or hands are wrong; it never goes over the price. shots makes only some scenes, also one at a time: scenes already made realistic are sent as references, so the people look the same. Tell the person the price and ask before starting. stop: true stops it; what is ready stays. At the end look at it and measure its sound with video_check, and put right what is wrong with video_mix, video_audio or video_studio_tool.",
     level: "change",
-    input: z.object({ folder: z.string().min(1).max(4000), quote: z.boolean().optional(), stop: z.boolean().optional(), model: z.string().max(120).optional(), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional() }).strict(),
-    exposes: (a) => !(a as { quote?: boolean; stop?: boolean }).quote && !(a as { stop?: boolean }).stop,
-    routes: ["POST /api/video/realistic", "POST /api/video/realistic/choices", "POST /api/video/realistic/stop"],
+    input: z.object({ folder: z.string().min(1).max(4000), quote: z.boolean().optional(), stop: z.boolean().optional(), model: z.string().max(120).optional(), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional(), sound: z.boolean().optional() }).strict(),
+    // On this computer's own graphics card it costs nothing and nothing leaves it.
+    exposes: (a) => { const x = a as { quote?: boolean; stop?: boolean; model?: string; place?: string }; return !x.quote && !x.stop && !(x.model === "open" && x.place === "mine"); },
+    describe: async (a: { folder: string; quote?: boolean; stop?: boolean; model?: string; shots?: string[] }, call) => (a.quote || a.stop || !a.model || a.model === "open" ? null : credits(((await call("POST /api/video/realistic/price", { folder: a.folder, model: a.model, shots: a.shots })) as { credits?: number }).credits)),
+    routes: ["POST /api/video/realistic/price", "POST /api/video/realistic", "POST /api/video/realistic/choices", "POST /api/video/realistic/stop"],
     run: ({ quote, stop, ...a }, call) => (quote ? call("POST /api/video/realistic/choices", { folder: a.folder }) : stop ? call("POST /api/video/realistic/stop", { folder: a.folder }) : call("POST /api/video/realistic", a)),
   },
   {
     name: "video_audio",
     mcp: "bitpull_video_audio",
-    description: "The video's sound with BitPull Studio (from 1.73.0), separately from the pictures: with only folder, the film's sounds (index, role voice/music/sound, start, words, replaced). A voice made again: kind voice, index, text (the words), voice (a Studio voice: system name, bp:<id> of BitPull or my:<id> of the person's cloned voice), language, emotion, speed. Music or a sound effect added: kind music or sound, prompt, seconds, startSec, volume. voices: true (with language) lists the voices to choose from. Always quote: true first, tell the person the price, then call again with maxCredits. The old voice is kept: undo: true with index puts it back (free); remove: true with index takes a sound away. After a new voice, the answer lists scenes already made realistic whose lips followed the old one (redo): make them again with video_realistic and shots.",
+    description: "The video's sound with BitPull Studio (from 1.73.0), separately from the pictures: with only folder, the film's sounds (index, role voice/music/sound, start, words, replaced). A voice made again: kind voice, index, text (the words), voice (a Studio voice: system name, bp:<id> of BitPull or my:<id> of the person's cloned voice), language, emotion, speed. Music, a sound effect or an ambience (rain, traffic: repeated under the whole video) added: kind music, sound or ambience, prompt, seconds, startSec, volume. voices: true (with language) lists the voices to choose from. Always quote: true first, tell the person the price, then call again with maxCredits. The old voice is kept: undo: true with index puts it back (free); remove: true with index takes a sound away. After a new voice, the answer lists scenes already made realistic whose lips followed the old one (redo): make them again with video_realistic and shots.",
     level: "change",
-    input: z.object({ folder: z.string().min(1).max(4000), voices: z.boolean().optional(), quote: z.boolean().optional(), undo: z.boolean().optional(), remove: z.boolean().optional(), kind: z.enum(["voice", "music", "sound"]).optional(), index: z.number().int().min(0).max(999).optional(), text: z.string().max(5000).optional(), voice: z.string().max(120).optional(), language: z.string().max(10).optional(), emotion: z.string().max(30).optional(), speed: z.number().min(0.5).max(2).optional(), prompt: z.string().max(2000).optional(), seconds: z.number().min(1).max(300).optional(), startSec: z.number().min(0).max(36_000).optional(), volume: z.number().min(0).max(4).optional(), maxCredits: z.number().positive().optional() }).strict(),
-    exposes: (a) => !(a as { quote?: boolean }).quote && !!(a as { kind?: string; undo?: boolean; remove?: boolean }).kind,
+    input: z.object({ folder: z.string().min(1).max(4000), voices: z.boolean().optional(), quote: z.boolean().optional(), undo: z.boolean().optional(), remove: z.boolean().optional(), kind: z.enum(["voice", "music", "sound", "ambience"]).optional(), index: z.number().int().min(0).max(999).optional(), text: z.string().max(5000).optional(), voice: z.string().max(120).optional(), language: z.string().max(10).optional(), emotion: z.string().max(30).optional(), speed: z.number().min(0.5).max(2).optional(), prompt: z.string().max(2000).optional(), seconds: z.number().min(1).max(300).optional(), startSec: z.number().min(0).max(36_000).optional(), volume: z.number().min(0).max(4).optional(), maxCredits: z.number().positive().optional() }).strict(),
+    // Only what is paid: putting a sound back or taking it away is free and can be undone.
+    exposes: (a) => { const x = a as { quote?: boolean; kind?: string; undo?: boolean; remove?: boolean }; return !x.quote && !x.undo && !x.remove && !!x.kind; },
+    describe: async (a: { quote?: boolean; undo?: boolean; remove?: boolean; kind?: string; maxCredits?: number }) => (a.kind && !a.quote && !a.undo && !a.remove ? credits(a.maxCredits) : null),
     routes: ["POST /api/video/audio", "POST /api/video/audio/voices", "POST /api/video/audio/quote", "POST /api/video/audio/make", "POST /api/video/audio/undo", "POST /api/video/audio/remove"],
     run: ({ folder, voices, quote, undo, remove, maxCredits, ...a }, call) => {
       if (voices) return call("POST /api/video/audio/voices", { language: a.language });
@@ -646,6 +651,46 @@ export const APP_ACTIONS: AppAction[] = [
       if (!a.kind) return call("POST /api/video/audio", { folder });
       return quote ? call("POST /api/video/audio/quote", { folder, ask: a }) : call("POST /api/video/audio/make", { folder, ask: a, maxCredits });
     },
+  },
+  // ---- all of Studio for a video of this computer (filmstudio.ts, 2026-12-25) ----
+  {
+    name: "video_studio_tool",
+    mcp: "bitpull_video_studio_tool",
+    description: `Every tool of BitPull Studio, for a video in a folder of this computer: ${STUDIO_TOOLS.join(", ")}. arguments are the tool's own; pictures, videos and sounds may be files of the folder ("output/film.mp4"), sent by themselves. studio_models lists the models by task (video, image, lipsync, avatar, upscale, sound, music, speech, cutout, motion, swap, captions, reframe, transcribe); studio_voices the voices by language, sex and age; studio_quote gives the price, then studio_generate with maxCredits makes it; studio_edit joins clips with transitions, logo and texts; director_* plans and makes whole films; studio_inspect checks a file. What costs credits needs maxCredits and never costs more. Then studio_status, and video_studio_take puts the result in the film.`,
+    level: "change",
+    input: z.object({ folder: z.string().min(1).max(4000), tool: z.enum(STUDIO_TOOLS), arguments: z.record(z.string(), z.unknown()).optional(), maxCredits: z.number().positive().optional() }).strict(),
+    exposes: (a) => studioSpends(a as { tool?: string }),
+    routes: ["POST /api/video/studio/tool"],
+    describe: async (a: { maxCredits?: number; tool: string; arguments?: Record<string, unknown> }) => (studioSpends(a) ? credits(a.maxCredits) : null),
+    run: (a, call) => call("POST /api/video/studio/tool", a),
+  },
+  {
+    name: "video_studio_take",
+    mcp: "bitpull_video_studio_take",
+    description: "Puts what Studio made into the video, without new costs: id (a finished generation) or url (a film's link), and as: voice, music, sound or ambience (a track: startSec from the start of the video, or of scene shot, so it stays on its action when the cut changes; volume), reference (role) or scene (a clip: with shot it becomes that scene's realistic version, without it a new scene at the end). Then video_mix for fades and volumes, and make_video.",
+    level: "change",
+    input: z.object({ folder: z.string().min(1).max(4000), id: z.string().uuid().optional(), url: z.string().url().max(4000).optional(), as: z.enum(TAKE_AS), name: z.string().max(80).optional(), note: z.string().max(500).optional(), startSec: z.number().min(0).max(36_000).optional(), shot: z.string().max(40).optional(), title: z.string().max(80).optional(), volume: z.number().min(0).max(2).optional(), role: z.enum(REFERENCE_ROLES).optional() }).strict(),
+    routes: ["POST /api/video/studio/take"],
+    run: (a, call) => call("POST /api/video/studio/take", a),
+  },
+  {
+    name: "video_mix",
+    mcp: "bitpull_video_mix",
+    description: "The video's tracks, without making or paying anything again: a list of changes, each for one sound (index, from video_audio): role (voice, music, sound, ambience), startSec, shot (startSec counts from that scene and follows it; null: from the start of the video), volume (0 to 2), fadeIn and fadeOut (seconds), duck (lowered while a voice speaks; music and ambience do it by themselves), loop (repeated to the end), seconds (only its first ones; null: whole), remove. Then make_video.",
+    level: "change",
+    input: z.object({ folder: z.string().min(1).max(4000), changes: z.array(z.object({ index: z.number().int().min(0).max(999), role: z.enum(SOUND_ROLES).optional(), startSec: z.number().min(0).max(36_000).optional(), shot: z.string().max(40).nullable().optional(), volume: z.number().min(0).max(2).optional(), fadeIn: z.number().min(0).max(60).optional(), fadeOut: z.number().min(0).max(60).optional(), duck: z.boolean().optional(), loop: z.boolean().optional(), seconds: z.number().min(0.1).max(36_000).nullable().optional(), remove: z.boolean().optional() }).strict()).min(1).max(100) }).strict(),
+    routes: ["POST /api/video/mix"],
+    run: (a, call) => call("POST /api/video/mix", a),
+  },
+  {
+    name: "video_studio_library",
+    mcp: "bitpull_video_studio_library",
+    description: "One library with BitPull Studio in the browser, without credits: lists what the person made there (id, kind, name; mediaId when it is already on this computer; before for older ones). bring (an id, with n for its second or later file) puts one in this computer's media library, to use in any video; folder (a video's) or mediaId shows a finished video, with its scenes, montage and tracks (the person can change them there and they come back here), or a file of the library, in Studio in the browser. people: true lists the person's characters and canvas boards of Studio; character (an id) with folder puts that character's pictures in the video as references, with its voice's id to use for its lines; board (an id) lists what is on a board, and with n brings that picture or video here.",
+    level: "change",
+    input: z.object({ bring: z.string().uuid().optional(), n: z.number().int().min(0).max(5000).optional(), folder: z.string().max(4000).optional(), mediaId: z.string().max(40).optional(), before: z.string().max(40).optional(), people: z.boolean().optional(), character: z.string().uuid().optional(), board: z.string().uuid().optional() }).strict(),
+    routes: ["POST /api/video/studio/library", "POST /api/video/studio/bring", "POST /api/video/studio/share", "POST /api/video/studio/people", "POST /api/video/studio/board", "POST /api/video/studio/board/bring", "POST /api/video/studio/character"],
+    exposes: (a: { folder?: string; mediaId?: string; character?: string }) => !a.character && !!(a.folder || a.mediaId),
+    run: (a, call) => (a.people ? call("POST /api/video/studio/people", {}) : a.character ? call("POST /api/video/studio/character", { id: a.character, folder: a.folder }) : a.board ? (a.n === undefined ? call("POST /api/video/studio/board", { id: a.board }) : call("POST /api/video/studio/board/bring", { id: a.board, n: a.n })) : a.bring ? call("POST /api/video/studio/bring", { id: a.bring, ...(a.n !== undefined ? { n: a.n } : {}) }) : a.folder || a.mediaId ? call("POST /api/video/studio/share", { folder: a.folder, mediaId: a.mediaId }) : call("POST /api/video/studio/library", { before: a.before })),
   },
   // ---- BitPull Studio (2026-12-19): the paid models of the platform, no Blender needed ----
   {
@@ -1962,6 +2007,8 @@ export const NOT_FOR_AI: Record<string, string> = {
   "POST /api/relogin": "Logging in again is the person's own step, approved on the website.",
   "POST /api/docker/memory": "Raising Docker's memory restarts Docker Desktop: only after the person's click in the panel.",
   "POST /api/video/media/pc": "A file of the computer the person chose by hand from their phone; an AI adds files with media_add.",
+  "POST /api/video/studio/picture": "Small pictures for the Video page's own lists.",
+  "POST /api/video/studio/sync": "Whether files leave this computer by themselves is only the person's choice.",
   "POST /api/video/studio/estimate": "The Video page's own time estimate; an AI uses video_resources.",
   "GET /api/video/studio/prefs": "The person's remembered choice for the Video page.",
   "POST /api/video/studio/start": "Starting the Video page's AI is the person's click: it is an AI itself, paid in credits.",

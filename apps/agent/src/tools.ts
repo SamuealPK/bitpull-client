@@ -202,6 +202,7 @@ export function computersText(nodes: Awaited<ReturnType<typeof myNetwork>>): str
       n.inNetwork ? "in your network" : "NOT in your network (bitpull network add)",
       c ? `${c.cpus} cores, ${Math.round((c.memoryMb / 1024) * 10) / 10} GB lent` : n.online ? "lends nothing now" : "",
       c?.nativeBlender ? `Blender ${c.nativeBlender}` : "",
+      c?.nativeBlender ? (c.eevee ? "Eevee: yes" : "Eevee: not tried yet, or it does not work there") : "",
       c?.containers ? "containers" : "",
       c?.memoryLimitedBy === "docker" ? `memory limited by Docker (${Math.round(((c.dockerMb ?? 0) / 1024) * 10) / 10} GB): raise it in that computer's panel` : "",
       c && (c.containers || c.nativeBlender) && c.memoryMb < 2048 ? "too little memory for Blender renders (2 GB needed)" : "",

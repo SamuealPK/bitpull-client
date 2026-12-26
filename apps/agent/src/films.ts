@@ -18,7 +18,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { findBlender } from "./blenderlocal.js";
 import { authorisedFolder, bitpullHome, isInside } from "./config.js";
@@ -49,6 +49,8 @@ export interface MediaItem {
   note?: string;
   /** A voice made by BitPull: the text it reads, for subtitles (2026-12-11). */
   transcript?: string;
+  /** A result of BitPull Studio brought here: "<generation>/<file>" (studiosync.ts). */
+  studio?: string;
   added: string;
   /** Other ids of the same file: until 2026-12-16 each file added was written down twice, and videos may name either. */
   also?: string[];
@@ -57,7 +59,7 @@ export const sameMedia = (i: MediaItem, id: string) => i.id === id || !!i.also?.
 
 export const REFERENCE_ROLES = ["character", "setting", "style", "object", "logo", "motion", "other"] as const;
 export type ReferenceRole = (typeof REFERENCE_ROLES)[number];
-export const SOUND_ROLES = ["music", "voice", "sound"] as const;
+export const SOUND_ROLES = ["music", "voice", "sound", "ambience"] as const;
 export type SoundRole = (typeof SOUND_ROLES)[number];
 
 /** AIs often write a file's `path` (and their own words for the role) instead of the library's id: both count. */
@@ -70,6 +72,31 @@ export interface FilmReference {
   shot?: string;
 }
 
+/** A sound of the film. What it leaves out stays as before 1.80.0: at its volume, whole, no fades. */
+export interface FilmSound {
+  mediaId: string;
+  role: SoundRole;
+  startSec: number;
+  volume: number;
+  note?: string;
+  original?: string;
+  /** Tied to a moment of a scene: it moves with the scene when the cut changes (startSec is worked out from it). */
+  at?: { shot: string; sec: number };
+  /** Seconds to grow from and fall to silence. */
+  fadeIn?: number;
+  fadeOut?: number;
+  /** Lowered while a voice speaks; left out: yes for music and ambience, when the film has tracks of its own. */
+  duck?: boolean;
+  /** Repeated to the end of the video (rain, traffic). */
+  loop?: boolean;
+  /** Only its first seconds. */
+  seconds?: number;
+  /** Made with the scene by "Make it realistic": it takes the place of the one before when the scene is made again. */
+  made?: "realistic";
+  /** Its name in Studio's copy of this video (studiosync.ts): the same sound there and here, whatever its place. */
+  sid?: string;
+}
+
 export interface FilmFile {
   version: 1;
   title: string;
@@ -78,7 +105,7 @@ export interface FilmFile {
   /** Pictures and videos to follow; with `shot`, only for that scene (2026-12-16). */
   references: FilmReference[];
   /** With `original`: the voice made again with BitPull Studio (1.73.0), the first one kept to be put back. */
-  sounds: { mediaId: string; role: SoundRole; startSec: number; volume: number; note?: string; original?: string }[];
+  sounds: FilmSound[];
   /** Picture and length the person asked for. */
   format: { width: number; height: number; fps: number; seconds: number };
   /** Written by the AI as it builds the film (make-film skill): one Blender scene per shot. */
@@ -184,7 +211,7 @@ async function freeName(dir: string, wanted: string): Promise<string> {
  * Adds an image or a sound to the library, once, for every video: from a file on this computer (inside an authorised
  * folder, or chosen by the person in the app) or from the data the page read (a file dropped on it).
  */
-export async function addMedia(ctx: AgentContext, o: { name?: string; note?: string; path?: string; data?: string; fileName?: string; transcript?: string }, opts: { chosenByPerson?: boolean } = {}): Promise<MediaItem> {
+export async function addMedia(ctx: AgentContext, o: { name?: string; note?: string; path?: string; data?: string; fileName?: string; transcript?: string; studio?: string }, opts: { chosenByPerson?: boolean } = {}): Promise<MediaItem> {
   let source: string | null = null;
   let bytes: Buffer | null = null;
   let original = o.fileName ?? "";
@@ -209,7 +236,7 @@ export async function addMedia(ctx: AgentContext, o: { name?: string; note?: str
     const file = await freeName(dir, original);
     if (bytes) await writeFile(join(dir, file), bytes);
     else await copyFile(source!, join(dir, file));
-    const item: MediaItem = { id: randomUUID().slice(0, 8), name: (o.name ?? "").trim().slice(0, 80) || basename(file, extname(file)), kind, file, bytes: size, ...(o.note?.trim() ? { note: o.note.trim().slice(0, 500) } : {}), ...(o.transcript?.trim() ? { transcript: o.transcript.trim().slice(0, 20_000) } : {}), added: new Date().toISOString() };
+    const item: MediaItem = { id: randomUUID().slice(0, 8), name: (o.name ?? "").trim().slice(0, 80) || basename(file, extname(file)), kind, file, bytes: size, ...(o.note?.trim() ? { note: o.note.trim().slice(0, 500) } : {}), ...(o.transcript?.trim() ? { transcript: o.transcript.trim().slice(0, 20_000) } : {}), ...(o.studio ? { studio: o.studio } : {}), added: new Date().toISOString() };
     await saveMedia([...before, item]);
     return item;
   });
@@ -391,6 +418,26 @@ function checkMedia(library: MediaItem[], references: FilmFile["references"] = [
 }
 const cleanReferences = (r: FilmFile["references"]) => r.slice(0, 60).map((x): FilmReference => ({ ...(x.mediaId ? { mediaId: x.mediaId } : { path: x.path, ...(x.name ? { name: x.name } : {}) }), role: x.role, ...(x.note ? { note: x.note } : {}), ...(x.shot ? { shot: x.shot } : {}) }));
 const cleanSounds = (l: FilmFile["sounds"]) => l.slice(0, 400).map((s) => ({ ...s, startSec: Math.max(0, Number(s.startSec) || 0), volume: Math.min(2, Math.max(0, Number(s.volume ?? 1))) }));
+/** The page and the assistants send a sound's basic fields: what else it had (fades, its scene) stays. */
+const keepMix = (next: FilmFile["sounds"], old: FilmFile["sounds"]) => {
+  const left = [...old];
+  return next.map((s) => {
+    const i = left.findIndex((o) => o.mediaId === s.mediaId);
+    if (i < 0) return s;
+    const [o] = left.splice(i, 1);
+    const { at, ...rest } = o!;
+    return { ...rest, ...s, ...(at && s.at === undefined && s.startSec === o!.startSec ? { at } : {}) };
+  });
+};
+/** Sounds tied to a scene, put where the scene is now. */
+export async function syncSounds(folder: string): Promise<void> {
+  const film = await readFilm(folder);
+  if (!film.sounds.some((s) => s.at)) return;
+  const wins = await (await import("./realistic.js")).sceneWindows(folder, film);
+  await editFilm(folder, (f) => {
+    for (const s of f.sounds) if (s.at && wins[s.at.shot]) s.startSec = Math.max(0, Math.round((wins[s.at.shot]!.start + s.at.sec) * 1000) / 1000);
+  });
+}
 
 /**
  * The references and the sounds of one video, set by the person at any time (2026-12-16): the library keeps the files,
@@ -408,7 +455,7 @@ export async function setReferences(folder: string, o: { references?: FilmFile["
     const shots = new Set(film.shots.map((s) => s.id));
     if (references) film.references = cleanReferences(references.map((r) => (r.shot && !shots.has(r.shot) ? { ...r, shot: undefined } : r)));
     if (sounds) {
-      const next = [...film.sounds.filter((x) => !x.mediaId && !sounds.some((y) => library.some((i) => sameMedia(i, y.mediaId) && mediaPath(i) === (x as { path?: string }).path))), ...cleanSounds(sounds)];
+      const next = [...film.sounds.filter((x) => !x.mediaId && !sounds.some((y) => library.some((i) => sameMedia(i, y.mediaId) && mediaPath(i) === (x as { path?: string }).path))), ...keepMix(cleanSounds(sounds), film.sounds)];
       soundsChanged = JSON.stringify(next) !== JSON.stringify(film.sounds) && !!(film.video || film.videoRealistic);
       film.sounds = next;
     }
@@ -689,7 +736,8 @@ export async function renderFilm(ctx: AgentContext, folder: string, o: { shots?:
   const film = await readFilm(folder);
   const engine: Engine = o.engine ?? film.engine ?? "cycles";
   if (engine === "eevee" && o.placement && o.placement !== "mine") throw new ToolError("eevee_own_only: Eevee renders only on the person's own computers. Choose their computers, or Cycles.");
-  const chosen = film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id));
+  // A scene that is a clip of Studio has its frames and no Blender scene: there is nothing to render.
+  const chosen = film.shots.filter((s) => (o.shots?.length ? o.shots.includes(s.id) : existsSync(join(folder, s.file)) || !existsSync(shotFrames(folder, s.file))));
   if (!chosen.length) throw new ToolError("This video has no shots yet: ask the AI in Projects to build it first.");
   for (const s of chosen) if (!existsSync(join(folder, s.file))) throw new ToolError(`Shot ${s.id} has no Blender scene yet (${s.file}): ask the AI to build it.`);
   const before = await loadRun(folder);
@@ -1037,7 +1085,7 @@ export async function filmStatus(folder: string) {
 export async function filmStatusText(folder: string): Promise<string> {
   const st = await filmStatus(folder);
   const run = st.run;
-  if (!run) return [st.video ? `No render running. Video: ${st.video}` : "No render started yet.", await (await import("./realistic.js")).realisticText(folder)].filter(Boolean).join("\n");
+  if (!run) return [st.video ? `No render running. Video: ${st.video}` : `No render started yet: ${st.film.shots.length ? `${st.film.shots.length} scenes planned, ${st.film.shots.filter((s) => existsSync(join(folder, s.file))).length} of them built` : "no scene planned yet"}.`, await (await import("./realistic.js")).realisticText(folder)].filter(Boolean).join("\n");
   const lines = [`Render ${run.state}${run.error ? `: ${run.error}` : ""}`];
   run.shots.forEach((s, i) => {
     const parts = run.parts[i] ?? [];
@@ -1157,13 +1205,58 @@ for n, item in enumerate(args["shots"]):
     frame = start + len(files)
     prev = (strip, 0 if isinstance(item, str) else item.get("fade", 0))
 end = frame - 1
+tracks = []
 for i, snd in enumerate(args["sounds"]):
     start = 1 + int(round(snd["startSec"] * args["fps"]))
     if start > end:
         continue
-    a = seq.new_sound("sound%d" % i, snd["path"], 4 + i, start)
+    a = seq.new_sound("sound%d" % i, snd["path"], 4 + i % 120, start)
     a.volume = snd["volume"]
+    if snd.get("seconds"):
+        a.frame_final_duration = max(1, min(a.frame_final_duration, int(round(snd["seconds"] * args["fps"]))))
+    last = a.frame_final_end
+    tracks.append((a, snd, start, last if not snd.get("loop") else end + 1))
+    # Rain, traffic: one after the other to the end of the video.
+    n = 0
+    while snd.get("loop") and last <= end and a.frame_final_duration >= args["fps"] / 2 and n < 200:
+        b = seq.new_sound("sound%d_%d" % (i, n), snd["path"], 4 + (i + 1 + n) % 120, last)
+        b.volume = snd["volume"]
+        if snd.get("seconds"):
+            b.frame_final_duration = a.frame_final_duration
+        tracks.append((b, snd, start, end + 1))
+        last = b.frame_final_end
+        n += 1
+# The mix: fades, and music and ambience lowered while someone speaks. Only for the sounds that ask for it.
+voices = sorted((t[0].frame_final_start, t[0].frame_final_end) for t in tracks if t[1].get("role") == "voice")
+bpy.context.preferences.edit.keyframe_new_interpolation_type = "LINEAR"
+for a, snd, first, stop in tracks:
+    fin = int(round(snd.get("fadeIn", 0) * args["fps"]))
+    fout = int(round(snd.get("fadeOut", 0) * args["fps"]))
+    stop = min(stop, end + 1)
+    talk = voices if snd.get("duck") else []
+    if not (fin or fout or talk):
+        continue
+    ramp = max(1, args["fps"] // 4)
+    def level(f):
+        v = 1.0
+        if fin:
+            v = min(v, max(0.0, (f - first) / fin))
+        if fout:
+            v = min(v, max(0.0, (stop - 1 - f) / fout))
+        low = 1.0
+        for x, y in talk:
+            out_of = max(x - f, f - y, 0) / ramp
+            low = min(low, 0.3 + 0.7 * min(1.0, out_of))
+        return v * low
+    marks = {a.frame_final_start, a.frame_final_end - 1, first, first + fin, stop - 1 - fout, stop - 1}
+    for x, y in talk:
+        marks.update((x - ramp, x, y, y + ramp))
+    for f in sorted(m for m in marks if a.frame_final_start <= m <= min(a.frame_final_end, end + 1)):
+        a.volume = snd["volume"] * level(f)
+        a.keyframe_insert("volume", frame=f)
 s.render.resolution_x, s.render.resolution_y = args["width"], args["height"]
+# The pictures already have their look (AgX): once more on top of it made the finished video grey (2026-12-25).
+s.view_settings.view_transform = "Standard"
 s.render.resolution_percentage = 100
 s.render.fps = args["fps"]
 s.frame_start, s.frame_end = 1, end
@@ -1228,6 +1321,7 @@ export async function makeVideos(folder: string, o: { allowIncomplete?: boolean 
 }
 
 export async function makeVideo(folder: string, o: { allowIncomplete?: boolean; look?: "render" | "realistic" } = {}): Promise<string> {
+  await syncSounds(folder);
   const film = await readFilm(folder);
   const has = (s: { realistic?: string }) => !!s.realistic && existsSync(join(folder, s.realistic));
   const realistic = o.look !== "render" && film.shots.some(has);
@@ -1255,7 +1349,9 @@ export async function makeVideo(folder: string, o: { allowIncomplete?: boolean; 
   const sounds = [];
   for (const s of film.sounds) {
     const m = await mediaById(s.mediaId);
-    if (m) sounds.push({ path: mediaPath(m), startSec: s.startSec, volume: s.volume });
+    const own = film.sounds.some((x) => x.fadeIn || x.fadeOut || x.duck || x.loop || x.at || x.role === "ambience");
+    const duck = s.duck ?? (own && (s.role === "music" || s.role === "ambience"));
+    if (m) sounds.push({ path: mediaPath(m), role: s.role, startSec: s.startSec, volume: s.volume, fadeIn: s.fadeIn, fadeOut: s.fadeOut, seconds: s.seconds, duck, loop: s.loop });
   }
   // The AI's own soundtrack, if it made one (make-film skill): audio/mix.wav from the start.
   if (existsSync(join(folder, "audio", "mix.wav"))) sounds.push({ path: join(folder, "audio", "mix.wav"), startSec: 0, volume: 1 });
@@ -1293,7 +1389,8 @@ export async function videoResources(ctx: AgentContext, folder: string): Promise
   const { installedBlender } = await import("./blenderlocal.js");
   const { smallComputer } = await import("./memguard.js");
   const nodes = await myNetwork(ctx).catch(() => []);
-  const ready = nodes.filter((n) => n.online && n.inNetwork && n.capacity && (n.capacity.nativeBlender || n.capacity.containers) && n.capacity.memoryMb >= 2048);
+  const eevee = film.engine === "eevee";
+  const ready = nodes.filter((n) => n.online && n.inNetwork && n.capacity && (eevee ? n.capacity.eevee : n.capacity.nativeBlender || n.capacity.containers) && n.capacity.memoryMb >= 2048);
   const frames = Math.round(film.format.seconds * film.format.fps);
   const pixels = (film.format.width * film.format.height) / (854 * 480);
   // From the second video test: ~9 s a frame on an M2's graphics card, ~25 s on a Ryzen 7 laptop's processors, at
@@ -1305,7 +1402,7 @@ export async function videoResources(ctx: AgentContext, folder: string): Promise
   const blender = await installedBlender().catch(() => null);
   const lines = [
     `Video: ${film.format.width}×${film.format.height}, ${film.format.fps} fps, ${film.format.seconds} s = ${frames} frames.`,
-    `Your computers (${ready.length} can render now):`,
+    `Your computers (${ready.length} can render now${eevee ? " with Eevee, the quick engine chosen for this video" : ""}):`,
     ...computersText(nodes).map((l) => `  ${l}`),
     `This computer: ${blender ? `Blender ${blender.version}` : "no Blender (previews need it: install it from the app, Set up this computer)"}${smallComputer() ? ", 8 GB or less: previews and renders on the processors, one at a time" : ""}.`,
     ready.length
@@ -1333,7 +1430,32 @@ export async function checkVideo(folder: string): Promise<string> {
     lines.push(`Video: ${video} — ${f.seconds ?? "?"} s, ${f.width ?? "?"}×${f.height ?? "?"}, tracks: ${f.tracks.join(", ") || "none"}, ${Math.round(f.bytes / 1024 / 102.4) / 10} MB`);
     if (f.width && (f.width !== want.width || f.height !== want.height)) lines.push(`Size differs from film.json (${want.width}×${want.height}).`);
     if (f.seconds && Math.abs(f.seconds - want.seconds) > 1) lines.push(`Length differs from film.json (about ${want.seconds} s).`);
+    // The MP4 always has an audio track, also an empty one: only the film says whether something is heard (2026-12-25).
+    if (!film.sounds.length && !existsSync(join(folder, "audio", "mix.wav"))) lines.push("This video is silent: no sound was chosen or made. Say so to the person.");
+    // Scenes built again, but not rendered: the MP4 is still the one of before.
+    const at = (await stat(video)).mtimeMs;
+    const newer: string[] = [];
+    for (const s of film.shots) if ((await stat(join(folder, s.file)).then((x) => x.mtimeMs, () => 0)) > at) newer.push(s.id);
+    if (newer.length) lines.push(`This is the video of before: ${newer.join(", ")} changed after it was made. Render those scenes again.`);
     if (!f.tracks.includes("audio") && (film.sounds.length || existsSync(join(folder, "audio", "mix.wav")))) lines.push("No sound track, although the video has sounds: make it again with make_video.");
+  }
+  if (video && film.sounds.length) {
+    // Really heard, not only a track: measured scene by scene in the video people will get.
+    const { soundLevels } = await import("./videocheck.js");
+    const best = film.videoRealistic && existsSync(join(folder, film.videoRealistic)) ? join(folder, film.videoRealistic) : video;
+    let from = 0;
+    const parts: { id: string; at: [number, number] }[] = [];
+    for (const s of film.timeline?.length ? film.timeline.flatMap((t) => film.shots.find((x) => x.id === t.shot) ?? []) : film.shots) {
+      const n = (await readdir(shotFrames(folder, s.file)).catch(() => [])).filter((f) => f.startsWith("frame_")).length / film.format.fps || (s.seconds ?? 0);
+      if (n) parts.push({ id: s.id, at: [from, from + n] });
+      from += n;
+    }
+    const heard = parts.length ? await soundLevels(best, parts.map((p) => p.at)) : null;
+    if (heard) {
+      const quiet = parts.filter((_, i) => heard.parts[i]! < -60).map((p) => p.id);
+      lines.push(quiet.length === parts.length ? "Nothing is heard in the whole video, although it has sounds: check their volume and moment (video_mix), then make_video." : `Sound by scene: ${parts.map((p, i) => `${p.id} ${heard.parts[i]} dB`).join(", ")}.${quiet.length ? ` Silent: ${quiet.join(", ")}. Add an ambience or effects there, unless silence is wanted.` : ""}`);
+      if (heard.peak >= 0.999) lines.push("The sound is distorted at its loudest: lower the volumes (video_mix).");
+    }
   }
   const missing = await missingFrames(folder);
   if (missing.length) lines.push(`Missing frames: ${missing.join("; ")}.`);
@@ -1342,6 +1464,28 @@ export async function checkVideo(folder: string): Promise<string> {
   const sheet = await contactSheet(film.shots.map((s) => shotFrames(folder, s.file)), join(folder, "output", "contact-sheet.png"));
   lines.push(sheet ? `Contact sheet (9 frames across the shots, in order): ${sheet} — look at this one picture instead of single frames.` : "No contact sheet: no rendered frames, or no Blender on this computer.");
   return lines.join("\n");
+}
+
+export interface ReferencePicture { path: string; role: string; note?: string; shot?: string }
+/**
+ * The pictures a video follows, on this disk: what its previews are compared with (2026-12-25). With `shot`, the ones of
+ * that scene first, then those of the whole video; without, all of them.
+ */
+export async function referencePictures(folder: string, shot?: string): Promise<ReferencePicture[]> {
+  const film = await readFilm(folder);
+  const library = await listMedia();
+  const all = film.references
+    .filter((r) => r.role !== "motion")
+    .map((r) => { const m = r.mediaId ? library.find((i) => sameMedia(i, r.mediaId!)) : null; return { path: m ? mediaPath(m) : r.path ? resolve(folder, r.path) : "", role: r.role, ...(r.note ? { note: r.note } : {}), ...(r.shot ? { shot: r.shot } : {}) }; })
+    .filter((r) => /\.(png|jpe?g|webp|gif)$/i.test(r.path) && existsSync(r.path));
+  return shot ? [...all.filter((r) => r.shot === shot), ...all.filter((r) => !r.shot)] : all;
+}
+
+/** The scene a picture of the video shows, from its name (previews/s1.png, previews/s1_120.png); null: more than one, or none. */
+export function sceneOfPicture(path: string, shots: { id: string }[]): string | null {
+  const name = basename(path).replace(/\.\w+$/, "").toLowerCase();
+  const inside = path.replaceAll("\\", "/").toLowerCase();
+  return shots.map((x) => x.id).sort((a, b) => b.length - a.length).find((id) => { const k = id.toLowerCase(); return name === k || (name.startsWith(k) && /^[^a-z0-9]/.test(name.slice(k.length))) || inside.includes(`shots/${k}-render/`); }) ?? null;
 }
 
 /** A file of a video or of the library, for the page to show (only inside those two places, only pictures, sounds, videos). */

@@ -8,6 +8,7 @@ As a script:
     blender -b shots/s1.blend -t 4 -P src/bitpull_film/render.py -- preview 120 previews/s1_120.png [samples]
     blender -b shots/s1.blend -t 4 -P src/bitpull_film/render.py -- frames 57 60 [out_dir]
 """
+import json
 import os
 import sys
 import time
@@ -120,12 +121,70 @@ def setup_cycles(scene, quality='preview', device='auto', motion_blur=False, thr
             'ram_gb': round(total_ram_gb(), 1)}
 
 
-def preview_still(scene, out_png, samples=24, threads=4, frame=None, percent=100):
-    """Quick CPU still of one frame to out_png; the scene's render settings are restored after."""
+# The same steps as BitPull's own render (blenderlocal.ts, SET_ENGINE): a preview must look like the video.
+def bitpull_engine(s, wanted):
+    if wanted == "cycles":
+        s.render.engine = "CYCLES"
+        return
+    if wanted != "eevee":
+        return
+    for name in ("BLENDER_EEVEE", "BLENDER_EEVEE_NEXT"):
+        try:
+            s.render.engine = name
+            break
+        except TypeError:
+            continue
+    e = s.eevee
+    for key, value in (("taa_render_samples", 48), ("use_raytracing", True), ("use_shadows", True)):
+        try:
+            setattr(e, key, value)
+        except (AttributeError, TypeError):
+            pass
+    bitpull_free_lights(s)
+
+
+def bitpull_free_lights(s):
+    # A lamp is often a light inside its globe or on top of its pole. Cycles lets it out, because the light is wider than
+    # them; Eevee shuts it in and the street is black (seen on 2026-12-24). Those pieces stop making shadows, nothing else.
+    from mathutils import Vector
+    meshes = []
+    for o in s.objects:
+        if o.type == "MESH" and not o.hide_render:
+            c = [o.matrix_world @ Vector(b) for b in o.bound_box]
+            meshes.append((o, [min(v[i] for v in c) for i in range(3)], [max(v[i] for v in c) for i in range(3)]))
+    for l in s.objects:
+        if l.type != "LIGHT" or l.data.type not in {"POINT", "SPOT"}:
+            continue
+        at, wide = l.matrix_world.translation, 2 * l.data.shadow_soft_size
+        for o, lo, hi in meshes:
+            if all(lo[i] <= at[i] <= hi[i] for i in range(3)) and sorted(hi[i] - lo[i] for i in range(3))[1] <= wide:
+                o.visible_shadow = False
+
+
+def film_engine():
+    """The engine chosen for this video in film.json ('eevee' or 'cycles'); 'cycles' when it is not known."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(here, '..', '..', 'film.json'), encoding='utf-8') as f:
+            return 'eevee' if json.load(f).get('engine') == 'eevee' else 'cycles'
+    except (OSError, ValueError, AttributeError):
+        return 'cycles'
+
+
+def preview_still(scene, out_png, samples=24, threads=4, frame=None, percent=100, engine='auto'):
+    """Quick still of one frame to out_png, with the video's engine (Cycles: on the CPU); settings are restored after."""
+    if engine == 'auto':
+        engine = film_engine()
+    # Eevee needs a screen system on Linux: without one Blender would close.
+    if sys.platform.startswith('linux') and not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        engine = 'cycles'
     r, c = scene.render, scene.cycles
     saved = (r.engine, c.device, c.samples, r.threads_mode, r.threads, r.filepath,
              r.resolution_percentage, scene.frame_current)
+    shadows = [(o, o.visible_shadow) for o in scene.objects]
     r.engine = 'CYCLES'
+    if engine == 'eevee':
+        bitpull_engine(scene, 'eevee')
     c.device, c.samples = 'CPU', samples
     r.threads_mode, r.threads = 'FIXED', threads
     r.resolution_percentage = percent
@@ -137,6 +196,8 @@ def preview_still(scene, out_png, samples=24, threads=4, frame=None, percent=100
     print(f'[preview] frame {scene.frame_current} -> {out_png} in {time.time() - t:.1f}s', flush=True)
     (r.engine, c.device, c.samples, r.threads_mode, r.threads, r.filepath,
      r.resolution_percentage) = saved[:7]
+    for o, on in shadows:
+        o.visible_shadow = on
     scene.frame_set(saved[7])
     return out_png
 

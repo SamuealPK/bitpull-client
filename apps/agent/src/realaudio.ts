@@ -14,7 +14,7 @@ import { ToolError, type AgentContext } from "./tools.js";
 
 export type AudioAsk =
   | { kind: "voice"; index: number; text: string; voice: string; language?: string; emotion?: string; speed?: number; model?: string }
-  | { kind: "music" | "sound"; prompt: string; seconds: number; startSec: number; volume?: number; model?: string };
+  | { kind: "music" | "sound" | "ambience"; prompt: string; seconds: number; startSec: number; volume?: number; model?: string };
 
 const SPEECH = "elevenlabs-v4";
 const MUSIC = "elevenlabs-music";
@@ -24,9 +24,10 @@ const SOUND = "elevenlabs-sfx";
 export async function audioList(folder: string) {
   const film = await readFilm(folder);
   return {
+    shots: film.shots.map((s) => ({ id: s.id, title: s.title })),
     sounds: await Promise.all(film.sounds.map(async (s, index) => {
       const m = await mediaById(s.mediaId);
-      return { index, role: s.role, startSec: s.startSec, volume: s.volume, name: m?.name ?? s.mediaId, words: m?.transcript ?? s.note ?? null, replaced: !!s.original };
+      return { index, role: s.role, startSec: s.startSec, volume: s.volume, name: m?.name ?? s.mediaId, at: s.at ?? null, fadeIn: s.fadeIn ?? 0, fadeOut: s.fadeOut ?? 0, loop: !!s.loop, duck: s.duck ?? null, seconds: s.seconds ?? null, words: m?.transcript ?? s.note ?? null, replaced: !!s.original };
     })),
   };
 }
@@ -82,7 +83,7 @@ export async function audioMake(ctx: AgentContext, folder: string, a: AudioAsk &
       // The first voice is kept, to be put back.
       if (!s.original) s.original = s.mediaId;
       s.mediaId = media.id;
-    } else f.sounds.push({ mediaId: media.id, role: a.kind, startSec: Math.max(0, a.startSec), volume: a.volume ?? (a.kind === "music" ? 0.5 : 1), note: a.prompt.slice(0, 200) });
+    } else f.sounds.push({ mediaId: media.id, role: a.kind, startSec: Math.max(0, a.startSec), volume: a.volume ?? (a.kind === "music" ? 0.5 : a.kind === "ambience" ? 0.4 : 1), note: a.prompt.slice(0, 200), ...(a.kind === "ambience" ? { loop: true, fadeIn: 0.5, fadeOut: 1 } : {}) });
   });
   // Scenes already made realistic where this voice is heard: their lips followed the old one (made again on request).
   let redo: string[] = [];

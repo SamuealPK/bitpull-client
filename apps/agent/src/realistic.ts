@@ -10,7 +10,7 @@ import { bitpullHome } from "./config.js";
 import { collectFar, RENTED_CARD, startFar, stopFar, type FarHooks } from "./farrender.js";
 import { workAlive, workStamp } from "./livework.js";
 import { REALISTIC_SCRIPT } from "./farscripts.js";
-import { editFilm, filmStatus, makeVideo, mediaById, mediaPath, missingFrames, readFilm, shotFrames, type FilmFile } from "./films.js";
+import { addMedia, editFilm, filmStatus, makeVideo, mediaById, mediaPath, missingFrames, readFilm, shotFrames, syncSounds, type FilmFile } from "./films.js";
 import { ToolError, type AgentContext } from "./tools.js";
 
 const exec = promisify(execFile);
@@ -35,6 +35,8 @@ const DEPTH = "depth-anything/Depth-Anything-V2-Small-hf";
 export const PIP = ["diffusers==0.39.0", "imageio>=2.37", "av>=14", "ftfy", "accelerate", "sentencepiece", "protobuf"];
 
 export interface RealisticRun {
+  /** The model makes the scenes' sounds too. */
+  sound?: boolean;
   folder: string;
   state: "making" | "assembling" | "done" | "failed" | "stopped";
   /** The paid model's id, or "open". */
@@ -42,7 +44,7 @@ export interface RealisticRun {
   name: string;
   place?: OpenPlace;
   note?: string;
-  shots: { id: string; state: "waiting" | "making" | "done" | "failed"; job?: string; /** The job whose clip is already in the video's folder. */ got?: string; error?: string }[];
+  shots: { id: string; state: "waiting" | "making" | "done" | "failed"; /** What Studio is doing with it now. */ phase?: string; job?: string; /** The job whose clip is already in the video's folder. */ got?: string; error?: string; /** The model was asked for its sound: whether one came. */ sound?: boolean }[];
   spent: number;
   video?: string;
   error?: string;
@@ -52,6 +54,11 @@ export interface RealisticRun {
   /** The run on BitPull Studio (1.73.0): followed again after BitPull was closed, never asked twice. */
   remake?: string;
   startedAt: string;
+  /** The most the person agreed to for these scenes, and what the parts already over took. */
+  agreed?: number;
+  spentBefore?: number;
+  /** Seconds the last runs with this model took, when there were any. */
+  usual?: number;
   finishedAt?: string;
   pid?: number;
   boot?: number;
@@ -98,7 +105,7 @@ export async function realisticChoices(ctx: AgentContext, folder: string, machin
   const wins = ready ? await sceneWindows(folder, film) : {};
   const spoken = await Promise.all(scenes.map(async (s) => !!wins[s.id] && (await voicesIn(film, wins[s.id]!))));
   const options: Awaited<ReturnType<typeof ctx.client.remakeOptions>> = ready ? await ctx.client.remakeOptions({ scenes: scenes.map((s) => s.seconds), resolution: sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references: looks, voices: spoken }).catch(() => ({ models: [] })) : { models: [] };
-  return { ready, missing, scenes, paid: options.models, usable: options.usable ?? null, open: { name: "Wan 2.1 VACE", places: (await openPlaces(ctx, machine)).map((p) => (p.creditsPerHour ? { ...p, most: Math.ceil(p.creditsPerHour * (openHours(scenes.reduce((n, s) => n + s.seconds, 0)) + 0.4)) } : p)) } };
+  return { ready, missing, scenes, /** The sound stays the video's own: without any, it stays silent whatever the note asks. */ silent: !film.sounds.length, effects: film.sounds.some((s) => s.role === "sound" && s.made !== "realistic"), /** Only models that follow every movement (2026-12-26); how many seconds are paid and never seen, since a model makes at least a few. */ paid: options.models.filter((m) => m.follows).map((m) => ({ ...m, ...(m.lengths ? { unused: Math.round(m.lengths.reduce((n, l, i) => n + Math.max(0, l - (scenes[i]?.seconds ?? l)), 0) * 10) / 10 } : {}) })), usable: options.usable ?? null, open: { name: "Wan 2.1 VACE", places: (await openPlaces(ctx, machine)).map((p) => (p.creditsPerHour ? { ...p, most: Math.ceil(p.creditsPerHour * (openHours(scenes.reduce((n, s) => n + s.seconds, 0)) + 0.4)) } : p)) } };
 }
 
 async function openPlaces(ctx: AgentContext, machine: { hasNvidia: boolean; vramMb?: number; freeDiskBytes?: number | null }) {
@@ -201,6 +208,20 @@ export async function sceneClip(files: string[], out: string, fps: number, o: { 
   if (!existsSync(out)) throw new ToolError("realistic_clip_failed");
 }
 
+/** How long a clip lasts, read by Blender (no other program is needed). */
+export async function movieSeconds(movie: string): Promise<number> {
+  const out = `${movie}.json`;
+  await withBlender(`
+import bpy, json, sys
+a = json.loads(open(sys.argv[-1]).read())
+c = bpy.data.movieclips.load(a["movie"])
+json.dump({"seconds": c.frame_duration / max(c.fps, 1)}, open(a["out"], "w"))
+`, { movie, out });
+  const r = JSON.parse(await readFile(out, "utf8")) as { seconds: number };
+  await rm(out, { force: true });
+  return r.seconds;
+}
+
 /** The AI's clip becomes the scene's realistic frames: as many as the render's, at the video's size. */
 export async function fitClip(movie: string, out: string, o: { frames: number; fps: number; width: number; height: number }) {
   await rm(out, { recursive: true, force: true });
@@ -214,7 +235,9 @@ export async function fitClip(movie: string, out: string, o: { frames: number; f
 
 // Tried live on 2026-12-16: words about people made the open model add one. Only what the render shows.
 const LOOK = "Real live-action footage shot with a cinema camera: real materials and surfaces, natural light and shadows, natural motion, shallow depth of field, subtle film grain. Exactly the subjects, objects and background of the scene: nothing added, nothing removed, nothing replaced. No animation look, no subtitles.";
-const words = (film: FilmFile, shot: FilmFile["shots"][number], note: string | undefined) => [`This scene: ${shot.title}.`, note ?? "", `The whole video, for context: ${film.brief.slice(0, 1200)}`].filter(Boolean).join("\n");
+/** What the person wrote before starting, before anything else that may be cut for length (owner, 2026-12-26). */
+const wish = (note: string | undefined) => (note?.trim() ? `The person's own request, to follow first: ${note.trim()}` : "");
+const context = (film: FilmFile) => `The whole video, for context: ${film.brief.slice(0, 1200)}`;
 
 /** The pictures of the characters and of the style the person gave, as the AI's references. */
 /**
@@ -288,17 +311,25 @@ async function sceneVoice(film: FilmFile, shot: FilmFile["shots"][number], win: 
 }
 
 async function lookPictures(film: FilmFile) {
-  const out: { path: string; type: string }[] = [];
+  const out: { path: string; type: string; role: string; note?: string }[] = [];
   const { withLibraryIds } = await import("./films.js");
-  for (const r of (await withLibraryIds(film)).references.filter((x) => x.role === "character" || x.role === "style").slice(0, 4)) {
+  // The people first, then the objects, the style and the place (these two were left out until 2026-12-25). Never the logo.
+  const order = ["character", "object", "style", "setting"];
+  const wanted = (await withLibraryIds(film)).references.filter((x) => order.includes(x.role) && !x.shot).sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role));
+  for (const r of wanted) {
+    if (out.length >= 4) break;
     const m = r.mediaId ? await mediaById(r.mediaId) : null;
     const type = m?.kind === "image" ? ({ png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" } as Record<string, string>)[m.file.split(".").at(-1)!.toLowerCase()] : undefined;
-    if (m && type) out.push({ path: mediaPath(m), type });
+    if (m && type) out.push({ path: mediaPath(m), type, role: r.role, ...(r.note ? { note: r.note } : {}) });
   }
   return out;
 }
 
-export interface RealisticAsk {
+/** What each reference picture is for, in the order they are sent: a street is never taken for a person. */
+export const whatFor = (looks: { role: string; note?: string }[]) =>
+  looks.length ? `Reference pictures, in order: ${looks.map((l, i) => `${i + 1}, the ${{ character: "main subject and its clothes", object: "object", setting: "place", style: "light and style" }[l.role] ?? l.role}${l.note ? ` (${l.note.slice(0, 200)})` : ""}`).join("; ")}.` : "";
+
+export interface RealisticAsk { sound?: boolean;
   /** A paid model's id (realisticChoices), or "open". */
   model: string;
   place?: OpenPlace;
@@ -343,6 +374,8 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
   const run: RealisticRun = {
     folder, state: "making", model: o.model, name: paid?.name ?? c.open.name, ...(place ? { place } : {}), spent: 0, startedAt: new Date().toISOString(),
     ...(o.note ? { note: o.note } : {}),
+    // The sounds of the action too, unless the film has its own effects or the person said no.
+    ...(paid && (o.sound ?? !film.sounds.some((s) => s.role === "sound" && s.made !== "realistic")) ? { sound: true } : {}),
     shots: [],
   };
   // The same request, stopped halfway: what is ready stays and a clip already being made is taken, never paid twice.
@@ -362,8 +395,13 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
     const need = ((paid.low ?? paid.credits ?? 0) * (todo.length - asked)) / Math.max(1, c.scenes.length);
     if (c.usable < need * 0.98) throw new ToolError(`realistic_credits: ${Math.ceil(need)}`);
   }
+  const usual = (await times())[`${run.model}:${run.place ?? ""}`];
+  if (usual) run.usual = Math.round(usual * rounds(run));
   runs.set(folder, run);
   await save(run);
+  // The agent of this video gets the request too, as any change the person asks: it checks the result against it.
+  const said = o.note?.trim();
+  if (said && !film.changes.some((x) => !x.done && x.text === said)) await editFilm(folder, (f) => void f.changes.push({ id: randomUUID().slice(0, 8), shot: chosen.length === 1 ? chosen[0]!.id : null, text: said, when: run.startedAt, done: false }));
   void (async () => {
     let end: "done" | "failed" | undefined;
     const work = join(tmpdir(), `bitpull-realistic-${randomUUID()}`);
@@ -376,6 +414,7 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
       await save(run);
       run.video = await makeVideo(folder, { look: "realistic" });
       end = "done";
+      if (todo.length === run.shots.length) await learnTime(run);
     } catch (err) {
       if (!stopping(run)) end = "failed";
       run.error = (err as Error).message.slice(0, 500);
@@ -391,6 +430,32 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
     }
   })();
   return run;
+}
+
+/** The price of making some scenes (or all) realistic with one model, before anything starts. */
+export async function realisticPrice(ctx: AgentContext, folder: string, o: { model: string; shots?: string[] }): Promise<{ low?: number; credits?: number }> {
+  const film = await readFilm(folder);
+  return priceOf(ctx, folder, film, film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id)), o.model);
+}
+async function priceOf(ctx: AgentContext, folder: string, film: FilmFile, shots: FilmFile["shots"], model: string) {
+  const wins = await sceneWindows(folder, film);
+  const seconds = await Promise.all(shots.map(async (s) => Math.round(((await framesOf(folder, s)).length / film.format.fps) * 100) / 100));
+  const voices = await Promise.all(shots.map(async (s) => !!wins[s.id] && (await voicesIn(film, wins[s.id]!))));
+  const o = await ctx.client.remakeOptions({ scenes: seconds, resolution: sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references: (await lookPictures(film)).length, voices }).catch(() => null);
+  const m = o?.models.find((x) => x.id === model && x.ok);
+  return { low: m?.low, credits: m?.credits };
+}
+
+/** How long each model took, a group of three scenes (made together) at a time: said the next time, never guessed. */
+const timesFile = () => join(bitpullHome(), "realistic-times.json");
+const times = async () => (await readFile(timesFile(), "utf8").then((t) => JSON.parse(t) as Record<string, number>, () => ({}) as Record<string, number>)) ?? {};
+const rounds = (run: RealisticRun) => (run.model === "open" ? run.shots.length : run.shots.length > 1 ? 1 + Math.ceil((run.shots.length - 1) / 3) : 1);
+async function learnTime(run: RealisticRun) {
+  const all = await times();
+  const now = (Date.now() - Date.parse(run.startedAt)) / 1000 / Math.max(1, rounds(run));
+  const k = `${run.model}:${run.place ?? ""}`;
+  all[k] = Math.round(all[k] ? (all[k] + now) / 2 : now);
+  await writeFile(timesFile(), JSON.stringify(all)).catch(() => undefined);
 }
 
 const STOP = ".bitpull-realistic-stop";
@@ -445,7 +510,7 @@ export async function resumeRealistic(ctx: AgentContext, machine: { hasNvidia: b
     }
     // On this computer's own card it starts again only when the person asks: it takes the whole computer for hours.
     if (r.model === OPEN_VIDEO && !r.far && r.shots.some((x) => x.state !== "done")) continue;
-    await startRealistic(ctx, folder, { model: r.model, place: r.place, note: r.note, shots: r.shots.map((x) => x.id) }, machine).catch(() => undefined);
+    await startRealistic(ctx, folder, { model: r.model, place: r.place, note: r.note, sound: !!r.sound, shots: r.shots.map((x) => x.id) }, machine).catch(() => undefined);
   }
 }
 
@@ -459,6 +524,54 @@ async function keep(folder: string, film: FilmFile, shot: FilmFile["shots"][numb
   });
 }
 
+const SOUND = `
+import aud, json, sys, wave
+import numpy as np
+a = json.load(open(sys.argv[sys.argv.index("--") + 1]))
+s = aud.Sound(a["movie"])
+try:
+    d = s.data()
+    r = int(s.specs[0])
+except Exception:
+    d = np.zeros((0, 1)); r = 48000
+d = d[: int(a["seconds"] * r)]
+# A silent track is no sound: nothing is written.
+if len(d) and float(np.abs(d).max()) > 0.003:
+    n = min(len(d) // 2, int(r * 0.03))
+    ramp = np.linspace(0, 1, n)[:, None]
+    d = d.copy()
+    d[:n] *= ramp
+    d[len(d) - n:] *= ramp[::-1]
+    with wave.open(a["out"], "wb") as w:
+        w.setnchannels(d.shape[1]); w.setsampwidth(2); w.setframerate(r)
+        w.writeframes((np.clip(d, -1, 1) * 32767).astype("<i2").tobytes())
+`;
+/** The sound a model made with a scene, as a track of its own tied to it: heard, moved, lowered and taken away like any other. */
+export async function keepSound(ctx: AgentContext, folder: string, shot: { id: string; title: string }, movie: string, seconds: number): Promise<boolean> {
+  const out = join(tmpdir(), `bitpull-sound-${randomUUID()}.wav`);
+  try {
+    await withBlender(SOUND, { movie, seconds, out });
+    const old = (x: FilmFile["sounds"][number]) => x.made === "realistic" && x.at?.shot === shot.id;
+    if (!existsSync(out)) {
+      // Made again, this time without sound: the old version's sound does not belong to these pictures.
+      if ((await readFilm(folder)).sounds.some(old)) {
+        await editFilm(folder, (f) => void (f.sounds = f.sounds.filter((x) => !old(x))));
+        await syncSounds(folder);
+      }
+      return false;
+    }
+    const media = await addMedia(ctx, { data: `data:audio/wav;base64,${(await readFile(out)).toString("base64")}`, fileName: `${shot.id} sound.wav`, name: `${shot.title || shot.id} · sound`.slice(0, 80) }, { chosenByPerson: true });
+    await editFilm(folder, (f) => {
+      f.sounds = f.sounds.filter((x) => !old(x));
+      f.sounds.push({ mediaId: media.id, role: "sound", startSec: 0, volume: 0.8, made: "realistic", at: { shot: shot.id, sec: 0 } });
+    });
+    await syncSounds(folder);
+    return true;
+  } finally {
+    await rm(out, { force: true });
+  }
+}
+
 /**
  * The paid way, through BitPull Studio (1.73.0, owner: "more models and more control… perfect videos"): the scenes'
  * clips, three moments of each and the reference pictures go to Studio; Studio makes each scene again, looks at it
@@ -469,8 +582,11 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
   const up = async (file: string, type: string) => ctx.client.studioPutFile(await readFile(file), type);
   const jpeg = (dataUrl: string) => Buffer.from(dataUrl.split(",")[1] ?? "", "base64");
   if (!run.remake) {
+    run.agreed ??= (await priceOf(ctx, run.folder, film, chosen, run.model)).credits ?? model.credits ?? 0;
     // Photos of a phone are many megabytes: small copies, as large as the AI can use.
-    const looks = await smallPictures((await lookPictures(film)).map((p) => p.path), work, "look");
+    const given = await lookPictures(film);
+    const looks = await smallPictures(given.map((p) => p.path), work, "look");
+    const what = whatFor(given);
     // The same people in every scene (owner: "consistency of the characters… always the same"): the reference
     // pictures first, then a frame of up to two scenes already made realistic, also when one scene is made at a time.
     const made = film.shots.filter((x) => x.realistic && !chosen.some((c) => c.id === x.id) && existsSync(join(run.folder, x.realistic!)));
@@ -480,11 +596,14 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
       const pics = (await readdir(dir)).filter((f) => /\.(jpe?g|png)$/i.test(f)).sort();
       if (pics.length) before.push(join(dir, pics[Math.floor(pics.length / 2)]!));
     }
+    // All at once, each scene had its own sky and light (2026-12-25): the first one is made alone, then the others like it.
+    const now = chosen.length > 1 && !made.length ? chosen.slice(0, 1) : chosen;
+    const like = before.length ? "The last reference pictures are frames of scenes already made: the same person, clothes, vehicle, light, sky, colours and time of day, also where the 3D preview has another sky." : "";
     const references: string[] = [];
     for (const l of [...looks.slice(0, 4), ...(await smallPictures(before, work, "made"))]) references.push(await ctx.client.studioPutFile(jpeg(l), "image/jpeg"));
     const scenes = [];
     const wins = await sceneWindows(run.folder, film);
-    for (const shot of chosen) {
+    for (const shot of now) {
       if (stopping(run)) return;
       const frames = await framesOf(run.folder, shot);
       const moments = [frames[0]!, frames[Math.floor(frames.length / 2)]!, frames.at(-1)!];
@@ -499,12 +618,12 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
       // The film's own voices in this scene: the lips follow them (the sound of the video does not change).
       const wav = await sceneVoice(film, shot, wins[shot.id], work).catch(() => null);
       const voice = wav ? await up(wav, "audio/wav") : undefined;
-      scenes.push({ id: shot.id, seconds: Math.round((frames.length / film.format.fps) * 100) / 100, ...(video ? { video } : {}), stills, prompt: [LOOK, words(film, shot, note)].filter(Boolean).join("\n").slice(0, 3800), ...(voice ? { voice } : {}) });
+      scenes.push({ id: shot.id, seconds: Math.round((frames.length / film.format.fps) * 100) / 100, ...(video ? { video } : {}), stills, prompt: [wish(note), LOOK, `This scene: ${shot.title}.`, what, like, context(film)].filter(Boolean).join("\n").slice(0, 3800), ...(voice ? { voice } : run.sound ? { sound: true } : {}) });
     }
     // Written down before it is asked: if the answer is lost, the same run is asked again, not a second one.
     run.remake = randomUUID();
     await save(run);
-    await ctx.client.remakeStart({ id: run.remake, model: run.model, resolution: model.resolution ?? sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references, scenes, max_credits: model.credits ?? 0 });
+    await ctx.client.remakeStart({ id: run.remake, model: run.model, resolution: model.resolution ?? sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references, scenes, max_credits: Math.max(0.01, Math.round((run.agreed - (run.spentBefore ?? 0)) * 100) / 100) });
   }
   // Large videos take hours: followed for up to two days (BitPull may also be closed and opened again meanwhile).
   for (const until = Date.now() + 48 * 3600_000; ; ) {
@@ -517,11 +636,12 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
       return null;
     });
     if (st) {
-      run.spent = Math.round((st.spent ?? run.spent) * 100) / 100;
+      run.spent = Math.round(((run.spentBefore ?? 0) + (st.spent ?? run.spent - (run.spentBefore ?? 0))) * 100) / 100;
       for (const s of st.scenes) {
         const r = run.shots.find((x) => x.id === s.id);
         const shot = chosen.find((x) => x.id === s.id);
         if (!r || !shot || r.state === "done") continue;
+        r.phase = s.status;
         if (s.status !== "done" || !s.url) {
           r.state = s.status === "failed" ? "failed" : "making";
           if (s.error) r.error = s.error.slice(0, 300);
@@ -539,12 +659,21 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
           if (!bytes) await new Promise((res) => setTimeout(res, every));
         }
         await writeFile(movie, bytes);
-        await keep(run.folder, film, shot, movie, (await framesOf(run.folder, shot)).length);
+        const n = (await framesOf(run.folder, shot)).length;
+        await keep(run.folder, film, shot, movie, n);
+        if (run.sound) r.sound = await keepSound(ctx, run.folder, shot, movie, n / film.format.fps).catch(() => false);
         await rm(movie, { force: true });
         Object.assign(r, { state: "done" as const, ...(s.note ? { error: s.note.slice(0, 300) } : {}) });
       }
       await save(run);
-      if (st.status === "done") return;
+      if (st.status === "done") {
+        const rest = chosen.filter((x) => run.shots.find((r) => r.id === x.id)?.state !== "done");
+        if (!rest.length || rest.length === chosen.length) return;
+        delete run.remake;
+        run.spentBefore = run.spent;
+        await save(run);
+        return withStudio(ctx, await readFilm(run.folder), rest, run, note, work, lengths, model);
+      }
       if (st.status === "stopped") {
         // Stopped before (the person stopped it, then started again): what was ready is here now; the rest is asked anew.
         delete run.remake;
@@ -595,7 +724,7 @@ async function withOpen(ctx: AgentContext, film: FilmFile, chosen: FilmFile["sho
   looks.forEach((p, i) => files.push({ name: `look${i}.${p.type.split("/")[1]}`, path: p.path }));
   const job = {
     fps: film.format.fps, width: film.format.width, height: film.format.height, steps: wan.steps, area: wan.area,
-    scenes: chosen.map((s, n) => ({ clip: `clip${n}.mp4`, frames: counts[n], prompt: `${LOOK}\n${words(film, s, note)}` })),
+    scenes: chosen.map((s, n) => ({ clip: `clip${n}.mp4`, frames: counts[n], prompt: [wish(note), LOOK, `This scene: ${s.title}.`, whatFor(looks), context(film)].filter(Boolean).join("\n") })),
     references: looks.map((p, i) => `look${i}.${p.type.split("/")[1]}`),
   };
   files.push({ name: "job.json", data: Buffer.from(JSON.stringify(job)) });
@@ -670,5 +799,8 @@ export async function realisticText(folder: string): Promise<string | null> {
   const r = await realisticRun(folder);
   if (!r) return null;
   const done = r.shots.filter((s) => s.state === "done").length;
-  return `Realistic version (${r.name}${r.place ? `, ${r.place}` : ""}): ${r.state}, ${done}/${r.shots.length} scenes${r.spent ? `, ${r.spent} credits` : ""}${r.video ? ` · ${r.video}` : ""}${r.error ? ` · ${r.error}` : ""}`;
+  // Only what is really missing now: a sound added since then counts.
+  const film = await readFilm(folder);
+  const mute = r.shots.filter((s) => s.state === "done" && !s.sound && !film.sounds.some((x) => !x.at || x.at.shot === s.id)).map((s) => s.id);
+  return `Realistic version (${r.name}${r.place ? `, ${r.place}` : ""}): ${r.state}, ${done}/${r.shots.length} scenes${r.spent ? `, ${r.spent} credits` : ""}${r.video ? ` · ${r.video}` : ""}${r.error ? ` · ${r.error}` : ""}${r.note ? `\nThe person asked for this version: "${r.note}". It went to the model; check the pictures and the sound against it, fix what is missing, then mark it done in film.json → changes.` : ""}${mute.length ? `\nNo sound came with ${mute.join(", ")}: add it (video_audio or video_sounds_search, then video_mix).` : ""}`;
 }

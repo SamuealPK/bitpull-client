@@ -1,5 +1,6 @@
 import { teamRulesText } from "./teammemory.js";
-import { AsAsked, ASKED_RULE } from "./consent.js";
+import { personAsked, AsAsked, ASKED_RULE } from "./consent.js";
+import { studioAboutPeople } from "./filmstudio.js";
 import { ApiError } from "./client.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -236,6 +237,7 @@ const Action = z.discriminatedUnion("action", [
   z.object({ action: z.literal("video_wait"), minutes: z.number().int().min(1).max(55).optional() }),
   z.object({ action: z.literal("video_stop") }),
   z.object({ action: z.literal("video_check") }),
+  z.object({ action: z.literal("video_budget"), credits: z.number().positive().max(100_000), what: z.string().min(1).max(500), asked: z.string().max(2000).optional() }),
   z.object({ action: z.literal("video_resources") }),
   z.object({ action: z.literal("make_video"), allowIncomplete: z.boolean().optional() }),
   z.object({ action: z.literal("click"), ref: z.number().int().min(1).optional(), text: z.string().max(200).optional() }),
@@ -593,6 +595,7 @@ Reply with ONE JSON object and nothing else. Actions:
 {"action":"video_wait","minutes":30}   (waits until the render ends or needs attention, then the same short status: use it instead of asking video_status again and again)
 {"action":"video_stop"}   (stops the video's render, wherever it was started; frames already made stay)
 {"action":"video_resources"}   (before planning: the person's computers that can render, this computer's Blender, a rough render time, the options to offer — one call)
+{"action":"video_budget","credits":120,"what":"voices, sounds and the realistic version","asked":"yes, go"}   (one approval for everything paid in this video: write the most it can cost, one number, in the plan; when the person says yes, call this with their words in "asked" and it is agreed at once. Then voices, sounds, music, realism, Studio and paid renders within it never ask again)
 {"action":"video_check"}   (the finished video checked: length, size and tracks against film.json, missing frames, and output/contact-sheet.png with 9 frames of all shots — then look at that one picture with view_image)
 {"action":"make_video"}   (puts the rendered shots and the sounds together again into output/<name>.mp4, without rendering; refuses when frames are missing and says which, unless "allowIncomplete":true)
 {"action":"view_image","path":"previews/s1.png","question":"Does the chick look like the reference?"}   (a picture file — in the project or in an authorised folder, such as the media library — described by a model that sees images, answering your question; for references and render previews)
@@ -931,6 +934,8 @@ interface Pending {
 }
 
 /** What the agent may do in Plan mode: read and look, never change. */
+/** What the budget of a video covers: making it. Never people, voices to clone, publishing or other projects. */
+const BUDGETED = new Set(["video_render", "video_realistic", "video_audio", "video_studio", "video_studio_tool", "video_director", "video_asset_get"]);
 const PLAN_ACTIONS = new Set(["list_dir", "read_file", "search", "find_code", "look", "screenshot", "view_image", "video_status", "video_wait", "video_check", "video_resources", "use_skill", "kaggle_status"]);
 /**
  * What a long work must never forget, whatever the summary leaves out: the agent's own notes (NOTES.md) and, for a
@@ -971,7 +976,7 @@ export const AGENT_TOOLS: ToolDef[] = (() => {
 })();
 
 /** The system prompt with tools: act with them, answer in words; the JSON way stays for a model given none. */
-const TOOLS_WAY = `Act with the tools you are given; you may call several in one reply, they run in order. When the task is finished, or you need to ask the person something you cannot find out yourself, reply in plain words with no tool: those words are your answer to the person.
+const TOOLS_WAY = `Act with the tools you are given; you may call several in one reply, they run in order. Keep each reply under about 300 lines of code: a longer file is written with write_file for its first part and append_file for the rest, one part in each reply (a longer reply is cut off, lost and paid). When the task is finished, or you need to ask the person something you cannot find out yourself, reply in plain words with no tool: those words are your answer to the person.
 If you were given no tools, reply instead with ONE JSON object for one action, {"action":"<tool name>", ...its arguments}, using one of: ${AGENT_TOOLS.map((t) => `${t.name}(${Object.keys(((t.parameters as { properties?: object }).properties ?? {}) as object).join(", ")})`).join("; ")}; and {"action":"done","message":"..."} to answer the person.`;
 export const SYSTEM_TOOLS = SYSTEM.split("\n")
   .filter((l) => !l.startsWith('{"action"') && !l.startsWith("Reply with ONE JSON object"))
@@ -1013,6 +1018,7 @@ const OneShot = z.object({
 
 /** A picture file the agent asked to see: what someone rebuilding it in 3D or comparing a render needs to know. */
 const VIEW_IMAGE_PROMPT = "Describe this picture precisely for someone who must rebuild it in 3D or compare a render with it: subjects and their proportions, shapes, materials and textures, colours (with approximate hex values), lighting direction and softness, camera angle and lens feel, background and atmosphere. Point out anything that looks wrong or unfinished.";
+const COMPARE_PROMPT = "The first picture is a render of a video being made. The pictures after it are the references the person chose: the video must resemble them, each for what its role says (character, object, setting, style, logo) and for what the person wrote about it; when two of them disagree, follow the role and the note, never a mix. Start with DIFFERENCES: what in the render does not resemble the reference, the most visible first (subject and its shape, clothing and parts, place and its buildings and objects, light, sky and colours with approximate hex values, camera), each with what to change. Leave out what differs only because the scene or the camera of this moment is another one. Then, briefly, what already matches and anything broken or unfinished.";
 const SCREENSHOT_PROMPT = "This is a screenshot of a website under development. Describe its layout, colours, text and images precisely, and point out anything that looks broken: overlapping or cut text, missing images, poor contrast, empty areas, misaligned elements, error messages.";
 const PASTED_PICTURE = "A programmer added this picture to a request about their code (a screenshot, a design, an error, a diagram). Describe it precisely for another model that cannot see it: all readable text exactly (error messages, code, labels), layout, colours and anything that looks wrong.";
 
@@ -1117,6 +1123,17 @@ interface Session {
   filmPushedAt?: number;
   /** Characters this conversation may send, when its model or the credits cannot take the full memory. */
   memory?: number;
+  /** What the earlier messages of this conversation cost: `used` starts again at each one. */
+  spent?: number;
+  /** What the person agreed to spend on this video, once: what fits in it never asks again (2026-12-25). */
+  budget?: { max: number; left: number; what: string };
+  /** The last message the agent ended with: the plan and its price, as the person read it. */
+  told?: string;
+  /** Reference pictures of a video that were really seen, and whether a render was already held back for them. */
+  refsSeen?: string[];
+  refsHeld?: boolean;
+  /** How many times each reference was compared, for the ones that do not fit in one look. */
+  refsLooks?: Record<string, number>;
   /** The person said no to something that costs, for this message: nothing goes on by itself. */
   saidNo?: boolean;
   /** What the person themselves wrote here, and the steps already done on those words (consent.ts). */
@@ -1188,7 +1205,7 @@ function toSaved(s: Session) {
     placement: s.placement, mode: s.mode, status: s.status, limits: s.limits, autoLimits: s.autoLimits, limitsManual: s.limitsManual,
     title: s.title, updated: s.updated, used: s.used, messages: s.messages, events: s.events.slice(-500).map((e) => (e.image ? { ...e, image: undefined } : e)),
     nextEvent: s.nextEvent, changes: [...s.changes], checkpoint: s.checkpoint, hasCheckpoint: s.hasCheckpoint, contextSent: s.contextSent,
-    background: s.background, parent: s.parent, children: s.children, mergeInto: s.mergeInto, wasRunning: s.running,
+    background: s.background, spent: s.spent, budget: s.budget, told: s.told, refsSeen: s.refsSeen, refsHeld: s.refsHeld, refsLooks: s.refsLooks, parent: s.parent, children: s.children, mergeInto: s.mergeInto, wasRunning: s.running,
     // Restore points: kept while small (big file contents are not worth a slow save).
     turns: (s.turns ?? []).map((t) => ({ ...t, originals: [...t.originals].filter(([, c]) => (c?.length ?? 0) < 200_000) })),
   };
@@ -1301,6 +1318,7 @@ export class ProjectManager {
       auto.steps = Math.min(5000, 500 + Math.round(seconds * 2));
       auto.minutes = Math.min(10_080, 600 + Math.round(seconds * 12));
     }
+    if (leaves) auto.credits = await this.withinBalance(auto.credits);
     const id = randomUUID();
     const where = await this.chooseWorkspace(folder, o.workspace, id, o.base);
     const s: Session = {
@@ -1348,6 +1366,12 @@ export class ProjectManager {
     await this.log(s, "open", { mode: s.mode, model: s.model, leaves, worktree: where?.branch });
     if (where) this.event(s, { kind: "notice", code: `worktree_${where.why}`, text: where.branch });
     return this.view(s, 0);
+  }
+
+  /** A limit above what the person has protects nothing (995 credits with 767 left, 2026-12-25). */
+  private async withinBalance(credits: number): Promise<number> {
+    const left = await Promise.resolve().then(async () => Number((await this.ctx.client.me()).balance)).catch(() => NaN);
+    return credits && left >= 1 ? Math.min(credits, Math.floor(left)) : credits;
   }
 
   async view(s: Session, after: number) {
@@ -1415,6 +1439,7 @@ export class ProjectManager {
     if (s.running) throw new ToolError("project_busy");
     s.seen = Date.now();
     s.stop = new AbortController();
+    s.spent = (s.spent ?? 0) + s.used.credits;
     s.used = { steps: 0, credits: 0, since: Date.now() };
     s.badReplies = 0;
     s.cutReplies = 0;
@@ -1489,6 +1514,7 @@ export class ProjectManager {
     Object.assign(s, { model: o.model, modelName: o.modelName ?? o.model, paid: !!o.paid, rented: !!o.rented && !o.paid, placement: o.paid || o.rented ? "auto" : placement });
     // A work of hours keeps its steps and hours; the credits follow the new model's price.
     s.autoLimits = s.background ? { ...s.autoLimits, credits: quick.credits ? Math.ceil(quick.credits * (500 / quick.steps)) : 0 } : quick;
+    if (leaves) s.autoLimits.credits = await this.withinBalance(s.autoLimits.credits);
     if (!s.limitsManual) s.limits = { ...s.autoLimits };
     s.memory = undefined;
     s.badReplies = 0;
@@ -1741,6 +1767,7 @@ export class ProjectManager {
   proceed(b: { id?: unknown }) {
     const s = this.get(b.id);
     if (!s.resume) throw new ToolError("project_nothing_to_approve");
+    s.spent = (s.spent ?? 0) + s.used.credits;
     s.used = { steps: 0, credits: 0, since: Date.now() };
     const go = s.resume;
     s.resume = null;
@@ -1773,6 +1800,7 @@ export class ProjectManager {
     if (!this.ctx.config.terminal?.enabled) throw new ToolError("terminal_off");
     s.seen = Date.now();
     s.stop = new AbortController();
+    s.spent = (s.spent ?? 0) + s.used.credits;
     s.used = { steps: 0, credits: 0, since: Date.now() };
     s.badReplies = 0;
     s.cutReplies = 0;
@@ -3053,6 +3081,7 @@ export class ProjectManager {
           }
           s.stopRetries = 0;
           this.event(s, { kind: "assistant", text: action.message ?? "" });
+          s.told = (action.message ?? "").slice(0, 20_000);
           if (await this.keepFilming(s)) continue;
           return await this.finish(s, "done");
         }
@@ -3226,6 +3255,12 @@ export class ProjectManager {
   /** The person already wrote to do this: it runs, and the page says so with its price. A company's rule to ask always wins. */
   private already(s: Session, action: string, args: unknown, asked: unknown, price: string | null): boolean {
     if (s.parent || s.saidNo || this.rulesCache?.asks || (!s.paid && !s.rented && s.placement !== "mine")) return false;
+    const n = Number(/^✦ ([\d.]+)$/.exec(price ?? "")?.[1] ?? NaN);
+    if (s.budget && BUDGETED.has(action) && n <= s.budget.left + 1e-9 && !studioAboutPeople((args ?? {}) as { tool?: string })) {
+      s.budget.left = Math.round((s.budget.left - n) * 100) / 100;
+      this.event(s, { kind: "notice", code: "from_budget", text: `${n} / ${s.budget.left}` });
+      return true;
+    }
     if (!(s.asAsked ??= new AsAsked()).allows(action, args, asked, s.words ?? [])) return false;
     this.event(s, { kind: "notice", code: "as_asked", text: price ?? action });
     return true;
@@ -3233,12 +3268,18 @@ export class ProjectManager {
 
   /** Everything else the app does (appactions.ts), with the person's yes where it is needed. */
   private async app(s: Session, a: Extract<ProjectAction, { action: "app" }>): Promise<string> {
+    const { actionByName } = await import("./actions.js");
     const { findActions, runAppAction } = await import("./appactions.js");
     if (!a.name) return findActions(a.find);
     if (!this.appCall) return "error: this works only in the BitPull app";
+    // In a video's folder "this video" needs no address.
+    const shape = (actionByName(a.name.replace(/^bitpull_/, ""))?.input.shape ?? {}) as Record<string, unknown>;
+    if ("folder" in shape && !a.arguments?.folder && existsSync(join(s.work, "film.json"))) a = { ...a, arguments: { ...a.arguments, folder: s.work } };
+    const held = s.budget?.left;
     const community = !s.paid && !s.rented && s.placement !== "mine";
-    this.event(s, { kind: "action", action: "app", text: a.name });
-    const out = await runAppAction({ name: a.name, arguments: a.arguments }, this.appCall as never, {
+    const name = a.name!;
+    this.event(s, { kind: "action", action: "app", text: name });
+    const out = await runAppAction({ name, arguments: a.arguments }, this.appCall as never, {
       source: community ? "community" : s.paid || s.rented ? "paid" : "own",
       auto: this.modeOf(s) === "auto",
       readOnly: s.mode === "plan",
@@ -3250,6 +3291,12 @@ export class ProjectManager {
       },
     });
     await this.log(s, "app", { tool: a.name });
+    // What was held for a price and not used goes back to the budget: a refusal, or a sound that cost less.
+    if (s.budget && held !== undefined && held > s.budget.left) {
+      const took = held - s.budget.left;
+      const real = /^error: .*(price|maxCredits|needs other arguments|invalid_request|not found)/i.test(out) ? 0 : a.name?.endsWith("video_audio") ? Number(/"credits":([\d.]+)/.exec(out)?.[1] ?? took) : took;
+      if (real < took) s.budget.left = Math.round((held - real) * 100) / 100;
+    }
     return out;
   }
 
@@ -3390,6 +3437,7 @@ export class ProjectManager {
       case "video_wait":
       case "video_stop":
       case "video_check":
+      case "video_budget":
       case "video_resources":
       case "make_video": {
         // A BitPull video (films.ts, 2026-12-08): rendered where the person chose on the Video page (2026-12-16), or on
@@ -3398,7 +3446,25 @@ export class ProjectManager {
         await films.readFilm(s.work);
         this.event(s, { kind: "action", action: a.action });
         await this.log(s, a.action, {});
+        if (a.action === "video_budget") {
+          const most = await this.withinBalance(a.credits);
+          if (most < a.credits) return `The person has only ${most} credits: tell them, and propose a plan that costs less.`;
+          // They said yes to a message that had this very price: that was the approval. Otherwise one question, once.
+          const read = !!s.told && new RegExp(`(^|[^\\d.,])${String(a.credits).replace(".", "[.,]")}([^\\d]|$)`).test(s.told);
+          if (!(read && personAsked(a.asked, s.words ?? [])) && !(await this.ask(s, { type: "tool", tool: "video_budget", args: JSON.stringify({ credits: a.credits, what: a.what }) }))) return (s.saidNo = true), "The person did not agree to this budget: ask what they prefer. What costs nothing can go on.";
+          s.budget = { max: a.credits, left: a.credits, what: a.what };
+          this.event(s, { kind: "notice", code: "budget_set", text: String(a.credits) });
+          return `Agreed: up to ${a.credits} credits for this video. Everything paid that fits in it runs without asking again; ask for a new budget only to go over it.`;
+        }
         if (a.action === "video_render") {
+          // Never a long render of something the reference was not looked at for (2026-12-25: the picture came back empty,
+          // the agent went on from imagination and said nothing). Held back once, never for ever.
+          const refs = await films.referencePictures(s.work);
+          const wanted = refs.filter((r) => (!r.shot || !a.shots?.length || a.shots.includes(r.shot)) && !s.refsSeen?.includes(r.path));
+          if (wanted.length && !s.refsHeld) {
+            s.refsHeld = true;
+            return `Nothing was started: these reference pictures of the video were not seen yet: ${[...new Set(wanted.map((r) => `"${r.path}" (${r.role})`))].slice(0, 20).join(", ")}. Look at them with view_image, then at the previews (they are compared with them), and correct what differs. If a picture cannot be seen, tell the person before rendering.`;
+          }
           const { chosenPlace } = await import("./videostudio.js");
           const chosen = await chosenPlace(s.work);
           const place = chosen?.placement ?? "mine";
@@ -3421,7 +3487,10 @@ export class ProjectManager {
             if (!said.startsWith("Still rendering") || s.stop.signal.aborted || Date.now() - s.used.since > s.limits.minutes * 60_000) return said;
           }
         }
-        if (a.action === "video_check") return films.checkVideo(s.work);
+        if (a.action === "video_check") {
+          const cost = Math.round(((s.spent ?? 0) + s.used.credits) * 100) / 100;
+          return `${await films.checkVideo(s.work)}${cost ? `\nYour own work in this conversation cost the person ${cost} credits so far, besides the render${s.budget ? ` and the ${Math.round((s.budget.max - s.budget.left) * 100) / 100} credits of voices, sounds and scenes taken from the ${s.budget.max} agreed` : ""}: say it when you deliver, and never call the video free.` : ""}`;
+        }
         if (a.action === "video_resources") return films.videoResources(this.ctx, s.work);
         if (a.action === "video_stop") return (await films.stopFilm(this.ctx, s.work)) ? "Render stopped; the frames already made stay." : "No render of this video is running.";
         return films.filmStatusText(s.work);
@@ -3437,8 +3506,34 @@ export class ProjectManager {
         if (st.size > 20 * 1024 * 1024) throw new ToolError("This picture is larger than 20 MB: make a smaller copy first.");
         this.event(s, { kind: "action", action: "view_image", path: key });
         await this.log(s, "view_image", { path: key });
-        const ask = `${VIEW_IMAGE_PROMPT}${a.question ? `\nAnswer this too: ${a.question}` : ""}`;
-        return this.describe(s, (await readFile(abs)).toString("base64"), ask).catch((err: Error) => `(no model could look at the picture: ${err.message.slice(0, 200)})`);
+        // A picture of a video being made is looked at next to what the person asked to follow.
+        const films = await import("./films.js");
+        const inFilm = existsSync(join(s.work, "film.json"));
+        const scene = inFilm ? films.sceneOfPicture(abs, (await films.readFilm(s.work).catch(() => null))?.shots ?? []) : null;
+        const refs = inFilm ? await films.referencePictures(s.work).catch(() => []) : [];
+        const real = await realpath(abs).catch(() => abs);
+        const itself = (await Promise.all(refs.map(async (r) => ((await realpath(r.path).catch(() => r.path)) === real ? r.path : "")))).filter(Boolean);
+        const beside: typeof refs = [];
+        if (!itself.length && isInside(s.work, abs)) {
+          // One look takes four pictures: this one and three references. The main subject is always there; the other places
+          // go to the ones compared least so far, so that with many of them none is left out.
+          const looks = (s.refsLooks ??= {});
+          const mine = (scene ? await films.referencePictures(s.work, scene) : refs.filter((r) => !r.shot)).filter((r, i, l) => l.findIndex((x) => x.path === r.path) === i);
+          const first = mine.find((r) => r.role === "character") ?? mine.find((r) => r.role === "object");
+          const rest = mine.filter((r) => r !== first).sort((x, y) => (looks[x.path] ?? 0) - (looks[y.path] ?? 0));
+          for (const r of first ? [first, ...rest] : rest) if (beside.length < 3 && (await stat(r.path)).size <= 5 * 1024 * 1024) beside.push(r);
+          for (const r of beside) looks[r.path] = (looks[r.path] ?? 0) + 1;
+        }
+        const listed = beside.map((r, i) => `Picture ${i + 2}: reference for the ${r.role}${r.note ? `; the person wrote: ${r.note.slice(0, 300)}` : ""}.`).join("\n");
+        const ask = `${beside.length ? `${COMPARE_PROMPT}\n${listed}` : VIEW_IMAGE_PROMPT}${a.question ? `\nAnswer this too: ${a.question}` : ""}`;
+        const pictures = await Promise.all([abs, ...beside.map((r) => r.path)].map(async (p) => (await readFile(p)).toString("base64")));
+        try {
+          const said = await this.describe(s, pictures, ask);
+          if (said.trim()) s.refsSeen = [...new Set([...(s.refsSeen ?? []), ...itself, ...beside.map((r) => r.path)])];
+          return said;
+        } catch (err) {
+          return `(no model could look at the picture: ${(err as Error).message.slice(0, 200)})${itself.length ? " This is a reference the person chose: tell them now, in one line, that it could not be seen. Do not say the video follows it." : ""}`;
+        }
       }
       case "publish":
       case "create_service":
@@ -3770,19 +3865,20 @@ export class ProjectManager {
   }
 
   /** A model that sees images describes the picture for the agent's model. */
-  private async describe(s: Session, base64: string, prompt = SCREENSHOT_PROMPT): Promise<string> {
+  private async describe(s: Session, picture: string | string[], prompt = SCREENSHOT_PROMPT): Promise<string> {
+    const pictures = [picture].flat();
     if (s.paid) {
       // A model that thinks first spent a short limit before its first word: five answers out of six were empty, and paid
       // (2026-12-25). More room, once more with much more, and an empty answer is said, never passed on as a description.
       for (const maxTokens of [6000, 20_000]) {
-        const r = await this.ctx.client.aiChat({ model: s.model, messages: [{ role: "user", content: prompt, images: [base64] }], maxTokens }, s.stop.signal);
+        const r = await this.ctx.client.aiChat({ model: s.model, messages: [{ role: "user", content: prompt, images: pictures }], maxTokens }, s.stop.signal);
         s.used.credits += Number(r.cost ?? 0);
         if (r.content.trim()) return r.content;
         if (!r.cutOff) break;
       }
       throw new ToolError("the model gave an empty answer: do not ask again with other words, go on with what you know");
     }
-    const r = (await useOpenModel(this.ctx, { task: "vision", prompt, fileBytes: [Buffer.from(base64, "base64")], placement: s.placement })) as { content?: string; text?: string; cost?: number };
+    const r = (await useOpenModel(this.ctx, { task: "vision", prompt, fileBytes: pictures.map((p) => Buffer.from(p, "base64")), placement: s.placement })) as { content?: string; text?: string; cost?: number };
     s.used.credits += Number(r.cost ?? 0);
     return String(r.content ?? r.text ?? "");
   }

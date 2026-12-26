@@ -408,6 +408,13 @@ export interface CatalogItem {
   ratings?: number;
 }
 
+export interface StudioFilm {
+  id: string;
+  rev: number;
+  timeline: { shot: string; cutStart?: number; cutEnd?: number; fade?: number }[] | null;
+  sounds: { id: string; name: string; role: "voice" | "music" | "sound" | "ambience"; volume: number; startSec: number; at?: { shot: string; sec: number } | null; fadeIn?: number; fadeOut?: number; loop?: boolean; duck?: boolean; seconds?: number | null }[];
+}
+
 export class CoordinatorClient {
   constructor(
     readonly baseUrl: string,
@@ -835,10 +842,31 @@ export class CoordinatorClient {
     return this.call<{ id: string; status: string; estimate: number }>("POST", "/v1/studio/generate", input);
   }
   studioJob(id: string) {
-    return this.call<{ id: string; status: string; files: { kind: string; url: string }[]; cost: number | null; error: string | null }>("GET", `/v1/studio/jobs/${encodeURIComponent(id)}`);
+    return this.call<{ id: string; status: string; prompt?: string; model?: string; files: { kind: string; url: string }[]; cost: number | null; error: string | null }>("GET", `/v1/studio/jobs/${encodeURIComponent(id)}`);
   }
-  studioJobs() {
-    return this.call<{ items: { id: string; status: string; model: string; prompt: string; files: { kind: string; url: string }[] }[] }>("GET", "/v1/studio/jobs");
+  studioJobs(before?: string) {
+    return this.call<{ items: { id: string; status: string; model: string; prompt: string; createdAt?: string; files: { kind: string; url: string }[] }[] }>("GET", `/v1/studio/jobs${before ? `?before=${encodeURIComponent(before)}` : ""}`);
+  }
+  /** Videos of the person's computers as projects in Studio: scenes, montage, tracks (studiosync.ts). */
+  studioFilms() {
+    return this.call<{ films: { id: string; source: string; title: string; rev: number }[] }>("GET", "/v1/studio/films");
+  }
+  studioFilm(id: string) {
+    return this.call<StudioFilm>("GET", `/v1/studio/films/${encodeURIComponent(id)}`);
+  }
+  studioFilmPut(body: Record<string, unknown>) {
+    return this.call<{ id: string | null; rev: number; need: string[]; changed?: boolean }>("PUT", "/v1/studio/films", body, 120_000);
+  }
+  /** Canvas boards of Studio. */
+  studioBoards() {
+    return this.call<{ boards: { id: string; name: string; updatedAt: string }[] }>("GET", "/v1/studio/boards");
+  }
+  studioBoard(id: string) {
+    return this.call<{ id: string; name: string; data: { nodes?: { type: string; kind?: string; url?: string; prompt?: string }[] } }>("GET", `/v1/studio/boards/${encodeURIComponent(id)}`);
+  }
+  /** A file of this computer, uploaded, among the person's results in Studio (studiosync.ts). */
+  studioKeep(body: { ref: string; kind: "video" | "image" | "audio"; name: string; bytes: number; source: string; contentType?: string }) {
+    return this.call<{ id: string }>("POST", "/v1/studio/keep", body);
   }
   studioDirector(body: Record<string, unknown>) {
     return this.call<Record<string, unknown>>("POST", "/v1/studio/director", body, 300_000);

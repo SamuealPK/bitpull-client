@@ -497,6 +497,25 @@ fn kill_agent_on_port(port: u16) {
     }
 }
 
+/// The agent's log, empty, that only this person can read (it was readable by the computer's other users, 2026-12-25).
+fn private_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        how.mode(0o600);
+    }
+    let file = how.open(path)?;
+    // One left by an earlier version keeps its old permissions until they are changed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 /// Starts the agent if it is not running and returns the dashboard address.
 fn ensure_agent(agent: &Agent, app_version: &str) -> Result<String, String> {
     let _guard = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -513,7 +532,7 @@ fn ensure_agent(agent: &Agent, app_version: &str) -> Result<String, String> {
         }
     }
     if !port_open(cfg.control_port) {
-        let log = std::fs::File::create(bitpull_home().join("agent.log")).map_err(|e| e.to_string())?;
+        let log = private_log(&bitpull_home().join("agent.log")).map_err(|e| e.to_string())?;
         let child = agent_command(&["start"])
             .stdin(Stdio::null())
             .stdout(log.try_clone().map_err(|e| e.to_string())?)

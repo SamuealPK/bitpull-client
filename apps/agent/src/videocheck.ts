@@ -141,3 +141,30 @@ export async function contactSheet(frameDirs: string[], out: string, count = 9):
     await rm(script, { force: true });
   }
 }
+
+const LEVELS = `
+import aud, json, sys
+import numpy as np
+a = json.loads(sys.argv[sys.argv.index("--") + 1])
+s = aud.Sound(a["path"])
+d = s.data()
+r = int(s.specs[0])
+db = lambda x: round(float(20 * np.log10(max(1e-6, np.sqrt((x ** 2).mean())))), 1) if len(x) else -120.0
+print("BITPULL_LEVELS " + json.dumps({"parts": [db(d[int(f * r):max(int(f * r) + 1, int(t * r))]) for f, t in a["parts"]], "peak": round(float(np.abs(d).max()), 3) if len(d) else 0}))
+`;
+/** How loud a video or sound really is, in dB, in each stretch of seconds given (2026-12-25: a silent track looked like sound). */
+export async function soundLevels(path: string, parts: [number, number][]): Promise<{ parts: number[]; peak: number } | null> {
+  const blender = await findBlender();
+  if (!blender) return null;
+  const script = join(tmpdir(), `bitpull-levels-${randomUUID()}.py`);
+  await writeFile(script, LEVELS);
+  try {
+    const { stdout } = await exec(blender, ["-b", "--factory-startup", "-P", script, "--", JSON.stringify({ path, parts })], { timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    const line = stdout.split("\n").find((l) => l.startsWith("BITPULL_LEVELS "));
+    return line ? (JSON.parse(line.slice(15)) as { parts: number[]; peak: number }) : null;
+  } catch {
+    return null;
+  } finally {
+    await rm(script, { force: true });
+  }
+}

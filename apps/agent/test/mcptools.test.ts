@@ -19,6 +19,8 @@ const OLD_TOOLS = [
       "bitpull_kaggle", "bitpull_kaggle_connect", "bitpull_kaggle_run", "bitpull_kaggle_stop",
       // BitPull Studio (2026-12-19): paid models straight away, and the Director.
       "bitpull_video_studio", "bitpull_video_studio_status", "bitpull_video_director", "bitpull_video_audio",
+      // All of Studio for a video, its tracks, and one library with the browser (2026-12-25).
+      "bitpull_video_studio_tool", "bitpull_video_studio_take", "bitpull_video_mix", "bitpull_video_studio_library",
       // Automatic updates on or off (1.68.0).
       "bitpull_auto_update",
       // Leaving a rented GPU before its 10 quiet minutes (after 1.68.0).

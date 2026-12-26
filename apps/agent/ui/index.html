@@ -693,10 +693,23 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
     <div class="vv-drop" id="vv-drop"><span data-i18n="video.drop"></span> <button type="button" class="secondary" id="vv-add" data-i18n="video.add" data-tip="tip.video.add"></button><input type="file" id="vv-file" multiple accept="image/png,image/jpeg,image/webp,image/gif,audio/*,video/mp4,video/quicktime,video/webm,.mkv" hidden></div>
     <div class="msg" id="vv-lib-msg"></div>
     <div class="vv-grid" id="vv-media"></div>
+    <details id="vv-st" style="margin-top:12px"><summary data-i18n="ss.title"></summary>
+      <p class="hint" data-i18n="ss.text"></p>
+      <label class="hint" style="display:flex;gap:8px;align-items:flex-start" data-tip="ss.tip.auto"><input type="checkbox" id="vv-st-auto" style="width:auto;flex:none;margin-top:3px"> <span data-i18n="ss.auto"></span></label>
+      <div class="msg" id="vv-st-msg"></div>
+      <div id="vv-st-list"></div>
+      <button type="button" class="secondary" id="vv-st-more" data-i18n="ss.more" data-tip="ss.tip.more" hidden></button>
+    </details>
+    <details id="vv-pe" style="margin-top:12px"><summary data-i18n="sp.title"></summary>
+      <p class="hint" data-i18n="sp.text"></p>
+      <div class="msg" id="vv-pe-msg"></div>
+      <div id="vv-pe-list"></div>
+      <button type="button" class="secondary" id="vv-pe-open" data-i18n="sp.open" data-tip="sp.tip.open"></button>
+    </details>
     <div class="vv-shot" id="vv-edit" hidden style="margin-top:10px">
       <div class="field"><label><span data-i18n="video.media.name"></span> <input id="vv-edit-name" maxlength="80"></label></div>
       <div class="field"><label><span data-i18n="video.media.note"></span><textarea id="vv-edit-note" rows="2" maxlength="500"></textarea></label><p class="help" data-i18n="video.media.note.help"></p></div>
-      <div class="vv-row"><button type="button" id="vv-edit-save" data-i18n="video.media.save" data-tip="tip.video.media.save"></button><button type="button" class="secondary" id="vv-edit-del" data-i18n="video.media.remove" data-tip="tip.video.media.remove"></button><button type="button" class="secondary" id="vv-edit-close" data-i18n="video.cancel" data-tip="tip.video.cancel"></button></div>
+      <div class="vv-row"><button type="button" id="vv-edit-save" data-i18n="video.media.save" data-tip="tip.video.media.save"></button><button type="button" class="secondary" id="vv-edit-share" data-i18n="ss.share" data-tip="ss.tip.share"></button><button type="button" class="secondary" id="vv-edit-del" data-i18n="video.media.remove" data-tip="tip.video.media.remove"></button><button type="button" class="secondary" id="vv-edit-close" data-i18n="video.cancel" data-tip="tip.video.cancel"></button></div>
     </div>
   </section>
   <section id="vv-main">
@@ -3586,6 +3599,89 @@ function renderMedia() {
     box.append(card);
   }
 }
+/** What the person made in Studio in the browser (studiosync.ts): listed live, brought here with a click. */
+const vvSt = { items: [], before: null };
+async function vvStLoad(more) {
+  const msg = $("vv-st-msg");
+  msg.className = "msg";
+  msg.textContent = t("lab.searching");
+  try {
+    const r = await api("/api/video/studio/library", more && vvSt.before ? { before: vvSt.before } : {});
+    vvSt.items = more ? [...vvSt.items, ...r.items] : r.items;
+    $("vv-st-more").hidden = !r.before || r.before === vvSt.before;
+    vvSt.before = r.before;
+    $("vv-st-auto").checked = r.auto;
+    msg.textContent = "";
+    vvStDraw();
+  } catch (err) { msg.className = "msg error"; msg.textContent = explain(err); }
+}
+function vvStDraw() {
+  const box = $("vv-st-list");
+  box.innerHTML = vvSt.items.length ? "" : `<p class="hint">${esc(t("ss.empty"))}</p>`;
+  for (const i of vvSt.items) {
+    const row = document.createElement("div");
+    row.className = "vv-row";
+    row.innerHTML = `<span>${{ video: "▶", image: "▣", audio: "♪" }[i.kind]} ${esc(i.name)} <span class="hint">${i.at ? esc(new Date(i.at).toLocaleDateString(lang)) : ""}</span></span>${i.mediaId ? `<span class="hint">${esc(t("ss.here"))}</span>` : `<button type="button" class="secondary" data-tip="ss.tip.bring">${esc(t("ss.bring"))}</button>`}`;
+    const b = row.querySelector("button");
+    if (b) b.addEventListener("click", () => act(b, $("vv-st-msg"), async () => { const m = await api("/api/video/studio/bring", { id: i.id, n: i.n }); i.mediaId = m.id; vvStDraw(); await loadVideos(); }, t("ss.brought")));
+    box.append(row);
+  }
+}
+/** Studio's characters and boards (2026-12-26): the same as in the browser, read live. */
+async function vvPeople() {
+  const msg = $("vv-pe-msg"), box = $("vv-pe-list");
+  msg.className = "msg";
+  msg.textContent = t("lab.searching");
+  try {
+    const r = await api("/api/video/studio/people", {});
+    msg.textContent = "";
+    box.innerHTML = r.characters.length || r.boards.length ? "" : `<p class="hint">${esc(t("sp.empty"))}</p>`;
+    const picture = (img, ask) => api("/api/video/studio/picture", ask).then((p) => { if (p.data) img.src = p.data; }).catch(() => undefined);
+    for (const c of r.characters) {
+      const row = document.createElement("div");
+      row.className = "vv-row";
+      row.innerHTML = `<span style="display:flex;gap:8px;align-items:center"><img alt="" width="44" height="44" style="object-fit:cover;border-radius:8px"> ${esc(c.name)}</span><button type="button" class="secondary" data-tip="sp.tip.use" ${c.usable ? "" : "disabled"}>${esc(t("sp.use"))}</button>`;
+      if (c.usable) void picture(row.querySelector("img"), { character: c.id });
+      const b = row.querySelector("button");
+      b.addEventListener("click", () => {
+        if (!vv.current) { msg.className = "msg error"; msg.textContent = t("sp.openfirst"); return; }
+        void act(b, msg, async () => { await api("/api/video/studio/character", { folder: vv.current, id: c.id }); await loadVideos(); }, t("sp.used", { name: c.name }));
+      });
+      box.append(row);
+    }
+    for (const b of r.boards) {
+      const d = document.createElement("details");
+      d.innerHTML = `<summary>${esc(t("sp.board", { name: b.name }))}</summary><div class="vv-grid"></div>`;
+      d.addEventListener("toggle", async () => {
+        if (!d.open || d.dataset.read) return;
+        d.dataset.read = "1";
+        const grid = d.querySelector("div");
+        try {
+          const items = (await api("/api/video/studio/board", { id: b.id })).items;
+          if (!items.length) grid.innerHTML = `<p class="hint">${esc(t("sp.board.empty"))}</p>`;
+          for (const i of items) {
+            const card = document.createElement("div");
+            card.className = "vv-item";
+            card.innerHTML = `${i.kind === "image" ? `<img alt="">` : `<div class="vv-sound">▶</div>`}<button type="button" class="secondary" data-tip="ss.tip.bring">${esc(t("ss.bring"))}</button>`;
+            if (i.kind === "image") void picture(card.querySelector("img"), { board: b.id, n: i.n });
+            const go = card.querySelector("button");
+            go.addEventListener("click", () => act(go, msg, async () => { await api("/api/video/studio/board/bring", { id: b.id, n: i.n }); await loadVideos(); }, t("ss.brought")));
+            grid.append(card);
+          }
+        } catch (err) { delete d.dataset.read; msg.className = "msg error"; msg.textContent = explain(err); }
+      });
+      box.append(d);
+    }
+  } catch (err) { msg.className = "msg error"; msg.textContent = explain(err); }
+}
+$("vv-pe").addEventListener("toggle", () => { if ($("vv-pe").open) void vvPeople(); });
+$("vv-pe-open").addEventListener("click", () => $("vv-studio").click());
+$("vv-st").addEventListener("toggle", () => { if ($("vv-st").open) void vvStLoad(); });
+$("vv-st-more").addEventListener("click", () => vvStLoad(true));
+$("vv-st-auto").addEventListener("change", async () => {
+  const box = $("vv-st-auto");
+  try { const r = await api("/api/video/studio/sync", { on: box.checked }); $("vv-st-msg").className = "msg"; $("vv-st-msg").textContent = t(r.auto ? "ss.on" : "ss.off"); } catch (err) { box.checked = !box.checked; $("vv-st-msg").className = "msg error"; $("vv-st-msg").textContent = explain(err); }
+});
 /** Name and note of an item of the library, and deleting it (a second click confirms). */
 function vvEdit(m) {
   vv.editing = m;
@@ -3597,6 +3693,7 @@ function vvEdit(m) {
   $("vv-edit-name").focus();
 }
 $("vv-edit-close").addEventListener("click", () => ($("vv-edit").hidden = true));
+$("vv-edit-share").addEventListener("click", () => act($("vv-edit-share"), $("vv-lib-msg"), () => api("/api/video/studio/share", { mediaId: vv.editing.id }), t("ss.shared")));
 $("vv-edit-save").addEventListener("click", () => act($("vv-edit-save"), $("vv-lib-msg"), async () => {
   await api("/api/video/media/update", { id: vv.editing.id, name: $("vv-edit-name").value, note: $("vv-edit-note").value });
   $("vv-edit").hidden = true;
@@ -3919,13 +4016,18 @@ async function drawVideo(quiet) {
   if (vvTl.key !== `${vv.current}|${f.updated}`) { vvTl.key = `${vv.current}|${f.updated}`; drawTimeline(f); }
   // Never under the person's hands: while they write, or choose references in the window above.
   if (quiet && (document.querySelector(".sk-ask") || document.activeElement?.closest?.("#vv-shots"))) return;
+  // Only when something in them changed: made again every five seconds, they shrank and grew and moved the page (2026-12-25).
   const box = $("vv-shots");
+  const drawn = JSON.stringify([vv.current, f.shots, f.changes, f.format, document.documentElement.lang]);
+  if (box.dataset.drawn === drawn && box.children.length === f.shots.length) return;
+  box.dataset.drawn = drawn;
+  for (const s of f.shots) if (s.preview) vvUrls.delete(`${vv.current}/${s.preview}`);
   box.innerHTML = "";
   for (const s of f.shots) {
     const card = document.createElement("div");
     card.className = "vv-shot";
     const pending = f.changes.filter((c) => c.shot === s.id && !c.done).length;
-    card.innerHTML = `<div class="vv-still" data-tip="tip.video.point">${s.preview ? "<img alt=\"\">" : `<p class="hint" style="padding:10px;color:#ccc">${esc(t("video.nopreview"))}</p>`}</div><div class="vv-row" style="margin:6px 0"><strong>${esc(s.id)}</strong> ${esc(s.title || "")} <span class="hint">${esc(t(`video.shot.${s.status || "planned"}`))}${pending ? " · " + esc(t("video.shot.pending", { n: pending })) : ""}</span></div><textarea rows="2" maxlength="4000" placeholder="${esc(t("video.change.placeholder"))}"></textarea><div data-refs></div><div class="vv-row"><button type="button" class="secondary" data-ref data-tip="tip.video.refs.attach">${esc(t("video.refs.attach"))}</button><button type="button" class="secondary" data-ask data-tip="tip.video.change.shot">${esc(t("video.change.shot"))}</button></div>`;
+    card.innerHTML = `<div class="vv-still" data-tip="tip.video.point"${s.preview ? ` style="aspect-ratio:${Number(f.format.width) || 16}/${Number(f.format.height) || 9}"` : ""}>${s.preview ? "<img alt=\"\">" : `<p class="hint" style="padding:10px;color:#ccc">${esc(t("video.nopreview"))}</p>`}</div><div class="vv-row" style="margin:6px 0"><strong>${esc(s.id)}</strong> ${esc(s.title || "")} <span class="hint">${esc(t(`video.shot.${s.status || "planned"}`))}${pending ? " · " + esc(t("video.shot.pending", { n: pending })) : ""}</span></div><textarea rows="2" maxlength="4000" placeholder="${esc(t("video.change.placeholder"))}"></textarea><div data-refs></div><div class="vv-row"><button type="button" class="secondary" data-ref data-tip="tip.video.refs.attach">${esc(t("video.refs.attach"))}</button><button type="button" class="secondary" data-ask data-tip="tip.video.change.shot">${esc(t("video.change.shot"))}</button></div>`;
     const words = card.querySelector("textarea");
     words.value = vv.shotText[s.id] || "";
     words.addEventListener("input", () => (vv.shotText[s.id] = words.value));

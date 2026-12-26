@@ -4274,7 +4274,7 @@
       let a = {};
       try { a = JSON.parse(p.args || "{}"); } catch { /* shown as it is */ }
       // What costs credits in a video, in plain words.
-      const words = p.tool === "video_render" ? t("vs.ask.spend", { n: a.credits, where: t(a.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : p.tool === "video_asset_get" ? t("vs.ask.resource", { what: a.what, n: a.credits }) : p.tool === "video_voice" ? t("vs.ask.voice", { what: a.what }) : "";
+      const words = p.tool === "video_render" ? t("vs.ask.spend", { n: a.credits, where: t(a.place === "rented" ? "lab.uf.p.rented" : "vs.place.auto") }) : p.tool === "video_asset_get" ? t("vs.ask.resource", { what: a.what, n: a.credits }) : p.tool === "video_voice" ? t("vs.ask.voice", { what: a.what }) : p.tool === "video_budget" ? t("vs.ask.budget", { what: a.what, n: a.credits }) : "";
       if (words) box.append(el("strong", { text: words }));
       else box.append(el("strong", { text: p.app ? t(`act.${p.app}`) : t("pj.ask.tool", { tool: p.tool }) }), el("pre", { class: "qc-pre small", text: p.args || "{}" }));
       if (p.risk) box.append(el("p", { class: "small", text: t(`pj.risk.${p.risk}`) }));

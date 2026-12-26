@@ -128,7 +128,7 @@ import { detectCapacity, lendingAllowed, ruleSupport } from "./worker.js";
 /** What may be asked of the video's sound (realaudio.ts). */
 const AudioAskSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("voice"), index: z.number().int().min(0).max(999), text: z.string().min(1).max(5000), voice: z.string().min(1).max(120), language: z.string().max(10).optional(), emotion: z.string().max(30).optional(), speed: z.number().min(0.5).max(2).optional(), model: z.string().max(80).optional() }),
-  z.object({ kind: z.enum(["music", "sound"]), prompt: z.string().min(1).max(2000), seconds: z.number().min(1).max(300), startSec: z.number().min(0).max(36_000), volume: z.number().min(0).max(4).optional(), model: z.string().max(80).optional() }),
+  z.object({ kind: z.enum(["music", "sound", "ambience"]), prompt: z.string().min(1).max(2000), seconds: z.number().min(1).max(300), startSec: z.number().min(0).max(36_000), volume: z.number().min(0).max(4).optional(), model: z.string().max(80).optional() }),
 ]);
 
 /** The dashboard page: embedded at build time in the packaged app, read from disk in development. */
@@ -241,6 +241,9 @@ async function studioInput(b: Record<string, unknown>, cfg = currentConfig): Pro
   };
 }
 let currentConfig: import("./config.js").Config | null = null;
+
+/** A route used by one action takes exactly what the action takes. */
+const actionInput = <T>(name: string, b: unknown) => actionByName(name)!.input.parse(b) as T;
 
 function safeEqual(a: string, b: string) {
   const x = Buffer.from(a);
@@ -1675,9 +1678,46 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // "Make it realistic" (2026-12-16): the whole video made again by the AI the person chose, following the render.
     "POST /api/video/realistic": async (b) => {
       const { startRealistic } = await import("./realistic.js");
-      const o = z.object({ folder: z.string().min(1).max(4000), model: z.string().min(1).max(120), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(4000), model: z.string().min(1).max(120), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional(), sound: z.boolean().optional() }).parse(b);
       return startRealistic(ctx, await filmFolder(ctx, o.folder), o, await labMachine());
     },
+    "POST /api/video/realistic/price": async (b) => (await import("./realistic.js")).realisticPrice(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.object({ model: z.string().max(120), shots: z.array(z.string().max(80)).max(200).optional() }).parse(b)),
+    // All of Studio for a video of this computer (filmstudio.ts): checked by the action's own schema.
+    "POST /api/video/studio/tool": async (b) => (await import("./filmstudio.js")).studioCall(ctx, await filmFolder(ctx, String(b.folder ?? "")), actionInput<Parameters<typeof import("./filmstudio.js").studioCall>[2]>("video_studio_tool", b)),
+    "POST /api/video/studio/take": async (b) => {
+      const r = await (await import("./filmstudio.js")).studioTake(ctx, await filmFolder(ctx, String(b.folder ?? "")), actionInput<import("./filmstudio.js").TakeAsk>("video_studio_take", b));
+      await ensureVideoFolders();
+      return r;
+    },
+    // One library with Studio in the browser (studiosync.ts, 2026-12-25).
+    "POST /api/video/studio/library": async (b) => (await import("./studiosync.js")).studioLibrary(ctx, z.string().max(40).optional().parse(b.before)),
+    "POST /api/video/studio/bring": async (b) => {
+      const item = await (await import("./studiosync.js")).studioBring(ctx, z.object({ id: z.string().uuid(), n: z.number().int().min(0).max(20).optional() }).parse(b));
+      await ensureVideoFolders();
+      return item;
+    },
+    "POST /api/video/studio/share": async (b) => {
+      const o = z.object({ folder: z.string().max(4000).optional(), mediaId: z.string().max(40).optional() }).parse(b);
+      return (await import("./studiosync.js")).studioShare(ctx, { ...(o.folder ? { folder: await filmFolder(ctx, o.folder) } : {}), mediaId: o.mediaId });
+    },
+    // Studio's characters and boards, used in the app too (2026-12-26).
+    "POST /api/video/studio/people": async () => (await import("./studiosync.js")).studioPeople(ctx),
+    "POST /api/video/studio/board": async (b) => (await import("./studiosync.js")).studioBoardItems(ctx, z.string().uuid().parse(b.id)),
+    "POST /api/video/studio/picture": async (b) => (await import("./studiosync.js")).studioPicture(ctx, z.object({ character: z.string().uuid().optional(), board: z.string().uuid().optional(), n: z.number().int().min(0).max(5000).optional() }).parse(b)),
+    "POST /api/video/studio/character": async (b) => (await import("./studiosync.js")).studioCharacterTake(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.string().uuid().parse(b.id)),
+    "POST /api/video/studio/board/bring": async (b) => {
+      const o = z.object({ id: z.string().uuid(), n: z.number().int().min(0).max(5000) }).parse(b);
+      const item = await (await import("./studiosync.js")).studioBoardBring(ctx, o.id, o.n);
+      await ensureVideoFolders();
+      return item;
+    },
+    "POST /api/video/studio/sync": async (b) => {
+      ctx.config.studioSync = z.object({ on: z.boolean() }).strict().parse(b).on;
+      await ctx.save();
+      if (ctx.config.studioSync) void import("./studiosync.js").then((m) => m.studioSyncTick(ctx)).catch(() => undefined);
+      return { auto: ctx.config.studioSync };
+    },
+    "POST /api/video/mix": async (b) => (await import("./filmstudio.js")).mixSounds(await filmFolder(ctx, String(b.folder ?? "")), actionInput<{ changes: import("./filmstudio.js").MixAsk[] }>("video_mix", b).changes),
     "POST /api/video/realistic/choices": async (b) => (await import("./realistic.js")).realisticChoices(ctx, await filmFolder(ctx, String(b.folder ?? "")), await labMachine()),
     // The video's sound with BitPull Studio (realaudio.ts, 1.73.0): list, price, make, put back, take away.
     "POST /api/video/audio": async (b) => (await import("./realaudio.js")).audioList(await filmFolder(ctx, String(b.folder ?? ""))),
@@ -2579,6 +2619,10 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     if (!liveBridge.handleUpgrade(req, socket, head) && !computer.voice?.handleUpgrade(req, socket, head, boundPort) && !browser.handleUpgrade(req, socket, head) && !terminal.handleUpgrade(req, socket, head) && !lsp.handleUpgrade(req, socket, head)) socket.destroy();
   });
   const stopUsage = startUsageReports(ctx);
+  // What was changed in Studio in the browser comes back; with "also in Studio" on, what is new here goes there.
+  const studioTimer = setInterval(() => void import("./studiosync.js").then((m) => m.studioSyncTick(ctx)).catch(() => undefined), 5 * 60_000);
+  studioTimer.unref();
+  server.on("close", () => clearInterval(studioTimer));
   // Work left at the person's Kaggle when BitPull was closed: followed again, its results come home.
   void (async () => {
     const { resumeKaggle } = await import("./kaggle.js");

@@ -141,12 +141,12 @@
       if (!c.ready) { q("[data-list]").innerHTML = `<p>${esc(t("err.realistic_needs_render"))}</p>`; return; }
       const open = c.open.places.map((p) => ({ model: "open", place: p.place, ok: p.ok, why: p.why, title: `${c.open.name} · ${t(`lab.uf.p.${p.place}`)}`, cost: p.place === "rented" ? null : 0, note: !p.ok ? t(p.why === "nvidia" ? "vs.real.why.nvidia" : `lab.uf.why.${p.why}`) : p.place === "rented" ? `${t("vs.real.open.large")} ${t("lab.uf.price", { n: p.creditsPerHour })} ${t("vs.real.most", { n: p.most })}` : p.place === "kaggle" ? t("lab.uf.kaggle", { n: p.hoursLeft ?? "?" }) : t("vs.real.open") }));
       // BitPull Studio's models (1.73.0): a range, every scene checked against the render and made again once if wrong.
-      const paid = c.paid.map((m) => ({ model: m.id, ok: m.ok, title: m.name, cost: m.credits, low: m.low, note: !m.ok ? t("vs.real.why.length", { n: m.longest ?? "?" }) : `${t(m.follows ? "vs.real.follows" : "vs.real.loose")} ${m.low != null ? t("vs.real.range", { low: m.low, n: m.credits }) : t("vs.real.credits", { n: m.credits })}` }));
+      const paid = c.paid.map((m) => ({ model: m.id, ok: m.ok, title: m.name, cost: m.credits, low: m.low, note: !m.ok ? t("vs.real.why.length", { n: m.longest ?? "?" }) : `${t(m.follows ? "vs.real.follows" : "vs.real.loose")} ${m.low != null ? t("vs.real.range", { low: m.low, n: m.credits }) : t("vs.real.credits", { n: m.credits })}${m.unused >= 1 ? ` ${t("vs.real.unused", { n: m.unused })}` : ""}` }));
       // The best result first (a paid model that follows every movement), then the free ones; what cannot be used now, last.
       const all = [...paid, ...open].sort((a, b) => Number(b.ok) - Number(a.ok));
       const item = (o) => `<label style="display:flex;gap:10px;align-items:flex-start;justify-content:flex-start;text-align:left;padding:8px 0"><input type="radio" name="vs-real" value="${all.indexOf(o)}" style="width:auto;flex:none;margin-top:4px" ${o.ok ? "" : "disabled"}><span><strong>${esc(o.title)}</strong> · ${esc(t(o.cost === 0 ? "vs.free" : "vs.paid"))}<br><span class="hint">${esc(o.note)}</span>${o.why === "connect" ? ` <button type="button" class="secondary" data-connect data-tip="tip.lab.uf.connect">${esc(t("kg.setup"))}</button>` : ""}</span></label>`;
       const ok = all.filter((o) => o.ok), no = all.filter((o) => !o.ok);
-      q("[data-list]").innerHTML = `<p><strong>${esc(t("vs.real.which"))}</strong></p>${ok.map(item).join("") || `<p class="hint">${esc(t("vs.real.none"))}</p>`}${no.length ? `<details ${ok.length ? "" : "open"}><summary>${esc(t("vs.real.more"))}</summary>${no.map(item).join("")}</details>` : ""}<fieldset data-scenes style="text-align:left;border:0;padding:0;margin:8px 0"><legend><strong>${esc(t("vs.real.scenes"))}</strong></legend>${c.scenes.map((x) => `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" value="${esc(x.id)}" checked style="width:auto;flex:none"><span>${esc(x.title || x.id)} <span class="hint">· ${esc(String(x.seconds))} s</span></span></label>`).join("")}<p class="hint">${esc(t("vs.real.scenes.hint"))}</p></fieldset><label class="field" style="display:block;text-align:left">${esc(t("vs.real.note"))}<textarea rows="2" maxlength="1500" data-note placeholder="${esc(t("vs.real.note.eg"))}"></textarea></label><p class="hint">${esc(t("vs.real.provider"))}</p>`;
+      q("[data-list]").innerHTML = `<p><strong>${esc(t("vs.real.which"))}</strong></p>${ok.map(item).join("") || `<p class="hint">${esc(t("vs.real.none"))}</p>`}${no.length ? `<details ${ok.length ? "" : "open"}><summary>${esc(t("vs.real.more"))}</summary>${no.map(item).join("")}</details>` : ""}<fieldset data-scenes style="text-align:left;border:0;padding:0;margin:8px 0"><legend><strong>${esc(t("vs.real.scenes"))}</strong></legend>${c.scenes.map((x) => `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" value="${esc(x.id)}" checked style="width:auto;flex:none"><span>${esc(x.title || x.id)} <span class="hint">· ${esc(String(x.seconds))} s</span></span></label>`).join("")}<p class="hint">${esc(t("vs.real.scenes.hint"))}</p></fieldset><label style="display:flex;gap:8px;align-items:center;text-align:left"><input type="checkbox" data-sound style="width:auto;flex:none" ${c.effects ? "" : "checked"}><span>${esc(t("vs.real.sound"))}<br><span class="hint">${esc(t("vs.real.sound.hint"))}</span></span></label><label class="field" style="display:block;text-align:left">${esc(t("vs.real.note"))}<textarea rows="2" maxlength="1500" data-note placeholder="${esc(t("vs.real.note.eg"))}"></textarea></label><p class="hint">${esc(t("vs.real.provider"))}</p>`;
       const go = q("[data-go]");
       const picked = () => all[Number(q("[name=vs-real]:checked")?.value ?? -1)];
       // One scene at a time, or a few, or all: the price follows the scenes chosen.
@@ -165,7 +165,7 @@
         const p = picked();
         go.disabled = true;
         const chosen = shots();
-        try { await api("/api/video/realistic", { folder, model: p.model, ...(chosen.length < c.scenes.length ? { shots: chosen } : {}), ...(p.place ? { place: p.place } : {}), ...(q("[data-note]").value.trim() ? { note: q("[data-note]").value.trim() } : {}) }); d.remove(); key = ""; host.refresh(); } catch (e) { fail(q("[data-msg]"), e); ready(); }
+        try { await api("/api/video/realistic", { folder, model: p.model, ...(chosen.length < c.scenes.length ? { shots: chosen } : {}), ...(p.place ? { place: p.place } : {}), ...(q("[data-note]").value.trim() ? { note: q("[data-note]").value.trim() } : {}), sound: q("[data-sound]").checked }); d.remove(); key = ""; host.refresh(); } catch (e) { fail(q("[data-msg]"), e); ready(); }
       };
     }
 
@@ -175,10 +175,17 @@
      * Every price is shown before anything is made.
      */
     async function audio(folder) {
-      const d = sheet(`<h3>${esc(t("vs.au.title"))}</h3><p class="hint">${esc(t("vs.au.text"))}</p><div data-list><p class="hint">${esc(t("lab.searching"))}</p></div><div class="msg" data-msg></div><div class="row"><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.au.close"))}</button></div>`);
+      const d = sheet(`<h3>${esc(t("vs.au.title"))}</h3><p class="hint">${esc(t("vs.au.text"))}</p><div data-list><p class="hint">${esc(t("lab.searching"))}</p></div><div class="msg" data-msg></div><div class="row"><button data-apply data-tip="vs.tip.au.apply">${esc(t("vs.au.apply"))}</button><button class="secondary" data-no data-tip="vs.tip.cancel">${esc(t("vs.au.close"))}</button></div>`);
       const q = (x) => d.querySelector(x);
       const msg = (text, bad) => { q("[data-msg]").className = bad ? "msg error" : "msg"; q("[data-msg]").textContent = text || ""; };
       q("[data-no]").onclick = () => d.remove();
+      // The scenes are not made again: only the sounds are put in the video, in a minute or so.
+      q("[data-apply]").onclick = async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        msg(t("vs.doing.assembling"));
+        try { await api("/api/video/sounds/apply", { folder }); msg(t("vs.au.applied")); host.refresh(); } catch (err) { msg(say(err), true); } finally { b.disabled = false; }
+      };
       let voices = { system: [], bitpull: [], own: [] };
       const voiceOptions = () => [
         ...voices.own.map((v) => `<option value="${esc(v.id)}">${esc(t("vs.au.v.own", { name: v.name }))}</option>`),
@@ -211,16 +218,33 @@
           <p><strong>${esc(t(`vs.au.role.${x.role}`))}</strong> · ${esc(x.name)} <span class="hint">· ${esc(t("vs.au.at", { n: x.startSec }))}</span>${x.replaced ? ` <span class="hint">· ${esc(t("vs.au.replaced"))}</span>` : ""}</p>
           ${x.words ? `<p class="hint">“${esc(x.words)}”</p>` : ""}
           <div class="row">${x.role === "voice" ? `<button type="button" data-redo data-tip="vs.tip.au.redo">${esc(t("vs.au.redo.btn"))}</button>` : ""}${x.replaced ? `<button type="button" class="secondary" data-undo data-tip="vs.tip.au.undo">${esc(t("vs.au.undo"))}</button>` : ""}${x.role !== "voice" ? `<button type="button" class="secondary" data-remove data-tip="vs.tip.au.remove">${esc(t("vs.au.remove"))}</button>` : ""}</div>
+          <details><summary>${esc(t("vs.au.mix"))}</summary><div class="row">
+            <label class="field">${esc(t("vs.au.vol"))}<input data-m="volume" type="range" min="0" max="2" step="0.05" value="${Number(x.volume)}"></label>
+            <label class="field">${esc(t("vs.au.scene"))}<select data-m="shot"><option value="">${esc(t("vs.au.scene.none"))}</option>${(list.shots || []).map((s) => `<option value="${esc(s.id)}" ${x.at?.shot === s.id ? "selected" : ""}>${esc(s.title || s.id)}</option>`).join("")}</select></label>
+            <label class="field">${esc(t("vs.au.start"))}<input data-m="startSec" type="number" min="0" step="0.1" value="${Number(x.at ? x.at.sec : x.startSec)}"></label>
+            <label class="field">${esc(t("vs.au.fadein"))}<input data-m="fadeIn" type="number" min="0" max="60" step="0.1" value="${Number(x.fadeIn)}"></label>
+            <label class="field">${esc(t("vs.au.fadeout"))}<input data-m="fadeOut" type="number" min="0" max="60" step="0.1" value="${Number(x.fadeOut)}"></label>
+            <label style="display:flex;gap:8px;align-items:center"><input data-m="loop" type="checkbox" style="width:auto" ${x.loop ? "checked" : ""}>${esc(t("vs.au.loop"))}</label></div>
+            <button type="button" class="secondary" data-mix data-tip="vs.tip.au.mix">${esc(t("vs.au.mix.save"))}</button></details>
           <div data-form hidden></div></div>`;
         q("[data-list]").innerHTML = `${list.sounds.map(row).join("") || `<p class="hint">${esc(t("vs.au.none"))}</p>`}
           <div class="card" style="text-align:left;margin:6px 0;padding:10px"><p><strong>${esc(t("vs.au.add"))}</strong></p>
-          <label class="field">${esc(t("vs.au.kind"))}<select data-kind><option value="music">${esc(t("vs.au.role.music"))}</option><option value="sound">${esc(t("vs.au.role.sound"))}</option></select></label>
+          <label class="field">${esc(t("vs.au.kind"))}<select data-kind><option value="music">${esc(t("vs.au.role.music"))}</option><option value="sound">${esc(t("vs.au.role.sound"))}</option><option value="ambience">${esc(t("vs.au.role.ambience"))}</option></select></label>
           <label class="field">${esc(t("vs.au.prompt"))}<input data-prompt maxlength="2000" placeholder="${esc(t("vs.au.prompt.eg"))}"></label>
           <div class="row"><label class="field">${esc(t("vs.au.seconds"))}<input data-seconds type="number" min="1" max="300" value="20"></label><label class="field">${esc(t("vs.au.start"))}<input data-start type="number" min="0" step="0.1" value="0"></label></div>
           <button type="button" data-add data-tip="vs.tip.au.add">${esc(t("vs.au.add.btn"))}</button></div>`;
         q("[data-add]").onclick = (e) => { const p = q("[data-prompt]").value.trim(); if (!p) return msg(t("vs.au.needwords"), true); make({ kind: q("[data-kind]").value, prompt: p, seconds: Number(q("[data-seconds]").value) || 20, startSec: Number(q("[data-start]").value) || 0 }, e.currentTarget); };
         d.querySelectorAll("[data-i]").forEach((card) => {
           const index = Number(card.dataset.i);
+          card.querySelector("[data-mix]").onclick = async (e) => {
+            const v = (k) => card.querySelector(`[data-m=${k}]`);
+            e.currentTarget.disabled = true;
+            try {
+              await api("/api/video/mix", { folder, changes: [{ index, volume: Number(v("volume").value), shot: v("shot").value || null, startSec: Number(v("startSec").value) || 0, fadeIn: Number(v("fadeIn").value) || 0, fadeOut: Number(v("fadeOut").value) || 0, loop: v("loop").checked }] });
+              await draw();
+              msg(t("vs.au.mix.saved"));
+            } catch (err) { msg(say(err), true); }
+          };
           const sound = list.sounds.find((x) => x.index === index);
           const undo = card.querySelector("[data-undo]");
           if (undo) undo.onclick = async () => { try { await api("/api/video/audio/undo", { folder, index }); msg(t("vs.au.done")); await draw(); } catch (e) { msg(say(e), true); } };
@@ -251,18 +275,34 @@
       draw(folder, s) {
         const run = s.making;
         const working = run && (run.state === "making" || run.state === "assembling");
-        const now = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look, s.quick, s.busy]);
+        const now = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => [x.state, x.phase]), run?.spent, look, s.quick, s.busy, document.documentElement.lang]);
         if (now === key) return;
         if (key && !JSON.parse(key)[2] && s.realistic) { look = "realistic"; host.look(look); }
         if (!s.realistic && look === "realistic") { look = "render"; host.look(look); }
-        key = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => x.state), look, s.quick, s.busy]);
+        key = JSON.stringify([folder, !!s.video, s.realistic, run?.state, run?.error, run?.shots?.map((x) => [x.state, x.phase]), run?.spent, look, s.quick, s.busy, document.documentElement.lang]);
         box.hidden = !s.video;
         if (box.hidden) return;
+        // The steps really done, never an invented percentage: the providers do not give one.
+        const at = (x) => (x.state === "done" || x.state === "failed" ? x.state : x.state === "waiting" ? "waiting" : ["checking", "lipsync"].includes(x.phase) ? x.phase : "making");
+        const step = { waiting: 0, making: 1, checking: 2, lipsync: 2, done: 3, failed: 3 };
+        const name = (x) => t("vs.real.scene", { n: x.id.replace(/^s(?=\d+$)/, "") });
+        const progress = () => `<progress style="width:100%" max="${run.shots.length * 3 + 1}" value="${run.shots.reduce((n, x) => n + step[at(x)], 0)}" aria-label="${esc(t("vs.real.steps"))}"></progress>
+          <div class="hint">${run.shots.length > 12 ? "" : `${run.shots.map((x) => `${esc(name(x))}: ${esc(t(`vs.real.ph.${at(x)}`))}`).join(" · ")}<br>`}<span data-clock></span>${run.usual ? ` · ${esc(t("vs.real.usual", { n: Math.max(1, Math.round(run.usual / 60)) }))}` : ""}${run.spent ? ` · ${esc(t("vs.real.spent", { n: run.spent }))}` : ""}</div>`;
+        // Delivered but not right, or never looked at: said, not hidden.
+        const told = (how) => (!run || working ? [] : run.shots.filter((x) => x.state === "done" && x.error?.startsWith(how))).map(name).join(", ");
+        const unchecked = told("not checked"), kept = told("kept:");
         const done = run?.shots?.filter((x) => x.state === "done").length ?? 0;
         box.innerHTML = `${s.realistic ? `<div class="vv-row" role="group"><button type="button" data-look="render" class="${look === "render" ? "" : "secondary"}" aria-pressed="${look === "render"}" data-tip="vs.tip.real.render">${esc(t("vs.real.render"))}</button><button type="button" data-look="realistic" class="${look === "realistic" ? "" : "secondary"}" aria-pressed="${look === "realistic"}" data-tip="vs.tip.real.real">${esc(t("vs.real.real"))}</button></div>` : ""}
-          ${working ? `<div class="vv-row"><span class="spin" aria-hidden="true"></span><span>${esc(run.state === "assembling" ? t("vs.doing.assembling") : t("vs.real.making", { name: run.name, done, n: run.shots.length }))}</span><button type="button" class="secondary" data-stop data-tip="vs.tip.real.stop">${esc(t("vs.stop"))}</button></div>` : `<div class="vv-row"><button type="button" class="${s.realistic ? "secondary" : ""}" data-real data-tip="vs.tip.real">${esc(t(s.realistic ? "vs.real.again" : "vs.real"))}</button>${s.realistic ? "" : `<span class="hint">${esc(t("vs.real.hint"))}</span>`}</div>`}
+          ${working ? `<div class="vv-row"><span class="spin" aria-hidden="true"></span><span>${esc(run.state === "assembling" ? t("vs.doing.assembling") : t("vs.real.making", { name: run.name, done, n: run.shots.length }))}</span><button type="button" class="secondary" data-stop data-tip="vs.tip.real.stop">${esc(t("vs.stop"))}</button></div>${progress()}` : `<div class="vv-row"><button type="button" class="${s.realistic ? "secondary" : ""}" data-real data-tip="vs.tip.real">${esc(t(s.realistic ? "vs.real.again" : "vs.real"))}</button>${s.realistic ? "" : `<span class="hint">${esc(t("vs.real.hint"))}</span>`}</div>`}
           ${s.quick && !working ? `<div class="vv-row"><button type="button" class="secondary" data-best data-tip="vs.tip.best" ${s.busy ? "disabled" : ""}>${esc(t("vs.best"))}</button><span class="hint">${esc(t("vs.best.hint"))}</span></div>` : ""}
+          ${unchecked ? `<p class="hint">${esc(t("vs.real.unchecked", { list: unchecked }))}</p>` : ""}${kept ? `<p class="hint">${esc(t("vs.real.kept", { list: kept }))}</p>` : ""}
           <div class="msg ${run?.state === "failed" ? "error" : ""}" data-msg>${run && !working && run.state !== "done" && run.error && run.error !== "stopped" ? esc(say(run.error)) : ""}</div>`;
+        const clock = box.querySelector("[data-clock]");
+        if (clock) {
+          const show = () => { if (!clock.isConnected) return clearInterval(tick); const n = Math.max(0, Math.floor((Date.now() - Date.parse(run.startedAt)) / 1000)); clock.textContent = t("vs.real.time", { t: `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}` }); };
+          const tick = setInterval(show, 1000);
+          show();
+        }
         box.querySelectorAll("[data-look]").forEach((b) => (b.onclick = () => { look = b.dataset.look; host.look(look); this.draw(folder, s); }));
         // From the quick version to the best one, scene by scene, without building anything again.
         const best = box.querySelector("[data-best]");
@@ -270,7 +310,9 @@
         const real = box.querySelector("[data-real]");
         if (real) real.onclick = () => choose(folder);
         // The sound apart: voices made again, music and effects added (BitPull Studio).
-        if (real && !box.querySelector("[data-audio]")) real.insertAdjacentHTML("afterend", ` <button type="button" class="secondary" data-audio data-tip="vs.tip.au">${esc(t("vs.au.btn"))}</button>`);
+        if (real && !box.querySelector("[data-audio]")) real.insertAdjacentHTML("afterend", ` <button type="button" class="secondary" data-audio data-tip="vs.tip.au">${esc(t("vs.au.btn"))}</button> <button type="button" class="secondary" data-share data-tip="ss.tip.share">${esc(t("ss.share"))}</button>`);
+        const share = box.querySelector("[data-share]");
+        if (share) share.onclick = async () => { share.disabled = true; share.textContent = t("ss.sharing"); try { const r = await api("/api/video/studio/share", { folder }); share.textContent = t("ss.shared"); if (r.project?.error) fail(box.querySelector("[data-msg]"), new Error(r.project.error)); } catch (e) { share.disabled = false; share.textContent = t("ss.share"); fail(box.querySelector("[data-msg]"), e); } };
         const au = box.querySelector("[data-audio]");
         if (au) au.onclick = () => audio(folder);
         const stop = box.querySelector("[data-stop]");

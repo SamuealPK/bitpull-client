@@ -157,6 +157,14 @@ function context(cfg: Config): AgentContext {
   return { config: cfg, client: new CoordinatorClient(cfg.coordinatorUrl, cfg.token), save: () => saveConfig(cfg) };
 }
 
+/** In a log file every line says when it was written (2026-12-25): an error could not be matched with what was happening. */
+function timedLog() {
+  for (const k of ["log", "info", "warn", "error"] as const) {
+    const write = console[k].bind(console);
+    console[k] = (...a: unknown[]) => write(new Date().toISOString(), ...a);
+  }
+}
+
 function requireLogin(cfg: Config): void {
   if (!cfg.token) throw new Error('Not logged in on this computer. Run "bitpull login --device" and approve the code on the website (or open the BitPull app and log in there).');
 }
@@ -777,6 +785,7 @@ async function main(argv: string[]): Promise<void> {
     case "start":
     case "serve": {
       requireLogin(cfg);
+      if (!process.stdout.isTTY) timedLog();
       const node = await startNode(ctx, bitpullHome());
       const control = await startControlServer(ctx, node, undefined, { onLogout: () => setTimeout(() => void stop(), 300) });
       // Lets the desktop app tell whether the running agent matches its own version (after an update).
@@ -785,7 +794,8 @@ async function main(argv: string[]): Promise<void> {
       void import("./clishim.js").then((m) => m.ensureCliShim()).catch(() => undefined);
       // Tab completion ready by itself after an install or an update: Ollama and the code model, if missing.
       void autoSetupCompletion(ctx.config, () => ctx.save(), agentVersion()).catch(() => undefined);
-      console.log(`BitPull is running. Dashboard: ${dashboardUrl(cfg)}`);
+      // A log file never gets the panel's token.
+      console.log(`BitPull is running. Dashboard: ${process.stdout.isTTY ? dashboardUrl(cfg) : dashboardUrl(cfg).split("#")[0]}`);
       console.log("Connecting to the network in the background (see the dashboard or \"bitpull status\").");
       const stop = async () => {
         control.close();

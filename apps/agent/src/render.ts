@@ -194,6 +194,23 @@ export interface RenderPlan {
 
 const GPU_ORDER: GpuClass[] = ["consumer", "high", "power", "ultra", "datacenter", "a100", "h100", "h200", "b200"];
 
+/**
+ * This computer as it is now. The network's picture of it is up to half a minute old, and with another Blender open it
+ * lends nothing for a moment: a video was refused on the Mac that had just rendered it (2026-12-25). Its own work is
+ * planned anyway and waits there in line.
+ */
+export async function withThisComputer<N extends { id: string; online: boolean; inNetwork: boolean; capacity?: unknown }>(ctx: AgentContext, nodes: N[]): Promise<N[]> {
+  const mine = nodes.find((n) => n.id === ctx.config.nodeId);
+  if (!mine?.online || !mine.inNetwork || mine.capacity) return nodes;
+  const { detectCapacity, lendingAllowed } = await import("./worker.js");
+  const now = await lendingAllowed(ctx.config.lending);
+  if (!now.own && !["blender_running", "memory_pressure"].includes(now.reason ?? "")) return nodes;
+  const { selectSandbox } = await import("./sandbox.js");
+  const { sandbox } = ctx.config.lending.containers ? await selectSandbox(ctx.config.lending.sandbox) : { sandbox: null };
+  const capacity = await detectCapacity(ctx.config.lending, ctx.config.ollamaUrl, sandbox).catch(() => null);
+  return capacity ? nodes.map((n) => (n === mine ? { ...n, capacity } : n)) : nodes;
+}
+
 /** Plans a render: reads the scene, chooses the parts and the card, and says what it may cost. Spends nothing. */
 export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: RenderPlace; teamId?: string; engine?: Engine }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
   const file = input.file;
@@ -269,7 +286,10 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const canRender = (c: NonNullable<(typeof me.nodes)[number]["capacity"]>, id?: string) => eevee ? !!c.nativeBlender && c.memoryMb >= memoryMb && (!!c.eevee || (here && id === ctx.config.nodeId)) :
     (gpu === "none" && !!c.nativeBlender) ||
     (c.containers && (!c.platforms || c.platforms.includes("linux/amd64")) && c.memoryMb >= memoryMb && (gpu === "none" || !!c.containerGpu));
-  const own = placement === "group" ? [] : (me.nodes ?? []).filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity, n.id));
+  const nodes = placement === "group" ? [] : await withThisComputer(ctx, me.nodes ?? []);
+  const own = nodes.filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity, n.id));
+  // On, but doing something else for a moment: never told as "cannot use Eevee" (2026-12-25).
+  if (eevee && !own.length && nodes.some((n) => n.online && n.inNetwork && !n.capacity)) throw new ToolError("eevee_computer_busy: the person's computers that are on are busy or do not work for BitPull right now (another Blender open, memory full, or lending off). Nothing is wrong with Eevee: try again in a minute.");
   if (eevee && !own.length) throw new ToolError("eevee_no_computer: none of the person's computers that are on can use Eevee (Blender installed, a graphics card, BitPull 1.78.0 or later). Turn one on, or choose Cycles.");
   if (placement === "mine" && !own.length) {
     const mine = (me.nodes ?? []).filter((n) => n.inNetwork);
@@ -653,11 +673,14 @@ files = sorted(f for f in os.listdir(src) if f.startswith("frame_"))
 s = bpy.context.scene
 s.sequence_editor_create()
 first = os.path.join(src, files[0])
-strip = s.sequence_editor.sequences.new_image("frames", first, 1, 1)
+seq = s.sequence_editor.sequences if hasattr(s.sequence_editor, "sequences") else s.sequence_editor.strips
+strip = seq.new_image("frames", first, 1, 1)
 for f in files[1:]:
     strip.elements.append(f)
 img = bpy.data.images.load(first)
 s.render.resolution_x, s.render.resolution_y = img.size[0], img.size[1]
+# The pictures already have their look (AgX): once more on top of it made the finished video grey (2026-12-25).
+s.view_settings.view_transform = "Standard"
 s.render.resolution_percentage = 100
 s.render.fps = max(1, round(fps)); s.render.fps_base = s.render.fps / fps if fps else 1
 s.frame_start, s.frame_end = 1, len(files)

@@ -8,7 +8,7 @@ import { hoursFor, renderPlaces, unpackFrames } from "../src/farrender.js";
 import { REALISTIC_SCRIPT, RENDERALL_SCRIPT } from "../src/farscripts.js";
 import { addMedia, createFilm, filmStatus, makeVideo, makeVideos, readFilm, renderFilm, resumeFilms, saveFilm } from "../src/films.js";
 import { PACKAGE } from "../src/kaggle.js";
-import { PIP, realisticChoices, realisticForTests, realisticRun, startRealistic } from "../src/realistic.js";
+import { PIP, realisticChoices, realisticForTests, realisticText, realisticRun, startRealistic } from "../src/realistic.js";
 import { planRender } from "../src/render.js";
 import type { AgentContext } from "../src/tools.js";
 
@@ -129,14 +129,24 @@ describe("make it realistic", () => {
     await expect(startRealistic(ctx(), folder, { model: "seed" }, NONE)).rejects.toThrow("realistic_running");
     const r = await ended();
     expect(r).toMatchObject({ state: "done", spent: 10 });
-    // One run on Studio for the whole video, with the most approved, each scene with its clip and three moments.
-    expect(asked).toHaveLength(1);
+    // The first scene alone, then the others with a frame of it as reference: the same light and subject in all of them.
+    expect(asked).toHaveLength(2);
     expect(asked[0]).toMatchObject({ model: "seed", resolution: "480p", aspect: "16:9", max_credits: 12 });
-    expect(asked[0].scenes).toHaveLength(2);
+    expect(asked.map((a) => a.scenes.map((s: any) => s.id))).toEqual([["s1"], ["s2"]]);
+    expect(asked[1].references).toHaveLength(asked[0].references.length + 1);
+    expect(asked[1].scenes[0].prompt).toContain("the same person, clothes, vehicle, light, sky");
+    expect(asked[0].scenes[0].prompt).not.toContain("frames of scenes already made");
+    // Never more than what was agreed for all of them: what the first one took is counted.
+    expect(asked[1].max_credits).toBeLessThan(asked[0].max_credits);
     expect(asked[0].scenes[0]).toMatchObject({ id: "s1", seconds: 1 });
     expect(asked[0].scenes[0].stills).toHaveLength(3);
     expect(asked[0].scenes[0].video).toMatch(/^upload:/);
-    expect(asked[0].scenes[0].prompt).toContain("at sunset");
+    // The person's request: first in every scene's prompt, and to the agent as a change to check (2026-12-26).
+    for (const a of asked) expect(a.scenes[0].prompt).toMatch(/^The person's own request, to follow first: at sunset\n/);
+    expect((await readFilm(folder)).changes).toEqual([expect.objectContaining({ text: "at sunset", shot: null, done: false })]);
+    expect(await realisticText(folder)).toMatch(/asked for this version: "at sunset"[\s\S]*No sound came with s1, s2/);
+    // Without effects in the film, the model is asked for the sounds too.
+    expect(asked.map((a) => a.scenes[0].sound)).toEqual([true, true]);
     // The clip sent is as long as the model makes, the last picture held.
     const clips = uploads.filter((u) => u.type === "video/mp4");
     expect(clips).toHaveLength(2);
@@ -161,7 +171,7 @@ describe("make it realistic", () => {
     asked = [];
     await startRealistic(ctx(), folder, { model: "seed" }, NONE);
     expect((await ended()).state).toBe("done");
-    const [s1, s2] = asked[0].scenes;
+    const [s1, s2] = asked.flatMap((a) => a.scenes);
     expect(s1.voice).toBeUndefined();
     expect(s2.voice).toMatch(/^upload:/);
     // The voice of the second scene: 24 frames long, the line placed at its frame 7 (0.25 s at 24 fps, from 1).

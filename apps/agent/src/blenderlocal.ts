@@ -83,10 +83,12 @@ bpy.ops.render.render(write_still=False)
 type WarmState = Record<string, string>;
 const warmFile = () => join(bitpullHome(), "blender-warm.json");
 let warming: Promise<void> | null = null;
+const SMALL_MAC = 8.5 * 1024 ** 3;
 
 /** "done" once this Blender version has used the graphics card here, "warming" while it does, "no" before. */
 export async function gpuWarmState(): Promise<"done" | "warming" | "no" | "not_needed"> {
-  if (process.platform !== "darwin") return "not_needed";
+  // With 8 GB or less it is never prepared (see warmBlenderGpu): the notice stayed for ever, also on finished videos.
+  if (process.platform !== "darwin" || (await import("node:os")).totalmem() <= SMALL_MAC) return "not_needed";
   const b = await installedBlender();
   if (!b) return "not_needed";
   const { readFile } = await import("node:fs/promises");
@@ -100,7 +102,7 @@ export function warmBlenderGpu(): void {
   warming = (async () => {
     const { totalmem } = await import("node:os");
     // 8 GB or less: renders there use the processors, the graphics card is never prepared.
-    if (totalmem() <= 8.5 * 1024 ** 3) return;
+    if (totalmem() <= SMALL_MAC) return;
     if ((await gpuWarmState()) !== "no") return;
     const b = await installedBlender();
     if (!b) return;

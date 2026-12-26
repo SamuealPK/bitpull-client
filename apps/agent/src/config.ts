@@ -165,6 +165,8 @@ export interface Config {
   autoUpdate?: boolean;
   /** The Ollama that BitPull installed updates itself when no model is in use (default true, 2026-12-25). */
   engineAutoUpdate?: boolean;
+  /** Finished videos and the media library also in BitPull Studio in the browser, by themselves (off until turned on, 2026-12-25). */
+  studioSync?: boolean;
   /** The version of the desktop app that ran last, and the one just installed, until the person has read the notice. */
   seenVersion?: string;
   updatedTo?: string | null;

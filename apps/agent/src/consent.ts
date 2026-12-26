@@ -5,7 +5,7 @@
  * pages or opening the computer to others: those keep their own question.
  */
 export const ON_REQUEST = new Set([
-  "render", "video_render", "video_realistic", "video_audio", "video_studio", "video_director", "video_asset_get", "video_voice",
+  "render", "video_render", "video_realistic", "video_audio", "video_studio", "video_studio_tool", "video_director", "video_asset_get", "video_voice",
   "cloud_agent_start", "project_agent_start", "project_agent_message",
   "publish", "publish_site", "publish_repo", "template_publish", "skill_publish", "video_publish_social",
 ]);
