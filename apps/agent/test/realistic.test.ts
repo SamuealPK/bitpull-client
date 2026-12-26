@@ -8,7 +8,7 @@ import { hoursFor, renderPlaces, unpackFrames } from "../src/farrender.js";
 import { REALISTIC_SCRIPT, RENDERALL_SCRIPT } from "../src/farscripts.js";
 import { addMedia, createFilm, filmStatus, makeVideo, makeVideos, readFilm, renderFilm, resumeFilms, saveFilm } from "../src/films.js";
 import { PACKAGE } from "../src/kaggle.js";
-import { PIP, realisticChoices, realisticForTests, realisticText, realisticRun, startRealistic } from "../src/realistic.js";
+import { NOTE_MAX, PIP, realisticChoices, realisticForTests, realisticText, realisticRun, startRealistic } from "../src/realistic.js";
 import { planRender } from "../src/render.js";
 import type { AgentContext } from "../src/tools.js";
 
@@ -178,6 +178,58 @@ describe("make it realistic", () => {
     const wav = JSON.parse(uploads.find((u) => u.type === "audio/wav")!.bytes.toString());
     expect(wav.frames).toBe(24);
     expect(wav.voices[0].frame).toBeCloseTo(7, 5);
+  });
+
+  /** Studio's answer for a quality it has, or its lowest one (a real model has 720p and 1080p). */
+  const twoQualities = { remakeOptions: async (b: any) => { const r = ["720p", "1080p"].includes(b.resolution) ? b.resolution : "720p"; return { models: [{ id: "seed", name: "S", follows: true, resolution: r, ok: true, low: r === "1080p" ? 25 : 10, credits: r === "1080p" ? 30 : 12, lengths: b.scenes.map(() => 4) }] }; } };
+  it("lists each quality once with its price, and makes the scenes in the one chosen (2026-12-26)", async () => {
+    const c = await realisticChoices(ctx(twoQualities), folder, NONE, { qualities: true });
+    expect(c.paid[0]!.qualities).toEqual([{ resolution: "720p", low: 10, credits: 12 }, { resolution: "1080p", low: 25, credits: 30 }]);
+    await startRealistic(ctx(twoQualities), folder, { model: "seed", resolution: "1080p" }, NONE);
+    expect(await ended()).toMatchObject({ state: "done", resolution: "1080p" });
+    expect(asked[0]).toMatchObject({ resolution: "1080p", max_credits: 30 });
+    // Never another quality than the one chosen.
+    await expect(startRealistic(ctx(twoQualities), folder, { model: "seed", resolution: "4k" }, NONE)).rejects.toThrow("realistic_no_model");
+  });
+
+  it("a long request reaches the model whole, with the scene's title", async () => {
+    const note = `${"x".repeat(NOTE_MAX - 4)} END`;
+    await startRealistic(ctx(), folder, { model: "seed", note }, NONE);
+    expect((await ended()).state).toBe("done");
+    for (const s of asked.flatMap((a) => a.scenes)) {
+      expect(s.prompt.length).toBeLessThanOrEqual(3800);
+      expect(s.prompt.slice(0, 2790)).toContain(" END");
+      expect(s.prompt.slice(0, 2790)).toContain(`This scene: Scene ${s.id}.`);
+    }
+  });
+
+  it("new sounds take the place of audio/mix.wav in the realistic version only, unless the person keeps both", async () => {
+    mkdirSync(join(folder, "audio"), { recursive: true });
+    writeFileSync(join(folder, "audio", "mix.wav"), "W");
+    const heard = (file: string) => (JSON.parse(readFileSync(file, "utf8")).sounds as { path: string }[]).some((x) => x.path.endsWith("mix.wav"));
+    expect((await realisticChoices(ctx(), folder, NONE)).mix).toBe(true);
+    // Nothing said: the soundtrack stays, and no second one is made over it.
+    await startRealistic(ctx(), folder, { model: "seed" }, NONE);
+    let r = await ended();
+    expect(r.sound).toBeUndefined();
+    expect(heard(r.video!)).toBe(true);
+    await startRealistic(ctx(), folder, { model: "seed", sound: true }, NONE);
+    r = await ended();
+    expect(r.sound).toBe(true);
+    expect(heard(r.video!)).toBe(false);
+    expect(heard(await makeVideo(folder, { look: "render" }))).toBe(true);
+    await startRealistic(ctx(), folder, { model: "seed", sound: true, keepMix: true }, NONE);
+    expect(heard((await ended()).video!)).toBe(true);
+  });
+
+  it("says which reference pictures are used and which are not", async () => {
+    const film = await readFilm(folder);
+    for (let i = 1; i <= 5; i++) {
+      const m = await addMedia(ctx(), { data: `data:image/png;base64,${Buffer.from(`png${i}`).toString("base64")}`, fileName: `p${i}.png`, name: `p${i}` }, { chosenByPerson: true });
+      film.references.push({ mediaId: m.id, role: i === 2 || i === 4 ? "setting" : "character" } as never);
+    }
+    await saveFilm(folder, film);
+    expect((await realisticChoices(ctx(), folder, NONE)).pictures).toEqual({ used: ["p1", "p3", "p5", "p2"], left: ["p4"] });
   });
 
   it("makes one scene at a time, with the scenes already made as references for the same people", async () => {

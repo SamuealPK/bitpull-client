@@ -36,9 +36,19 @@ export async function availableMb(): Promise<number> {
 }
 
 /**
+ * A Mac's pressure from the system's level (1 normal, 2 warning, 4 critical) and the swap added since the job began.
+ * 1.5 GB more is critical only when the system warns too: a Mac with 8 GB moves other programs' idle memory to swap as
+ * soon as Blender opens a scene, and every part was stopped with no frame while the system was fine (2026-12-26).
+ * 4 GB more is critical anyway (one was swapping 6 GB before anyone noticed, 2026-12-09).
+ */
+export function macPressure(level: number, moreSwapMb: number): Pressure {
+  if (level >= 4 || moreSwapMb > 4096 || (level >= 2 && moreSwapMb > 1536)) return "critical";
+  return level >= 2 ? "warn" : "ok";
+}
+
+/**
  * The computer's memory pressure now. On a Mac the system's own level (normal, warning, critical); elsewhere the share
- * of memory still available (under 12%: warn, under 6%: critical). `swapBaseMb`: swap when the job began; 1.5 GB more
- * since then counts as critical on a Mac (it was swapping 6 GB before anyone noticed).
+ * of memory still available (under 12%: warn, under 6%: critical). `swapBaseMb`: swap when the job began (macPressure).
  */
 export async function memoryPressure(swapBaseMb?: number | null): Promise<Pressure> {
   if (platform() === "darwin") {
@@ -46,12 +56,8 @@ export async function memoryPressure(swapBaseMb?: number | null): Promise<Pressu
     try {
       level = Number((await exec("sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], { timeout: 3000 })).stdout.trim()) || 1;
     } catch {}
-    if (level >= 4) return "critical";
-    if (swapBaseMb != null) {
-      const now = await swapUsedMb();
-      if (now != null && now - swapBaseMb > 1536) return "critical";
-    }
-    return level >= 2 ? "warn" : "ok";
+    const now = swapBaseMb != null && level < 4 ? await swapUsedMb() : null;
+    return macPressure(level, now != null ? now - swapBaseMb! : 0);
   }
   const share = (await availableMb()) / (totalmem() / 1024 / 1024);
   return share < 0.06 ? "critical" : share < 0.12 ? "warn" : "ok";
@@ -83,17 +89,18 @@ export async function otherBlenders(ours: Set<number> = new Set()): Promise<Blen
         .map((m) => ({ pid: Number(m[1]), elapsed: "?" }))
         .filter((p) => !ours.has(p.pid));
     }
-    const { stdout } = await exec("ps", ["-axo", "pid=,etime=,command="], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
+    const { stdout } = await exec("ps", ["-axo", "pid=,pgid=,etime=,command="], { timeout: 5000, maxBuffer: 8 * 1024 * 1024 });
     const out: BlenderProcess[] = [];
     for (const line of stdout.split("\n")) {
-      const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+      const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
       if (!m) continue;
-      const cmd = m[3]!;
+      const cmd = m[4]!;
       // The Blender program itself (Blender.app or a blender binary), not a helper that only mentions it.
       if (!/(^|\/)(Blender|blender)(\.exe)?(\s|$)/.test(cmd)) continue;
       const pid = Number(m[1]);
-      if (ours.has(pid) || pid === process.pid) continue;
-      out.push({ pid, elapsed: m[2]!, file: /\s(\S+\.blend)\b/.exec(cmd)?.[1] });
+      // Started through a virtual screen: ours is the group, not the process.
+      if (ours.has(pid) || ours.has(Number(m[2])) || pid === process.pid) continue;
+      out.push({ pid, elapsed: m[3]!, file: /\s(\S+\.blend)\b/.exec(cmd)?.[1] });
     }
     return out;
   } catch {

@@ -1678,10 +1678,10 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // "Make it realistic" (2026-12-16): the whole video made again by the AI the person chose, following the render.
     "POST /api/video/realistic": async (b) => {
       const { startRealistic } = await import("./realistic.js");
-      const o = z.object({ folder: z.string().min(1).max(4000), model: z.string().min(1).max(120), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(1500).optional(), sound: z.boolean().optional() }).parse(b);
+      const o = z.object({ folder: z.string().min(1).max(4000), model: z.string().min(1).max(120), place: z.enum(["mine", "network", "kaggle", "rented"]).optional(), shots: z.array(z.string().max(80)).max(200).optional(), note: z.string().max(2400).optional(), sound: z.boolean().optional(), resolution: z.enum(["480p", "720p", "1080p", "4k"]).optional(), keepMix: z.boolean().optional() }).parse(b);
       return startRealistic(ctx, await filmFolder(ctx, o.folder), o, await labMachine());
     },
-    "POST /api/video/realistic/price": async (b) => (await import("./realistic.js")).realisticPrice(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.object({ model: z.string().max(120), shots: z.array(z.string().max(80)).max(200).optional() }).parse(b)),
+    "POST /api/video/realistic/price": async (b) => (await import("./realistic.js")).realisticPrice(ctx, await filmFolder(ctx, String(b.folder ?? "")), z.object({ model: z.string().max(120), shots: z.array(z.string().max(80)).max(200).optional(), resolution: z.enum(["480p", "720p", "1080p", "4k"]).optional() }).parse(b)),
     // All of Studio for a video of this computer (filmstudio.ts): checked by the action's own schema.
     "POST /api/video/studio/tool": async (b) => (await import("./filmstudio.js")).studioCall(ctx, await filmFolder(ctx, String(b.folder ?? "")), actionInput<Parameters<typeof import("./filmstudio.js").studioCall>[2]>("video_studio_tool", b)),
     "POST /api/video/studio/take": async (b) => {
@@ -1718,7 +1718,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       return { auto: ctx.config.studioSync };
     },
     "POST /api/video/mix": async (b) => (await import("./filmstudio.js")).mixSounds(await filmFolder(ctx, String(b.folder ?? "")), actionInput<{ changes: import("./filmstudio.js").MixAsk[] }>("video_mix", b).changes),
-    "POST /api/video/realistic/choices": async (b) => (await import("./realistic.js")).realisticChoices(ctx, await filmFolder(ctx, String(b.folder ?? "")), await labMachine()),
+    "POST /api/video/realistic/choices": async (b) => (await import("./realistic.js")).realisticChoices(ctx, await filmFolder(ctx, String(b.folder ?? "")), await labMachine(), { qualities: true }),
     // The video's sound with BitPull Studio (realaudio.ts, 1.73.0): list, price, make, put back, take away.
     "POST /api/video/audio": async (b) => (await import("./realaudio.js")).audioList(await filmFolder(ctx, String(b.folder ?? ""))),
     "POST /api/video/audio/voices": async (b) => ctx.client.studioTool<{ system: { id: string; lang: string; sex: string; age: string; style?: string }[]; bitpull: { id: string; name?: string }[]; own: { id: string; name: string }[] }>("studio_voices", typeof b.language === "string" && b.language ? { language: b.language.slice(0, 10) } : {}),

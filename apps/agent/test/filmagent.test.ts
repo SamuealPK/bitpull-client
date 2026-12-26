@@ -50,6 +50,20 @@ describe("an agent that makes a film", () => {
     expect(v.events.filter((e: any) => e.code === "model_wait")).toHaveLength(2);
   });
 
+  it("goes on after a long pause of the model and one drop of the network (2026-12-26)", async () => {
+    const paused = () => new ApiError(503, "provider_paused");
+    const p = await start([paused(), paused(), paused(), paused(), new TypeError("fetch failed")], { waits: [0.01, 0.01, 0.01, 0.01] });
+    const s = await p.open();
+    await p.api("/api/projects/send", { id: s.id, text: "go" });
+    expect((await p.until(s.id, ended)).status).toBe("done");
+  });
+  it("still ends when the network never comes back", async () => {
+    const p = await start(Array.from({ length: 6 }, () => new TypeError("fetch failed")), { waits: [0.01, 0.01, 0.01] });
+    const s = await p.open();
+    await p.api("/api/projects/send", { id: s.id, text: "go" });
+    expect((await p.until(s.id, ended)).status).toBe("error");
+  });
+
   it("asks for smaller parts when an action was cut, instead of the same long file again", async () => {
     const p = await start([
       { content: "", cutOff: true },

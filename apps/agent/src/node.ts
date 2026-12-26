@@ -232,7 +232,12 @@ export async function startNode(ctx: AgentContext, home: string, opts: { heartbe
     .catch(() => undefined)
     .finally(() => (dockerReady = true));
   // The first use of the graphics card by Blender, prepared once in the background (macOS, 2026-12-09).
-  if (!process.env.VITEST) setTimeout(() => { warmBlenderGpu(); void tryEevee().catch(() => undefined); }, 60_000).unref();
+  if (!process.env.VITEST) {
+    const eevee = () => void tryEevee().catch(() => undefined);
+    setTimeout(() => { warmBlenderGpu(); eevee(); }, 60_000).unref();
+    // Again when a try is due: after one that failed, or when Blender was installed or updated meanwhile (2026-12-26).
+    setInterval(eevee, 10 * 60_000).unref();
+  }
   const worker = startWorker(ctx, {
     // Someone in the office is waiting for each answer.
     pollMs: opts.workerPollMs ?? (company ? 1000 : undefined),

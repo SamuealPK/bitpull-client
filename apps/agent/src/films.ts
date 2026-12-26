@@ -118,6 +118,8 @@ export interface FilmFile {
   video?: string;
   /** The same video made realistic (2026-12-16): the first one stays, the person switches between the two. */
   videoRealistic?: string;
+  /** The realistic version has new sounds of its own: audio/mix.wav is only in the first one (2026-12-26). */
+  realisticNoMix?: boolean;
   /**
    * Basic timeline (gap analysis, 2026-12-11): the shots in the order they are put together, each cut at the start
    * and end (seconds) and with a dissolve into the next one (seconds). Shots not in it are left out. Absent = every
@@ -1167,6 +1169,23 @@ args = json.loads(sys.argv[sys.argv.index("--") + 1])
 s = bpy.context.scene
 s.sequence_editor_create()
 seq = s.sequence_editor.sequences if hasattr(s.sequence_editor, "sequences") else s.sequence_editor.strips
+def size(path):
+    img = bpy.data.images.load(path)
+    wh = (img.size[0], img.size[1])
+    bpy.data.images.remove(img)
+    return wh
+# Realistic scenes may be larger than the render (a better quality): the video is as large as the largest of them.
+grow = 1
+for d in args.get("larger", []):
+    first = sorted(f for f in os.listdir(d) if f.startswith("frame_"))[:1] if os.path.isdir(d) else []
+    if first:
+        w, h = size(os.path.join(d, first[0]))
+        grow = max(grow, min(w / args["width"], h / args["height"]))
+if grow > 1:
+    args["width"], args["height"] = round(args["width"] * grow / 2) * 2, round(args["height"] * grow / 2) * 2
+def fill(strip, w, h):
+    if grow > 1:
+        strip.transform.scale_x = strip.transform.scale_y = max(args["width"] / w, args["height"] / h)
 frame = 1
 channel = 1
 prev = None
@@ -1178,6 +1197,8 @@ for n, item in enumerate(args["shots"]):
         start = frame - fade
         strip = seq.new_movie("shot%d" % n, item["movie"], 1 + (n % 2), start)
         strip.transform.scale_x = strip.transform.scale_y = 1.0
+        if grow > 1:
+            fill(strip, *bpy.data.movieclips.load(item["movie"]).size)
         if fade > 0:
             try:
                 seq.new_effect("fade%d" % n, "CROSS", 3, start, length=fade, input1=prev[0], input2=strip)
@@ -1196,6 +1217,8 @@ for n, item in enumerate(args["shots"]):
     strip = seq.new_image("shot%d" % n, os.path.join(shot, files[0]), 1 + (n % 2), start)
     for f in files[1:]:
         strip.elements.append(f)
+    if grow > 1:
+        fill(strip, *size(os.path.join(shot, files[0])))
     if fade > 0:
         # A dissolve from the previous shot into this one, over the frames where they overlap.
         try:
@@ -1354,14 +1377,14 @@ export async function makeVideo(folder: string, o: { allowIncomplete?: boolean; 
     if (m) sounds.push({ path: mediaPath(m), role: s.role, startSec: s.startSec, volume: s.volume, fadeIn: s.fadeIn, fadeOut: s.fadeOut, seconds: s.seconds, duck, loop: s.loop });
   }
   // The AI's own soundtrack, if it made one (make-film skill): audio/mix.wav from the start.
-  if (existsSync(join(folder, "audio", "mix.wav"))) sounds.push({ path: join(folder, "audio", "mix.wav"), startSec: 0, volume: 1 });
+  if (existsSync(join(folder, "audio", "mix.wav")) && !(realistic && film.realisticNoMix)) sounds.push({ path: join(folder, "audio", "mix.wav"), startSec: 0, volume: 1 });
   const name = `${slug(film.title)}${realistic ? "-realistic" : ""}.mp4`;
   const out = join(folder, "output", name);
   await mkdir(join(folder, "output"), { recursive: true });
   const script = join(tmpdir(), `bitpull-film-${randomUUID()}.py`);
   await writeFile(script, ASSEMBLE);
   try {
-    await exec(blender, ["-b", "--factory-startup", "-P", script, "--", JSON.stringify({ shots, sounds, out, fps: film.format.fps, width: film.format.width, height: film.format.height })], { timeout: Math.max(2 * 3600_000, film.format.seconds * film.format.fps * 1000), maxBuffer: 32 * 1024 * 1024, windowsHide: true });
+    await exec(blender, ["-b", "--factory-startup", "-P", script, "--", JSON.stringify({ shots, sounds, out, fps: film.format.fps, width: film.format.width, height: film.format.height, ...(realistic ? { larger: film.shots.filter((s) => has(s) && !clip(s)).map((s) => join(folder, s.realistic!)) } : {}) })], { timeout: Math.max(2 * 3600_000, film.format.seconds * film.format.fps * 1000), maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   } finally {
     await rm(script, { force: true });
   }

@@ -2920,7 +2920,7 @@ export class ProjectManager {
    */
   private async askPatiently<T>(s: Session, ask: () => Promise<T>, aborted: Promise<null>): Promise<T | null> {
     const waits = this.modelWaits ?? (s.background ? MODEL_WAITS.alone : MODEL_WAITS.watched);
-    let pausedSince = 0, pausedSaid = false;
+    let pausedSince = 0, pausedSaid = false, pauses = 0;
     for (let i = 0; ; i++) {
       try {
         return await Promise.race([ask(), aborted]);
@@ -2945,7 +2945,10 @@ export class ProjectManager {
         const paused = err instanceof ApiError && ["provider_paused", "provider_budget_reached"].includes(err.code);
         if (paused) pausedSince ||= Date.now();
         if (!passingProblem(err) || (paused ? Date.now() - pausedSince > PAUSED_FOR_MS : i >= most)) throw err;
-        const seconds = waits[i] ?? PAUSED_EVERY_S;
+        // The two are counted apart: after an hour of pause one drop of the network ended the work, as if it were the
+        // eighth in a row (2026-12-26). Each time BitPull answers "paused", the network is there again.
+        const seconds = (paused ? waits[pauses++] : waits[i]) ?? PAUSED_EVERY_S;
+        if (paused) i = -1;
         const began = Date.now();
         await this.log(s, "model_wait", { seconds, error: (err as Error).message.slice(0, 200) });
         if (!paused) this.event(s, { kind: "notice", code: "model_wait", text: String(seconds) });

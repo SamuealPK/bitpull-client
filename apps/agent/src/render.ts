@@ -211,6 +211,18 @@ export async function withThisComputer<N extends { id: string; online: boolean; 
   return capacity ? nodes.map((n) => (n === mine ? { ...n, capacity } : n)) : nodes;
 }
 
+/** How long a render waits for the person's own computers when they are on but busy. */
+const BUSY_WAIT_MS = 10 * 60_000;
+let busyPollMs = 10_000;
+/** Shorter waits in the tests. */
+export const busyPollInTests = (ms: number) => void (busyPollMs = ms);
+
+/** One of the person's computers is on and in the network, but offers nothing at this moment. */
+async function ownComputerBusy(ctx: AgentContext): Promise<boolean> {
+  const me = await ctx.client.me().catch(() => null);
+  return !!me?.nodes?.some((n) => n.online && n.inNetwork && !n.capacity);
+}
+
 /** Plans a render: reads the scene, chooses the parts and the card, and says what it may cost. Spends nothing. */
 export async function planRender(ctx: AgentContext, input: { file: string; frames?: string; gpu?: GpuClass; maxCredits?: number; placement?: RenderPlace; teamId?: string; engine?: Engine }, opts: { typedByPerson?: boolean } = {}): Promise<RenderPlan> {
   const file = input.file;
@@ -280,8 +292,12 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const memoryMb = renderMemoryMb(scene.width, scene.height);
   // The person's own computers that can render it: with Blender installed (processors, or a Mac's own card), or a
   // sandbox that runs BitPull's amd64 image (natively, or with Rosetta on a Mac), with the memory a part needs.
-  // Chosen before this computer tried Eevee (it does a minute after BitPull starts): tried now.
-  if (eevee && (await eeveeWorks()) === null) await tryEevee();
+  // Not tried here yet, or it failed some time ago: tried now, waiting for it five minutes at most.
+  if (eevee && !(await eeveeWorks())) {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([tryEevee({ now: true }).catch(() => undefined), new Promise((r) => (timer = setTimeout(r, 5 * 60_000)))]);
+    clearTimeout(timer);
+  }
   const here = eevee && !!(await eeveeWorks());
   const canRender = (c: NonNullable<(typeof me.nodes)[number]["capacity"]>, id?: string) => eevee ? !!c.nativeBlender && c.memoryMb >= memoryMb && (!!c.eevee || (here && id === ctx.config.nodeId)) :
     (gpu === "none" && !!c.nativeBlender) ||
@@ -290,7 +306,7 @@ export async function planRender(ctx: AgentContext, input: { file: string; frame
   const own = nodes.filter((n) => n.online && n.inNetwork && n.capacity && canRender(n.capacity, n.id));
   // On, but doing something else for a moment: never told as "cannot use Eevee" (2026-12-25).
   if (eevee && !own.length && nodes.some((n) => n.online && n.inNetwork && !n.capacity)) throw new ToolError("eevee_computer_busy: the person's computers that are on are busy or do not work for BitPull right now (another Blender open, memory full, or lending off). Nothing is wrong with Eevee: try again in a minute.");
-  if (eevee && !own.length) throw new ToolError("eevee_no_computer: none of the person's computers that are on can use Eevee (Blender installed, a graphics card, BitPull 1.78.0 or later). Turn one on, or choose Cycles.");
+  if (eevee && !own.length) throw new ToolError("eevee_no_computer: none of the person's computers that are on can use Eevee (Blender installed, a graphics card, BitPull 1.78.0 or later). A computer where the test failed tries again by itself. Turn one on, or choose Cycles.");
   if (placement === "mine" && !own.length) {
     const mine = (me.nodes ?? []).filter((n) => n.inNetwork);
     const why = mine.length
@@ -446,7 +462,19 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
       // One upload of the self-contained scene, encrypted with the render's key, read by every part.
       const scene = plan.scene.packed ?? plan.file;
       const bytes = await fileSize(scene);
-      const limits = await ctx.client.fileLimits(plan.placement === "mine" ? "mine" : "auto");
+      const over = () => stopped || existsSync(stopFile(state.id));
+      let limits = await ctx.client.fileLimits(plan.placement === "mine" ? "mine" : "auto");
+      // No room at all because the person's computers are busy for a moment, not because the scene is large: "more than
+      // one job can carry now (1 MB)" was said of every scene right after a preview (2026-12-26).
+      for (const until = Date.now() + BUSY_WAIT_MS; limits.enabled && !limits.maxBytes && limits.limitedBy === "computers" && plan.placement === "mine" && Date.now() < until && !over() && (await ownComputerBusy(ctx)); ) {
+        await new Promise((r) => setTimeout(r, busyPollMs));
+        limits = await ctx.client.fileLimits("mine");
+      }
+      if (over()) {
+        state.state = "stopped";
+        return;
+      }
+      if (limits.enabled && !limits.maxBytes && limits.limitedBy === "computers") throw new ToolError("None of the computers that can render this is free now (another Blender open, memory full, or the BitPull app closed): try again in a few minutes.");
       if (!limits.enabled || bytes > limits.maxBytes) throw new ToolError(`The scene is ${gbText(bytes)}: more than one job can carry now (${gbText(limits.maxBytes)}).`);
       const created = await ctx.client.createFile(Math.max(1, bytes), true);
       const sha256 = await uploadFile(key, scene, created);
@@ -461,15 +489,33 @@ export async function startRender(ctx: AgentContext, plan: RenderPlan, onUpdate?
         // The part's share of the budget: BitPull reserves its credits for this time, and stops it there.
         const timeoutSec = Math.min(24 * 3600, partSeconds(frames, plan.secondsPerFrame));
         p.memoryMb ??= plan.memoryMb;
-        const job = await submitEncrypted(
+        const send = () => submitEncrypted(
           ctx,
           "container",
-          { cpus: plan.cpus, memoryMb: p.memoryMb, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" && plan.placement !== "group" ? { native: "blender" as const, ...(plan.engine === "eevee" ? { nativeOnly: true } : {}) } : {}) },
+          { cpus: plan.cpus, memoryMb: p.memoryMb!, gpu: plan.gpu, timeoutSec, files: [created.id], platforms: ["linux/amd64"], ...(plan.gpu === "none" && plan.placement !== "group" ? { native: "blender" as const, ...(plan.engine === "eevee" ? { nativeOnly: true } : {}) } : {}) },
           { image: RENDER_IMAGE, command: ["blender", "-b", "--factory-startup", "/work/scene.blend", "-P", "/opt/bitpull/render.py", "--", "--start", String(p.range[0]), "--end", String(p.range[1])], inputs: {}, files: [ref] },
           plan.placement === "group" ? "team" : plan.placement === "mine" ? "mine" : "auto",
           key,
           plan.teamId,
         );
+        let job: Awaited<ReturnType<typeof send>>;
+        for (const until = Date.now() + BUSY_WAIT_MS; ; ) {
+          try {
+            job = await send();
+            break;
+          } catch (err) {
+            // The person's computer is on but takes nothing for a moment (memory, another Blender): the part waits for it.
+            if (!(err instanceof ApiError && err.code === "no_network_computer") || plan.placement !== "mine" || Date.now() > until || !(await ownComputerBusy(ctx))) throw err;
+            p.waiting = "Waiting for your computer: it is busy for a moment (another Blender open, or memory full).";
+            await save();
+            await new Promise((r) => setTimeout(r, busyPollMs));
+            if (over()) {
+              stopped = true;
+              return;
+            }
+          }
+        }
+        p.waiting = undefined;
         p.jobId = job.id;
         p.status = job.status;
         p.error = undefined;

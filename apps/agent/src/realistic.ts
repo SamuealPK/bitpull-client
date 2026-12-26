@@ -37,6 +37,10 @@ export const PIP = ["diffusers==0.39.0", "imageio>=2.37", "av>=14", "ftfy", "acc
 export interface RealisticRun {
   /** The model makes the scenes' sounds too. */
   sound?: boolean;
+  /** The quality it is made in (a paid model's). */
+  resolution?: string;
+  /** The film's own soundtrack (audio/mix.wav) stays under the new sounds. */
+  keepMix?: boolean;
   folder: string;
   state: "making" | "assembling" | "done" | "failed" | "stopped";
   /** The paid model's id, or "open". */
@@ -91,21 +95,36 @@ async function framesOf(folder: string, shot: FilmFile["shots"][number]): Promis
   return existsSync(dir) ? (await readdir(dir)).filter((f) => /^frame_\d+\.(png|jpe?g)$/i.test(f)).sort().map((f) => join(dir, f)) : [];
 }
 
+/** Letters of the person's request: the most that reaches the model whole, beside the scene's title and pictures (4000 in all). */
+export const NOTE_MAX = 2400;
+export const QUALITIES = ["480p", "720p", "1080p", "4k"] as const;
+export type Quality = (typeof QUALITIES)[number];
+const hasMix = (folder: string) => existsSync(join(folder, "audio", "mix.wav"));
 const sizeWanted = (f: FilmFile["format"]) => (Math.min(f.width, f.height) >= 1080 ? "1080p" : Math.min(f.width, f.height) > 540 ? "720p" : "480p") as "480p" | "720p" | "1080p";
 
 /** What can be chosen for this video now: the paid models with the whole price, the open one with its places. */
-export async function realisticChoices(ctx: AgentContext, folder: string, machine: { hasNvidia: boolean; vramMb?: number; freeDiskBytes?: number | null }) {
+export async function realisticChoices(ctx: AgentContext, folder: string, machine: { hasNvidia: boolean; vramMb?: number; freeDiskBytes?: number | null }, o: { resolution?: Quality; /** Every quality of each model, with its price. */ qualities?: boolean } = {}) {
   const film = await readFilm(folder);
   const missing = await missingFrames(folder);
   const scenes = await Promise.all(film.shots.map(async (s) => ({ id: s.id, title: s.title, seconds: Math.round(((await framesOf(folder, s)).length / film.format.fps) * 100) / 100 })));
   const ready = scenes.length > 0 && !missing.length;
   // The paid models are BitPull Studio's (1.73.0): each scene made again and checked against the render, a price range.
-  const looks = ready ? (await lookPictures(film)).length : 0;
+  const pictures = ready ? await lookPictures(film) : [];
+  const looks = pictures.length;
   // Scenes where a voice of the film is heard: their lips are synced too, priced here.
   const wins = ready ? await sceneWindows(folder, film) : {};
   const spoken = await Promise.all(scenes.map(async (s) => !!wins[s.id] && (await voicesIn(film, wins[s.id]!))));
-  const options: Awaited<ReturnType<typeof ctx.client.remakeOptions>> = ready ? await ctx.client.remakeOptions({ scenes: scenes.map((s) => s.seconds), resolution: sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references: looks, voices: spoken }).catch(() => ({ models: [] })) : { models: [] };
-  return { ready, missing, scenes, /** The sound stays the video's own: without any, it stays silent whatever the note asks. */ silent: !film.sounds.length, effects: film.sounds.some((s) => s.role === "sound" && s.made !== "realistic"), /** Only models that follow every movement (2026-12-26); how many seconds are paid and never seen, since a model makes at least a few. */ paid: options.models.filter((m) => m.follows).map((m) => ({ ...m, ...(m.lengths ? { unused: Math.round(m.lengths.reduce((n, l, i) => n + Math.max(0, l - (scenes[i]?.seconds ?? l)), 0) * 10) / 10 } : {}) })), usable: options.usable ?? null, open: { name: "Wan 2.1 VACE", places: (await openPlaces(ctx, machine)).map((p) => (p.creditsPerHour ? { ...p, most: Math.ceil(p.creditsPerHour * (openHours(scenes.reduce((n, s) => n + s.seconds, 0)) + 0.4)) } : p)) } };
+  type Options = Awaited<ReturnType<typeof ctx.client.remakeOptions>>;
+  const wanted = o.resolution ?? sizeWanted(film.format);
+  const ask = (resolution: Quality): Promise<Options> => ctx.client.remakeOptions({ scenes: scenes.map((s) => s.seconds), resolution, aspect: near(film.format.width, film.format.height), references: looks, voices: spoken }).catch(() => ({ models: [] }));
+  // A quality the model does not have comes back as its own nearest one: each is listed once (2026-12-26).
+  const [options, ...others] = ready ? await Promise.all([ask(wanted), ...(o.qualities ? QUALITIES.filter((q) => q !== wanted).map(ask) : [])]) : [{ models: [] } as Options];
+  const qualities = (id: string) => {
+    const all = new Map<string, { resolution: string; low?: number; credits?: number }>();
+    for (const x of [options!, ...others]) for (const m of x.models) if (m.id === id && m.ok && m.resolution && !all.has(m.resolution)) all.set(m.resolution, { resolution: m.resolution, low: m.low, credits: m.credits });
+    return [...all.values()].sort((a, b) => QUALITIES.indexOf(a.resolution as Quality) - QUALITIES.indexOf(b.resolution as Quality));
+  };
+  return { ready, missing, scenes, noteMax: NOTE_MAX, pictures: await lookNames(film, pictures), /** A soundtrack in one file (audio/mix.wav): kept, or left out of the realistic version when its sounds are made new. */ mix: hasMix(folder), /** The sound stays the video's own: without any, it stays silent whatever the note asks. */ silent: !film.sounds.length, effects: film.sounds.some((s) => s.role === "sound" && s.made !== "realistic"), /** Only models that follow every movement (2026-12-26); how many seconds are paid and never seen, since a model makes at least a few. */ paid: options!.models.filter((m) => m.follows).map((m) => ({ ...m, ...(o.qualities && m.ok ? { qualities: qualities(m.id) } : {}), ...(m.lengths ? { unused: Math.round(m.lengths.reduce((n, l, i) => n + Math.max(0, l - (scenes[i]?.seconds ?? l)), 0) * 10) / 10 } : {}) })), usable: options!.usable ?? null, open: { name: "Wan 2.1 VACE", places: (await openPlaces(ctx, machine)).map((p) => (p.creditsPerHour ? { ...p, most: Math.ceil(p.creditsPerHour * (openHours(scenes.reduce((n, s) => n + s.seconds, 0)) + 0.4)) } : p)) } };
 }
 
 async function openPlaces(ctx: AgentContext, machine: { hasNvidia: boolean; vramMb?: number; freeDiskBytes?: number | null }) {
@@ -170,6 +189,9 @@ s.sequence_editor_create()
 seq = s.sequence_editor.sequences if hasattr(s.sequence_editor, "sequences") else s.sequence_editor.strips
 clip = bpy.data.movieclips.load(a["movie"])
 w, h, rate = clip.size[0], clip.size[1], clip.fps or a["fps"]
+# Larger than the video when a better quality was chosen, never larger than the clip really is.
+grow = max(1, min(a.get("grow", 1), w / a["width"], h / a["height"]))
+a["width"], a["height"] = round(a["width"] * grow / 2) * 2, round(a["height"] * grow / 2) * 2
 m = seq.new_movie("clip", a["movie"], 1, 1)
 m.frame_final_end = 1 + a["frames"]
 m.transform.scale_x = m.transform.scale_y = max(a["width"] / w, a["height"] / h)
@@ -222,8 +244,8 @@ json.dump({"seconds": c.frame_duration / max(c.fps, 1)}, open(a["out"], "w"))
   return r.seconds;
 }
 
-/** The AI's clip becomes the scene's realistic frames: as many as the render's, at the video's size. */
-export async function fitClip(movie: string, out: string, o: { frames: number; fps: number; width: number; height: number }) {
+/** The AI's clip becomes the scene's realistic frames: as many as the render's, at the video's size or larger (grow). */
+export async function fitClip(movie: string, out: string, o: { frames: number; fps: number; width: number; height: number; /** How many times larger than that it may be. */ grow?: number }) {
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
   await withBlender(FIT, { movie, out, ...o });
@@ -311,7 +333,7 @@ async function sceneVoice(film: FilmFile, shot: FilmFile["shots"][number], win: 
 }
 
 async function lookPictures(film: FilmFile) {
-  const out: { path: string; type: string; role: string; note?: string }[] = [];
+  const out: { path: string; type: string; role: string; note?: string; name: string }[] = [];
   const { withLibraryIds } = await import("./films.js");
   // The people first, then the objects, the style and the place (these two were left out until 2026-12-25). Never the logo.
   const order = ["character", "object", "style", "setting"];
@@ -320,9 +342,20 @@ async function lookPictures(film: FilmFile) {
     if (out.length >= 4) break;
     const m = r.mediaId ? await mediaById(r.mediaId) : null;
     const type = m?.kind === "image" ? ({ png: "image/png", webp: "image/webp", jpg: "image/jpeg", jpeg: "image/jpeg" } as Record<string, string>)[m.file.split(".").at(-1)!.toLowerCase()] : undefined;
-    if (m && type) out.push({ path: mediaPath(m), type, role: r.role, ...(r.note ? { note: r.note } : {}) });
+    if (m && type) out.push({ path: mediaPath(m), type, role: r.role, name: m.name || m.file, ...(r.note ? { note: r.note } : {}) });
   }
   return out;
+}
+
+/** The names of the pictures that go to the model, and of the video's others: said before starting (owner, 2026-12-26). */
+async function lookNames(film: FilmFile, used: { path: string; name: string }[]) {
+  const { withLibraryIds } = await import("./films.js");
+  const left: string[] = [];
+  for (const r of (await withLibraryIds(film)).references) {
+    const m = r.mediaId ? await mediaById(r.mediaId) : null;
+    if (m?.kind === "image" && r.role !== "logo" && !used.some((u) => u.path === mediaPath(m))) left.push(m.name || m.file);
+  }
+  return { used: used.map((u) => u.name), left: [...new Set(left)] };
 }
 
 /** What each reference picture is for, in the order they are sent: a street is never taken for a person. */
@@ -336,6 +369,10 @@ export interface RealisticAsk { sound?: boolean;
   shots?: string[];
   /** Anything the person wants to add: "at sunset", "the dog is a real labrador". */
   note?: string;
+  /** Left out: the nearest to the video's size. */
+  resolution?: Quality;
+  /** With sound: the video's own soundtrack (audio/mix.wav) stays under the new sounds. */
+  keepMix?: boolean;
 }
 
 /** Starts it in the background: `realisticRun` says how far it is. */
@@ -357,7 +394,7 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
   if (render?.state === "rendering" || render?.state === "assembling") throw new ToolError("realistic_rendering");
   await rm(join(folder, STOP), { force: true });
   if (!(await findBlender())) throw new ToolError("realistic_needs_blender");
-  const c = await realisticChoices(ctx, folder, machine);
+  const c = await realisticChoices(ctx, folder, machine, { resolution: o.resolution });
   if (!c.ready) throw new ToolError("realistic_needs_render");
   const film = await readFilm(folder);
   const chosen = film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id));
@@ -366,6 +403,8 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
   const paid = open ? undefined : c.paid.find((m) => m.id === o.model);
   if (!open && !paid) throw new ToolError("realistic_no_model");
   if (paid && !paid.ok) throw new ToolError("realistic_too_long");
+  // Never another quality, at another price, than the one chosen.
+  if (paid && o.resolution && paid.resolution !== o.resolution) throw new ToolError("realistic_no_model");
   const place = open ? (o.place ?? c.open.places.find((p) => p.ok)?.place) : undefined;
   const at = c.open.places.find((p) => p.place === place);
   // Sent before BitPull was closed, and still there: followed again, wherever it is.
@@ -375,11 +414,13 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
     folder, state: "making", model: o.model, name: paid?.name ?? c.open.name, ...(place ? { place } : {}), spent: 0, startedAt: new Date().toISOString(),
     ...(o.note ? { note: o.note } : {}),
     // The sounds of the action too, unless the film has its own effects or the person said no.
-    ...(paid && (o.sound ?? !film.sounds.some((s) => s.role === "sound" && s.made !== "realistic")) ? { sound: true } : {}),
+    // A soundtrack in one file has its effects too: new ones would be heard twice, so only when asked (2026-12-26).
+    ...(paid && (o.sound ?? (!c.mix && !film.sounds.some((s) => s.role === "sound" && s.made !== "realistic"))) ? { sound: true } : {}),
+    ...(paid?.resolution ? { resolution: paid.resolution } : {}), ...(o.keepMix ? { keepMix: true } : {}),
     shots: [],
   };
   // The same request, stopped halfway: what is ready stays and a clip already being made is taken, never paid twice.
-  const again = before && before.state !== "done" && before.model === o.model && before.place === run.place && before.note === run.note ? before : null;
+  const again = before && before.state !== "done" && before.model === o.model && before.place === run.place && before.note === run.note && (before.resolution ?? run.resolution) === run.resolution ? before : null;
   if (again?.remake && paid) run.remake = again.remake;
   for (const s of chosen) {
     const was = again?.shots.find((x) => x.id === s.id);
@@ -399,6 +440,11 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
   if (usual) run.usual = Math.round(usual * rounds(run));
   runs.set(folder, run);
   await save(run);
+  // New sounds take the place of the old soundtrack in the realistic version only; without new ones it comes back.
+  if (c.mix && (run.sound || chosen.length === film.shots.length)) await editFilm(folder, (f) => {
+    if (run.sound && !o.keepMix) f.realisticNoMix = true;
+    else delete f.realisticNoMix;
+  });
   // The agent of this video gets the request too, as any change the person asks: it checks the result against it.
   const said = o.note?.trim();
   if (said && !film.changes.some((x) => !x.done && x.text === said)) await editFilm(folder, (f) => void f.changes.push({ id: randomUUID().slice(0, 8), shot: chosen.length === 1 ? chosen[0]!.id : null, text: said, when: run.startedAt, done: false }));
@@ -433,15 +479,15 @@ async function begin(ctx: AgentContext, folder: string, o: RealisticAsk, machine
 }
 
 /** The price of making some scenes (or all) realistic with one model, before anything starts. */
-export async function realisticPrice(ctx: AgentContext, folder: string, o: { model: string; shots?: string[] }): Promise<{ low?: number; credits?: number }> {
+export async function realisticPrice(ctx: AgentContext, folder: string, o: { model: string; shots?: string[]; resolution?: Quality }): Promise<{ low?: number; credits?: number }> {
   const film = await readFilm(folder);
-  return priceOf(ctx, folder, film, film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id)), o.model);
+  return priceOf(ctx, folder, film, film.shots.filter((s) => !o.shots?.length || o.shots.includes(s.id)), o.model, o.resolution);
 }
-async function priceOf(ctx: AgentContext, folder: string, film: FilmFile, shots: FilmFile["shots"], model: string) {
+async function priceOf(ctx: AgentContext, folder: string, film: FilmFile, shots: FilmFile["shots"], model: string, resolution?: Quality) {
   const wins = await sceneWindows(folder, film);
   const seconds = await Promise.all(shots.map(async (s) => Math.round(((await framesOf(folder, s)).length / film.format.fps) * 100) / 100));
   const voices = await Promise.all(shots.map(async (s) => !!wins[s.id] && (await voicesIn(film, wins[s.id]!))));
-  const o = await ctx.client.remakeOptions({ scenes: seconds, resolution: sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references: (await lookPictures(film)).length, voices }).catch(() => null);
+  const o = await ctx.client.remakeOptions({ scenes: seconds, resolution: resolution ?? sizeWanted(film.format), aspect: near(film.format.width, film.format.height), references: (await lookPictures(film)).length, voices }).catch(() => null);
   const m = o?.models.find((x) => x.id === model && x.ok);
   return { low: m?.low, credits: m?.credits };
 }
@@ -510,14 +556,17 @@ export async function resumeRealistic(ctx: AgentContext, machine: { hasNvidia: b
     }
     // On this computer's own card it starts again only when the person asks: it takes the whole computer for hours.
     if (r.model === OPEN_VIDEO && !r.far && r.shots.some((x) => x.state !== "done")) continue;
-    await startRealistic(ctx, folder, { model: r.model, place: r.place, note: r.note, sound: !!r.sound, shots: r.shots.map((x) => x.id) }, machine).catch(() => undefined);
+    await startRealistic(ctx, folder, { model: r.model, place: r.place, note: r.note, sound: !!r.sound, keepMix: r.keepMix, resolution: r.resolution as Quality | undefined, shots: r.shots.map((x) => x.id) }, machine).catch(() => undefined);
   }
 }
 
+/** A video of 480 lines made at 1080p was made small again, and the better quality paid for nothing (2026-12-26). */
+const growth = (f: FilmFile["format"], resolution?: string) => Math.max(1, ({ "480p": 480, "720p": 720, "1080p": 1080, "4k": 2160 }[resolution ?? ""] ?? 0) / Math.min(f.width, f.height));
+
 /** A scene is ready: its frames are written down in the film. */
-async function keep(folder: string, film: FilmFile, shot: FilmFile["shots"][number], movie: string, frames: number) {
+async function keep(folder: string, film: FilmFile, shot: FilmFile["shots"][number], movie: string, frames: number, resolution?: string) {
   const rel = `shots/${shot.id}-realistic`;
-  await fitClip(movie, join(folder, rel), { frames, fps: film.format.fps, width: film.format.width, height: film.format.height });
+  await fitClip(movie, join(folder, rel), { frames, fps: film.format.fps, width: film.format.width, height: film.format.height, grow: growth(film.format, resolution) });
   await editFilm(folder, (f) => {
     const s = f.shots.find((x) => x.id === shot.id);
     if (s) s.realistic = rel;
@@ -582,7 +631,7 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
   const up = async (file: string, type: string) => ctx.client.studioPutFile(await readFile(file), type);
   const jpeg = (dataUrl: string) => Buffer.from(dataUrl.split(",")[1] ?? "", "base64");
   if (!run.remake) {
-    run.agreed ??= (await priceOf(ctx, run.folder, film, chosen, run.model)).credits ?? model.credits ?? 0;
+    run.agreed ??= (await priceOf(ctx, run.folder, film, chosen, run.model, run.resolution as Quality | undefined)).credits ?? model.credits ?? 0;
     // Photos of a phone are many megabytes: small copies, as large as the AI can use.
     const given = await lookPictures(film);
     const looks = await smallPictures(given.map((p) => p.path), work, "look");
@@ -618,7 +667,7 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
       // The film's own voices in this scene: the lips follow them (the sound of the video does not change).
       const wav = await sceneVoice(film, shot, wins[shot.id], work).catch(() => null);
       const voice = wav ? await up(wav, "audio/wav") : undefined;
-      scenes.push({ id: shot.id, seconds: Math.round((frames.length / film.format.fps) * 100) / 100, ...(video ? { video } : {}), stills, prompt: [wish(note), LOOK, `This scene: ${shot.title}.`, what, like, context(film)].filter(Boolean).join("\n").slice(0, 3800), ...(voice ? { voice } : run.sound ? { sound: true } : {}) });
+      scenes.push({ id: shot.id, seconds: Math.round((frames.length / film.format.fps) * 100) / 100, ...(video ? { video } : {}), stills, prompt: [wish(note), `This scene: ${shot.title}.`, what, like, LOOK, context(film)].filter(Boolean).join("\n").slice(0, 3800), ...(voice ? { voice } : run.sound ? { sound: true } : {}) });
     }
     // Written down before it is asked: if the answer is lost, the same run is asked again, not a second one.
     run.remake = randomUUID();
@@ -660,7 +709,7 @@ async function withStudio(ctx: AgentContext, film: FilmFile, chosen: FilmFile["s
         }
         await writeFile(movie, bytes);
         const n = (await framesOf(run.folder, shot)).length;
-        await keep(run.folder, film, shot, movie, n);
+        await keep(run.folder, film, shot, movie, n, run.resolution);
         if (run.sound) r.sound = await keepSound(ctx, run.folder, shot, movie, n / film.format.fps).catch(() => false);
         await rm(movie, { force: true });
         Object.assign(r, { state: "done" as const, ...(s.note ? { error: s.note.slice(0, 300) } : {}) });

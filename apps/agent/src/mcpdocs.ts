@@ -231,7 +231,7 @@ export const PARAM_WORDS: Record<string, Record<string, string>> = {
   bitpull_video: {
     models: "video_studio: true lists the Studio's models, camera moves and one-click apps",
     mode: "video_studio: text (from words), image (start frame), frames (first and last), refs (reference pictures), edit (change pictures), video (work on a video)",
-    resolution: "video_studio: the size, as the model lists it (720p, 1080p, 4k, 1K…)",
+    resolution: "video_studio: the size, as the model lists it (720p, 1080p, 4k, 1K…); video_realistic: one of the qualities its quote lists",
     audio: "video_studio: sound made with the video, for models that can",
     count: "video_studio: how many pictures (1-4)",
     image: "video_studio: start frame or picture, an https link or a file in an authorised folder",
@@ -299,6 +299,7 @@ export const PARAM_WORDS: Record<string, Record<string, string>> = {
     startSec: "Second where the voice, music or sound starts: of the video, or of scene shot when it is given",
     tool: "video_studio_tool: the name of Studio's tool (studio_quote, studio_generate, studio_voices…)",
     sound: "video_realistic: the model also makes the sounds of each scene, as tracks",
+    keepMix: "video_realistic with sound: true: the soundtrack audio/mix.wav stays under the new sounds, instead of leaving them its place",
     arguments: "video_studio_tool: that tool's own arguments; files may be paths inside the video's folder",
     url: "video_studio_take: the https link of the file to put in the video, instead of id",
     as: "video_studio_take: what it becomes: voice, music, sound, ambience, reference or scene",

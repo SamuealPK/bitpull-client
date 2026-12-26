@@ -16,7 +16,7 @@ import { lemonade } from "./lemonade.js";
 import { LENDABLE_MEMORY_SHARE } from "./hardware.js";
 import { downloadWeights, ensureWeightsVolume, weightsFrom } from "./jobweights.js";
 import { dockerCpus, amdGpu, BLENDER_IMAGE_REPO, communitySafe, rocmImage, dockerExe, containerGpuWorks, dockerCreateArgs, dockerMemoryMb, dockerOomKilled, ensureImage, freeDiskBytes, isSafeImage, MIN_FREE_DISK_BYTES, killArgs, nativePlatform, PROBE_IMAGE, safeEntrypoint, sandboxArgs, sandboxPlatforms, selectSandbox, tarArchive, usesVolumes, type Sandbox } from "./sandbox.js";
-import { eeveeWorks, installedBlender } from "./blenderlocal.js";
+import { eeveeWay, eeveeWorks, installedBlender, startBlender, type EeveeWay } from "./blenderlocal.js";
 import { RENDER_SCRIPT } from "./renderscript.js";
 import { memoryPressure, otherBlenders, ownBlenderPids, smallComputer, swapUsedMb } from "./memguard.js";
 import { ownRenderRunning } from "./render.js";
@@ -254,7 +254,7 @@ export async function detectCapacity(rules: LendingRules, ollamaUrl: string, san
     communityContainers: rules.containers && communitySafe(sandbox),
     // Image systems it runs (its own, and amd64 with Rosetta on a Mac), and Blender for its owner's renders (2026-12-08).
     ...(rules.containers && sandbox ? { platforms: (await sandboxPlatforms(sandbox).catch(() => [nativePlatform()])) as Capacity["platforms"] } : {}),
-    ...(blender ? { nativeBlender: blender.version, ...((await eeveeWorks().catch(() => null)) ? { eevee: true } : {}) } : {}),
+    ...(blender ? { nativeBlender: blender.version, ...(await eeveeWorks().catch(() => null).then((eevee) => (eevee === null ? {} : { eevee }))) } : {}),
     // Group models already on this disk: a group's copy starts here without downloading (2026-12-11).
     ...(await import("./group.js").then((g) => g.cachedGroupModels()).then((list) => (list.length ? { groupModelsCached: list } : {})).catch(() => ({}))),
     // GPU jobs go only where the card works inside the container (checked, at most once an hour).
@@ -731,7 +731,7 @@ export function ownRenderCpus(asked: number, lent: number, cores: number, docker
 }
 
 /** Renders one of the owner's own render parts with the Blender installed on this computer (Metal on a Mac). */
-async function runNativeRender(spec: ContainerJob, blender: string, range: { start: number; end: number; device?: string }, signal: AbortSignal): Promise<JobOutcome> {
+async function runNativeRender(spec: ContainerJob, blender: string, range: { start: number; end: number; device?: string }, signal: AbortSignal, way: EeveeWay | null = null): Promise<JobOutcome> {
   const workdir = await mkdtemp(join(await jobRoot(), "render-"));
   try {
     spec.onPhase?.("pulling_image");
@@ -752,12 +752,9 @@ async function runNativeRender(spec: ContainerJob, blender: string, range: { sta
     const device = smallComputer() && (!range.device || range.device === "auto") ? "cpu" : range.device;
     const args = ["-b", "--factory-startup", "--disable-autoexec", "-t", String(threads), scene, "-P", script, "--", "--start", String(range.start), "--end", String(range.end), "--out", out, ...(device ? ["--device", device] : [])];
     const exitCode = await new Promise<number>((resolve, reject) => {
-      const child = spawn(blender, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, cwd: workdir });
-      if (child.pid) ownBlenderPids.add(child.pid);
-      child.on("close", () => child.pid && ownBlenderPids.delete(child.pid));
-      child.stdout.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
-      child.stderr.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
-      const kill = () => child.kill("SIGKILL");
+      const { child, kill } = startBlender(blender, args, way, workdir);
+      child.stdout?.on("data", (c: Buffer) => (stdout.push(c), spec.onOutput?.(c)));
+      child.stderr?.on("data", (c: Buffer) => (stderr.push(c), spec.onOutput?.(c)));
       const timer = setTimeout(kill, spec.timeoutSec * 1000);
       signal.addEventListener("abort", kill, { once: true });
       child.on("error", reject);
@@ -893,7 +890,7 @@ export async function executeJob(ctx: AgentContext, job: ClaimedJob, sandbox: Sa
       const nativeFirst = !!blender && (platform() === "darwin" || !sandbox || job.spec?.nativeOnly === true);
       if (range) safe.cpus = ownRenderCpus(safe.cpus, ctx.config.lending.maxCpus, cpus().length, nativeFirst ? undefined : sandbox && sandbox.runtime !== "apple" ? await dockerCpus() : undefined);
       outcome = range && blender && nativeFirst
-        ? await runNativeRender(safe, blender.path, range, signal)
+        ? await runNativeRender(safe, blender.path, range, signal, job.spec?.nativeOnly === true ? await eeveeWay() : null)
         : job.spec?.nativeOnly === true
           ? { ok: false, usage: {}, error: "no_blender" }
         : sandbox || process.env.BITPULL_TRAINER === "1"

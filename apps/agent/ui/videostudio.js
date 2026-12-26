@@ -141,31 +141,51 @@
       if (!c.ready) { q("[data-list]").innerHTML = `<p>${esc(t("err.realistic_needs_render"))}</p>`; return; }
       const open = c.open.places.map((p) => ({ model: "open", place: p.place, ok: p.ok, why: p.why, title: `${c.open.name} · ${t(`lab.uf.p.${p.place}`)}`, cost: p.place === "rented" ? null : 0, note: !p.ok ? t(p.why === "nvidia" ? "vs.real.why.nvidia" : `lab.uf.why.${p.why}`) : p.place === "rented" ? `${t("vs.real.open.large")} ${t("lab.uf.price", { n: p.creditsPerHour })} ${t("vs.real.most", { n: p.most })}` : p.place === "kaggle" ? t("lab.uf.kaggle", { n: p.hoursLeft ?? "?" }) : t("vs.real.open") }));
       // BitPull Studio's models (1.73.0): a range, every scene checked against the render and made again once if wrong.
-      const paid = c.paid.map((m) => ({ model: m.id, ok: m.ok, title: m.name, cost: m.credits, low: m.low, note: !m.ok ? t("vs.real.why.length", { n: m.longest ?? "?" }) : `${t(m.follows ? "vs.real.follows" : "vs.real.loose")} ${m.low != null ? t("vs.real.range", { low: m.low, n: m.credits }) : t("vs.real.credits", { n: m.credits })}${m.unused >= 1 ? ` ${t("vs.real.unused", { n: m.unused })}` : ""}` }));
+      const paid = c.paid.map((m) => ({ model: m.id, resolution: m.resolution, qualities: m.qualities || [], ok: m.ok, title: m.name, cost: m.credits, low: m.low, note: !m.ok ? t("vs.real.why.length", { n: m.longest ?? "?" }) : `${t(m.follows ? "vs.real.follows" : "vs.real.loose")} ${m.low != null ? t("vs.real.range", { low: m.low, n: m.credits }) : t("vs.real.credits", { n: m.credits })}${m.unused >= 1 ? ` ${t("vs.real.unused", { n: m.unused })}` : ""}` }));
       // The best result first (a paid model that follows every movement), then the free ones; what cannot be used now, last.
       const all = [...paid, ...open].sort((a, b) => Number(b.ok) - Number(a.ok));
       const item = (o) => `<label style="display:flex;gap:10px;align-items:flex-start;justify-content:flex-start;text-align:left;padding:8px 0"><input type="radio" name="vs-real" value="${all.indexOf(o)}" style="width:auto;flex:none;margin-top:4px" ${o.ok ? "" : "disabled"}><span><strong>${esc(o.title)}</strong> · ${esc(t(o.cost === 0 ? "vs.free" : "vs.paid"))}<br><span class="hint">${esc(o.note)}</span>${o.why === "connect" ? ` <button type="button" class="secondary" data-connect data-tip="tip.lab.uf.connect">${esc(t("kg.setup"))}</button>` : ""}</span></label>`;
       const ok = all.filter((o) => o.ok), no = all.filter((o) => !o.ok);
-      q("[data-list]").innerHTML = `<p><strong>${esc(t("vs.real.which"))}</strong></p>${ok.map(item).join("") || `<p class="hint">${esc(t("vs.real.none"))}</p>`}${no.length ? `<details ${ok.length ? "" : "open"}><summary>${esc(t("vs.real.more"))}</summary>${no.map(item).join("")}</details>` : ""}<fieldset data-scenes style="text-align:left;border:0;padding:0;margin:8px 0"><legend><strong>${esc(t("vs.real.scenes"))}</strong></legend>${c.scenes.map((x) => `<label style="display:flex;gap:8px;align-items:center;padding:4px 0"><input type="checkbox" value="${esc(x.id)}" checked style="width:auto;flex:none"><span>${esc(x.title || x.id)} <span class="hint">· ${esc(String(x.seconds))} s</span></span></label>`).join("")}<p class="hint">${esc(t("vs.real.scenes.hint"))}</p></fieldset><label style="display:flex;gap:8px;align-items:center;text-align:left"><input type="checkbox" data-sound style="width:auto;flex:none" ${c.effects ? "" : "checked"}><span>${esc(t("vs.real.sound"))}<br><span class="hint">${esc(t("vs.real.sound.hint"))}</span></span></label><label class="field" style="display:block;text-align:left">${esc(t("vs.real.note"))}<textarea rows="2" maxlength="1500" data-note placeholder="${esc(t("vs.real.note.eg"))}"></textarea></label><p class="hint">${esc(t("vs.real.provider"))}</p>`;
+      q("[data-list]").innerHTML = `<p><strong>${esc(t("vs.real.which"))}</strong></p>${ok.map(item).join("") || `<p class="hint">${esc(t("vs.real.none"))}</p>`}${no.length ? `<details ${ok.length ? "" : "open"}><summary>${esc(t("vs.real.more"))}</summary>${no.map(item).join("")}</details>` : ""}<fieldset data-scenes style="text-align:left;border:0;padding:0;margin:8px 0"><legend><strong>${esc(t("vs.real.scenes"))}</strong></legend>${c.scenes.map((x) => `<label style="display:flex;gap:8px;align-items:center;justify-content:flex-start;padding:4px 0"><input type="checkbox" value="${esc(x.id)}" checked style="width:auto;flex:none"><span>${esc(x.title || x.id)} <span class="hint">· ${esc(String(x.seconds))} s</span></span></label>`).join("")}<p class="hint">${esc(t("vs.real.scenes.hint"))}</p></fieldset><p class="hint" data-refs>${esc(c.pictures?.used.length ? t("vs.real.refs", { list: c.pictures.used.join(" · ") }) : t("vs.real.refs.none"))}${c.pictures?.left.length ? `<br>${esc(t("vs.real.refs.left", { list: c.pictures.left.join(" · ") }))}` : ""}</p><label class="field" data-quality-row hidden style="display:block;text-align:left">${esc(t("vs.real.quality"))}<select data-quality style="display:block;width:100%;max-width:100%;margin-top:4px"></select></label><label style="display:flex;gap:8px;align-items:center;text-align:left"><input type="checkbox" data-sound style="width:auto;flex:none" ${c.effects || c.mix ? "" : "checked"}><span>${esc(t("vs.real.sound"))}<br><span class="hint">${esc(t("vs.real.sound.hint"))}</span></span></label>${c.mix ? `<label data-mix-row hidden style="display:flex;gap:8px;align-items:center;text-align:left"><input type="checkbox" data-mix style="width:auto;flex:none"><span>${esc(t("vs.real.mix"))}<br><span class="hint">${esc(t("vs.real.mix.hint"))}</span></span></label>` : ""}<label class="field" style="display:block;text-align:left">${esc(t("vs.real.note"))}<textarea rows="4" data-note placeholder="${esc(t("vs.real.note.eg"))}"></textarea><span class="hint" data-count></span></label><p class="hint">${esc(t("vs.real.provider"))}</p>`;
       const go = q("[data-go]");
       const picked = () => all[Number(q("[name=vs-real]:checked")?.value ?? -1)];
       // One scene at a time, or a few, or all: the price follows the scenes chosen.
       const shots = () => [...d.querySelectorAll("[data-scenes] input:checked")].map((i) => i.value);
       const share = () => shots().length / Math.max(1, c.scenes.length);
+      // The quality, with its price: the one nearest to the video first (2026-12-26).
+      const quality = q("[data-quality]");
+      const row = (el, on) => { if (el) { el.hidden = !on; el.style.display = on ? (el.matches("[data-mix-row]") ? "flex" : "block") : "none"; } };
+      const priced = () => {
+        const p = picked();
+        const x = p?.qualities?.find((y) => y.resolution === quality.value);
+        return x ? { ...p, resolution: x.resolution, cost: x.credits, low: x.low } : p;
+      };
+      const fillQualities = () => {
+        const p = picked();
+        const all = p?.qualities ?? [];
+        quality.innerHTML = all.map((x) => `<option value="${esc(x.resolution)}" ${x.resolution === p.resolution ? "selected" : ""}>${esc(x.resolution)}</option>`).join("");
+        row(q("[data-quality-row]"), all.length > 1);
+      };
+      const labels = () => { const p = picked(); for (const x of quality.options) { const y = p?.qualities.find((z) => z.resolution === x.value); if (y?.credits != null) x.textContent = `${y.resolution} · ${t("vs.real.most", { n: Math.ceil(y.credits * share() * 100) / 100 })}`; } };
+      const noteLeft = () => (c.noteMax || 1500) - q("[data-note]").value.trim().length;
       const costOf = (p) => (p.cost ? Math.ceil(p.cost * share() * 100) / 100 : p.cost);
-      const ready = () => { const p = picked(); const none = !shots().length; const cost = p ? costOf(p) : 0; const short = p && p.model !== "open" && c.usable != null && (p.low != null ? p.low * share() : cost) > c.usable; go.disabled = !p || !!short || none; q("[data-msg]").className = short || none ? "msg error" : "msg"; q("[data-msg]").textContent = none ? t("vs.real.scenes.none") : short ? t("vs.real.short", { have: c.usable, n: cost }) : ""; go.textContent = !p ? t("lab.uf.go") : cost && p.low != null ? t("vs.real.go.most", { n: cost }) : cost ? t("vs.real.go.paid", { n: cost }) : cost === 0 ? t("vs.real.go.free") : t("lab.uf.go"); };
+      const ready = () => { const p = priced(); labels(); row(q("[data-mix-row]"), q("[data-sound]").checked && p?.model !== "open"); const left = noteLeft(); const max = c.noteMax || 1500; q("[data-count]").textContent = left < 0 ? t("vs.real.note.long", { n: -left, max }) : t("vs.real.note.count", { n: max - left, max }); q("[data-count]").className = left < 0 ? "msg error" : "hint"; const none = !shots().length; const cost = p ? costOf(p) : 0; const short = p && p.model !== "open" && c.usable != null && (p.low != null ? p.low * share() : cost) > c.usable; go.disabled = !p || !!short || none || left < 0; q("[data-msg]").className = short || none ? "msg error" : "msg"; q("[data-msg]").textContent = none ? t("vs.real.scenes.none") : short ? t("vs.real.short", { have: c.usable, n: cost }) : ""; go.textContent = !p ? t("lab.uf.go") : cost && p.low != null ? t("vs.real.go.most", { n: cost }) : cost ? t("vs.real.go.paid", { n: cost }) : cost === 0 ? t("vs.real.go.free") : t("lab.uf.go"); };
       // A free one is ready to start; one that costs is always the person's own click.
       const first = ok.find((o) => o.cost === 0);
       if (first) q(`[name=vs-real][value="${all.indexOf(first)}"]`).checked = true;
-      d.querySelectorAll("[name=vs-real]").forEach((r) => r.addEventListener("change", ready));
+      d.querySelectorAll("[name=vs-real]").forEach((r) => r.addEventListener("change", () => { fillQualities(); ready(); }));
+      quality.addEventListener("change", ready);
+      q("[data-sound]").addEventListener("change", ready);
+      q("[data-note]").addEventListener("input", ready);
       d.querySelectorAll("[data-scenes] input").forEach((r) => r.addEventListener("change", ready));
       d.querySelectorAll("[data-connect]").forEach((b) => (b.onclick = () => { d.remove(); window.BitPullKaggle.open(() => choose(folder)); }));
+      fillQualities();
       ready();
       go.onclick = async () => {
-        const p = picked();
+        const p = priced();
         go.disabled = true;
         const chosen = shots();
-        try { await api("/api/video/realistic", { folder, model: p.model, ...(chosen.length < c.scenes.length ? { shots: chosen } : {}), ...(p.place ? { place: p.place } : {}), ...(q("[data-note]").value.trim() ? { note: q("[data-note]").value.trim() } : {}), sound: q("[data-sound]").checked }); d.remove(); key = ""; host.refresh(); } catch (e) { fail(q("[data-msg]"), e); ready(); }
+        try { await api("/api/video/realistic", { folder, model: p.model, ...(chosen.length < c.scenes.length ? { shots: chosen } : {}), ...(p.place ? { place: p.place } : {}), ...(q("[data-note]").value.trim() ? { note: q("[data-note]").value.trim() } : {}), ...(p.qualities?.length && p.resolution ? { resolution: p.resolution } : {}), ...(q("[data-mix]")?.checked ? { keepMix: true } : {}), sound: q("[data-sound]").checked }); d.remove(); key = ""; host.refresh(); } catch (e) { fail(q("[data-msg]"), e); ready(); }
       };
     }
 

@@ -1,10 +1,11 @@
-import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { homedir } from "node:os";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { bitpullHome } from "./config.js";
+import { memoryPressure, otherBlenders, ownBlenderPids } from "./memguard.js";
 
 const exec = promisify(execFile);
 
@@ -26,8 +27,11 @@ export async function findBlender(): Promise<string | null> {
     "/snap/bin/blender",
   ].filter((p): p is string => !!p);
   if (process.platform === "win32") {
-    const base = "C:\\Program Files\\Blender Foundation";
-    for (const d of await readdir(base).catch(() => [] as string[])) candidates.push(join(base, d, "blender.exe"));
+    const programs = process.env.ProgramFiles ?? "C:\\Program Files";
+    const base = join(programs, "Blender Foundation");
+    // The newest first: with two of them the oldest was used.
+    for (const d of (await readdir(base).catch(() => [] as string[])).sort((x, y) => y.localeCompare(x, "en", { numeric: true }))) candidates.push(join(base, d, "blender.exe"));
+    candidates.push(join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Steam", "steamapps", "common", "Blender", "blender.exe"));
   }
   for (const c of candidates) if (existsSync(c)) return c;
   try {
@@ -40,10 +44,10 @@ export async function findBlender(): Promise<string | null> {
 }
 
 
-/** The installed Blender and its version ("5.3.0"), checked at most once an hour; null when there is none. */
+/** The installed Blender and its version ("5.3.0"), checked at most once an hour (every five minutes while there is none). */
 let versionCache: { at: number; value: { path: string; version: string } | null } | null = null;
 export async function installedBlender(): Promise<{ path: string; version: string } | null> {
-  if (versionCache && Date.now() - versionCache.at < 3600_000) return versionCache.value;
+  if (versionCache && Date.now() - versionCache.at < (versionCache.value ? 3600_000 : 300_000)) return versionCache.value;
   let value: { path: string; version: string } | null = null;
   const path = await findBlender();
   if (path) {
@@ -123,8 +127,9 @@ export function warmBlenderGpu(): void {
 
 // ---- Eevee (2026-12-24, owner: Eevee or Cycles, by choice) -------------------------------------------------------------
 // Eevee draws with the graphics card, like a game: seconds a frame instead of minutes. It needs the installed Blender
-// (no card inside Docker), so each computer tries it once per Blender version with a tiny picture, and says it can only
-// when the picture came out.
+// (no card inside Docker), so each computer tries it with a tiny picture for each Blender version, and says it can only
+// when the picture came out. A try that fails is made again later: one slow start marked a good Mac as unable for ever
+// (2026-12-26).
 
 /** Sets the scene to one engine. Eevee changed its name between versions. Shared by the check and by the render's copy. */
 export const SET_ENGINE = `
@@ -176,37 +181,156 @@ s.render.image_settings.file_format = "PNG"
 s.render.filepath = os.environ["BITPULL_EEVEE_OUT"]
 bpy.ops.render.render(write_still=True)
 `;
+/** One way of starting Blender so that it reaches the graphics card. */
+export interface EeveeWay {
+  name: string;
+  /** Put before Blender's own arguments. */
+  args: string[];
+  env: Record<string, string>;
+  /** A program that starts Blender (a virtual screen on Linux). */
+  wrapper?: string[];
+}
+
+/**
+ * The ways to try, in order (2026-12-26). A Mac has one. On Linux Eevee needs a screen, and BitPull started by the
+ * system does not know the one the person is using: it is looked for, then a virtual one. On Windows and Linux the
+ * other graphics backend often works where the usual one does not.
+ */
+export function eeveeWays(o: { platform?: string; env?: NodeJS.ProcessEnv; screens?: Record<string, string>[]; xvfb?: string | null } = {}): EeveeWay[] {
+  const os = o.platform ?? process.platform;
+  const plain: EeveeWay = { name: "default", args: [], env: {} };
+  if (os === "darwin") return [plain];
+  const backends = (w: EeveeWay): EeveeWay[] => ["vulkan", "opengl"].map((b) => ({ ...w, name: `${w.name}+${b}`, args: ["--gpu-backend", b] }));
+  if (os === "win32") return [plain, ...backends(plain)];
+  const env = o.env ?? process.env;
+  const starts: EeveeWay[] = [plain];
+  if (!env.DISPLAY && !env.WAYLAND_DISPLAY) (o.screens ?? linuxScreens()).forEach((e) => starts.push({ name: `screen ${e.WAYLAND_DISPLAY ?? e.DISPLAY}`, args: [], env: e }));
+  const xvfb = o.xvfb === undefined ? ["/usr/bin/xvfb-run", "/usr/local/bin/xvfb-run"].find((p) => existsSync(p)) : o.xvfb;
+  if (xvfb) starts.push({ name: "virtual screen", args: [], env: {}, wrapper: [xvfb, "-a"] });
+  return [...starts, ...starts.flatMap(backends)];
+}
+
+/** The screens open on this Linux computer, found by their sockets. */
+function linuxScreens(): Record<string, string>[] {
+  const list = (dir: string) => { try { return readdirSync(dir); } catch { return [] as string[]; } };
+  const run = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`;
+  const auth = [join(homedir(), ".Xauthority"), join(run, "gdm/Xauthority")].find((p) => existsSync(p));
+  return [
+    ...list(run).filter((f) => /^wayland-\d+$/.test(f)).map((f) => ({ WAYLAND_DISPLAY: f, XDG_RUNTIME_DIR: run })),
+    ...list("/tmp/.X11-unix").filter((f) => /^X\d+$/.test(f)).map((f) => ({ DISPLAY: `:${f.slice(1)}`, XDG_RUNTIME_DIR: run, ...(auth ? { XAUTHORITY: auth } : {}) })),
+  ];
+}
+
+/** Starts Blender in one of those ways. With a wrapper it gets its own process group, so that stopping it stops both. */
+export function startBlender(path: string, args: string[], way?: EeveeWay | null, cwd?: string): { child: ChildProcess; kill: () => void } {
+  const [cmd, ...rest] = [...(way?.wrapper ?? []), path, ...(way?.args ?? []), ...args];
+  const group = !!way?.wrapper;
+  const child = spawn(cmd!, rest, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, cwd, detached: group, env: { ...process.env, ...way?.env } });
+  if (child.pid) ownBlenderPids.add(child.pid);
+  child.on("close", () => child.pid && ownBlenderPids.delete(child.pid));
+  const kill = () => {
+    try {
+      if (group && child.pid) process.kill(-child.pid, "SIGKILL");
+      else child.kill("SIGKILL");
+    } catch {
+      /* already ended */
+    }
+  };
+  return { child, kill };
+}
+
+/** What a computer remembers of its last try. Up to 1.80.0 it was only true or false, and a false was never tried again. */
+interface EeveeTried { ok: boolean; at: number; tries: number; way?: string; why?: string }
 const eeveeFile = () => join(bitpullHome(), "blender-eevee.json");
 let eeveeTry: Promise<void> | null = null;
+let triedSinceStart = false;
+
+async function eeveeState(): Promise<Record<string, unknown>> {
+  const all = await readFile(eeveeFile(), "utf8").then((t) => JSON.parse(t) as unknown).catch(() => null);
+  return all && typeof all === "object" ? (all as Record<string, unknown>) : {};
+}
+
+async function lastTry(version: string): Promise<EeveeTried | null> {
+  const v = (await eeveeState())[version];
+  if (v === true) return { ok: true, at: 0, tries: 1, way: "default" };
+  // An old "false" may only have been a slow first start: it does not count.
+  return v && typeof v === "object" && typeof (v as EeveeTried).ok === "boolean" ? (v as EeveeTried) : null;
+}
+
+/** The way that worked here, to start the real renders in; null when there is none (or its screen is gone). */
+export async function eeveeWay(): Promise<EeveeWay | null> {
+  const b = await installedBlender();
+  const t = b && (await lastTry(b.version));
+  return t?.ok ? (eeveeWays().find((w) => w.name === (t.way ?? "default")) ?? null) : null;
+}
 
 /** Whether this computer renders with Eevee: true or false once tried with this Blender, null before. */
 export async function eeveeWorks(): Promise<boolean | null> {
   const b = await installedBlender();
   if (!b) return false;
-  const { readFile } = await import("node:fs/promises");
-  const all = await readFile(eeveeFile(), "utf8").then((t) => JSON.parse(t) as Record<string, boolean>).catch(() => ({}) as Record<string, boolean>);
-  return typeof all[b.version] === "boolean" ? all[b.version]! : null;
+  const t = await lastTry(b.version);
+  if (!t) return null;
+  return t.ok ? ((await eeveeWay()) ? true : null) : false;
 }
 
-/** Tries it, once per Blender version (at the start of BitPull, or when someone chooses Eevee before that). */
-export function tryEevee(): Promise<void> {
+const MINUTE = 60_000;
+/** How long after a failed try the next one comes: a failure is never for ever (2026-12-26). */
+export const eeveeRetryMs = (tries: number) => [10, 60, 360, 1440][Math.min(Math.max(tries, 1), 4) - 1]! * MINUTE;
+
+/**
+ * Tries it, until it works: a minute after BitPull starts, then every ten minutes when a try is due, and when someone
+ * chooses Eevee (`now`). In the background it waits for a calm moment: a computer short of memory or already rendering
+ * would fail for reasons that have nothing to do with Eevee.
+ */
+export function tryEevee(o: { now?: boolean } = {}): Promise<void> {
   if (process.env.BITPULL_BLENDER === "none") return Promise.resolve();
   return (eeveeTry ??= (async () => {
-    if ((await eeveeWorks()) !== null) return;
+    if ((await eeveeWorks()) === true) return;
     const b = await installedBlender();
     if (!b) return;
-    const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = await import("node:fs/promises");
-    const { tmpdir } = await import("node:os");
+    const last = await lastTry(b.version);
+    const failed = last && !last.ok ? last : null;
+    const wait = o.now ? eeveeRetryMs(1) : triedSinceStart ? eeveeRetryMs(failed?.tries ?? 1) : 0;
+    const since = failed ? Date.now() - failed.at : Infinity;
+    if (since >= 0 && since < wait) return;
+    if (!o.now && !process.env.VITEST) {
+      if (ownBlenderPids.size || (await memoryPressure()) !== "ok" || (totalmem() <= 16.5 * 1024 ** 3 && (await otherBlenders(ownBlenderPids)).length)) return;
+    }
+    triedSinceStart = true;
+    const result = await checkEevee(b.path);
+    await mkdir(bitpullHome(), { recursive: true });
+    const tried: EeveeTried = { ...result, at: Date.now(), tries: result.ok ? 1 : (failed?.tries ?? 0) + 1 };
+    await writeFile(eeveeFile(), JSON.stringify({ ...(await eeveeState()), [b.version]: tried }, null, 2));
+  })().finally(() => (eeveeTry = null)));
+}
+
+/** A tiny picture in each way, until one comes out. The first use of a graphics card prepares it: it may take minutes. */
+export async function checkEevee(blender: string, ways = eeveeWays(), firstMs = 15 * MINUTE, otherMs = 3 * MINUTE): Promise<{ ok: boolean; way?: string; why?: string }> {
+  const why: string[] = [];
+  for (const [i, way] of ways.entries()) {
     const dir = await mkdtemp(join(tmpdir(), "bitpull-eevee-"));
     const out = join(dir, "try.png");
     try {
-      await exec(b.path, ["-b", "--factory-startup", "--python-expr", EEVEE_CHECK], { timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: { ...process.env, BITPULL_EEVEE_OUT: out } }).catch(() => undefined);
-      const ok = await stat(out).then((x) => x.size > 100, () => false);
-      const all = await readFile(eeveeFile(), "utf8").then((t) => JSON.parse(t) as Record<string, boolean>).catch(() => ({}) as Record<string, boolean>);
-      await mkdir(bitpullHome(), { recursive: true });
-      await writeFile(eeveeFile(), JSON.stringify({ ...all, [b.version]: ok }));
+      const said = await new Promise<string>((resolve) => {
+        const { child, kill } = startBlender(blender, ["-b", "--factory-startup", "--python-expr", EEVEE_CHECK], { ...way, env: { ...way.env, BITPULL_EEVEE_OUT: out } });
+        let text = "";
+        let late = false;
+        const add = (c: Buffer) => (text = (text + c.toString("utf8")).slice(-4000));
+        child.stdout?.on("data", add);
+        child.stderr?.on("data", add);
+        const timer = setTimeout(() => ((late = true), kill()), i ? otherMs : firstMs);
+        child.on("error", (e) => (clearTimeout(timer), resolve(e.message)));
+        child.on("close", (code, signal) => {
+          clearTimeout(timer);
+          const line = text.split(/\r?\n/).filter((l) => /error|unable|fail|not supported|cannot/i.test(l)).pop();
+          resolve(late ? "too slow" : (line?.trim() ?? `ended with ${signal ?? code}`));
+        });
+      });
+      if (await stat(out).then((x) => x.size > 100, () => false)) return { ok: true, way: way.name };
+      why.push(`${way.name}: ${said.slice(0, 200)}`);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
-  })().finally(() => (eeveeTry = null)));
+  }
+  return { ok: false, why: why.join(" | ").slice(0, 1500) };
 }
