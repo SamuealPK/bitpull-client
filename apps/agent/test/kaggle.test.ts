@@ -269,12 +269,14 @@ describe("the person's Kaggle account", () => {
     writeFileSync(join(root, "train.py"), "print('hi')");
     writeFileSync(join(root, "data.csv"), "a,b");
     writeFileSync(join(root, ".env"), "K=1");
-    const systems: string[] = [];
+    const told: string[] = [];
     const heard: string[] = [];
     let plan: object[] = [];
     const server = await startControlServer({ config: { folders: [root], controlToken: "t", controlPort: 0, lending: { sandbox: "auto" } }, client: {} } as never, {} as never, 0, {
       projects: { modelInfo: async () => ({ size: "small", creditsPerMillion: 1 }), model: async (r) => {
-        systems.push(r.system!);
+        // Told in the conversation, before the message going out, never in the system prompt: that one stays cached.
+        expect(r.system).not.toContain("NO account connected");
+        told.push([...r.messages].reverse().find((m) => m.content.startsWith("(BitPull, not the person) Kaggle"))?.content ?? "");
         heard.push(r.messages.at(-1)!.content);
         return { content: JSON.stringify(plan.shift() ?? { action: "done", message: "end" }) };
       } },
@@ -288,7 +290,7 @@ describe("the person's Kaggle account", () => {
       plan = [{ action: "kaggle_run", title: "Train", script: "train.py" }];
       await api("/api/projects/send", { id, text: "train" });
       await until(id, ["done"]);
-      expect(systems[0]).toContain("NO account connected");
+      expect(told[0]).toContain("NO account connected");
       expect(heard.at(-1)).toContain("NO account connected");
 
       const k = fakeKaggle({ files: { "model.txt": Buffer.from("m") }, log: "epoch 1" });
@@ -298,7 +300,7 @@ describe("the person's Kaggle account", () => {
       // Also in Auto mode: the files leave this computer.
       const st = await until(id, ["waiting"]);
       expect(heard.at(-1)).toContain("kaggle_secret_file");
-      expect(systems.at(-1)).toContain("NOT run any work yet");
+      expect(told.at(-1)).toContain("NOT run any work yet");
       expect(st.pending).toMatchObject({ type: "tool", tool: "Kaggle" });
       expect(st.pending.args).toMatch(/Train · GPU · ann \(27\.5 h\)\ntrain\.py\ndata\.csv/);
       expect(k.of("SaveKernel")).toEqual([]);
@@ -314,7 +316,7 @@ describe("the person's Kaggle account", () => {
       for (let i = 0; i < 100 && (await kaggleState(0)).state !== "works"; i++) await new Promise((r) => setTimeout(r, 10));
       await api("/api/projects/send", { id, text: "ok" });
       await until(id, ["done"]);
-      expect(systems.at(-1)).toContain("WORKS");
+      expect(told.at(-1)).toContain("WORKS");
     } finally {
       server.close();
     }

@@ -15,6 +15,7 @@
     "html-to-image": "^1.11.13",
     "node-pty": "1.1.0",
     "qrcode-generator": "2.0.4",
+    "unpdf": "1.7.0",
     "vscode-oniguruma": "2.0.1",
     "vscode-textmate": "9.2.0",
     "ws": "^8.23.1",

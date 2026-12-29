@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { catalogModel, supportsTask, type AiTask, GROUP_PREFIX, isStretchModel } from "@bitpull/core";
 import { noteSpeed } from "./modelspeed.js";
@@ -144,6 +145,23 @@ async function lemon(path: string, body: unknown, signal: AbortSignal): Promise<
   return res;
 }
 
+/**
+ * How much Ollama must keep in mind for this conversation. Its own default is about 4,000 tokens on graphics cards with
+ * less than 24 GB, and what is beyond is cut without a word (found 2026-12-29: the chat's instructions alone were more).
+ * Said only when more is needed, so that short questions load the model as before; never more than the memory allows.
+ */
+export function contextFor(messages: { content?: unknown }[], maxTokens: number, tools: unknown = undefined, memory = totalmem()): number | undefined {
+  const chars = messages.reduce((n, m) => n + String(m.content ?? "").length, 0) + (tools ? JSON.stringify(tools).length : 0);
+  const need = Math.ceil(chars / 3) + maxTokens;
+  if (need <= 4096) return undefined;
+  const most = memory < 12e9 ? 8192 : memory < 24e9 ? 16_384 : 32_768;
+  return Math.min(most, [8192, 16_384, 32_768].find((n) => n >= need) ?? most);
+}
+const withContext = (spec: AiJob) => {
+  const n = contextFor((spec.messages ?? []) as { content?: unknown }[], spec.maxTokens ?? 1024, spec.tools);
+  return n ? { num_ctx: n } : {};
+};
+
 /** Runs one AI job on this computer's runtimes (Ollama or Lemonade). */
 /** Set while the app runs: answers jobs for a group of the owner's computers. */
 export const groupEngine: { stream?: (spec: AiJob, signal: AbortSignal, onText: (text: string) => void) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond: number | null }>; chat?: (spec: AiJob, signal: AbortSignal) => Promise<{ content: string; promptTokens: number; completionTokens: number; tokensPerSecond?: number; toolCalls?: ToolCall[] }> } = {};
@@ -187,7 +205,7 @@ export async function runAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: stri
         // Reasoning models (Qwen 3.5, gpt-oss…) can spend every token "thinking" and return an empty
         // answer: answer directly unless the requester asks for reasoning.
         think: spec.think ?? false,
-        options: { num_predict: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) },
+        options: { num_predict: spec.maxTokens ?? 1024, ...withContext(spec), ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) },
         ...(spec.tools?.length ? { tools: asOpenAiTools(spec.tools) } : {}),
       };
       let d: Record<string, any>;
@@ -363,7 +381,7 @@ export async function streamAiTask(spec: AiJob, timeoutSec: number, ollamaUrl: s
       const r = await groupEngine.stream!(spec, sig, say);
       return done(r.content, r.promptTokens, r.completionTokens, r.tokensPerSecond);
     }
-    const body = { model: spec.model, messages: spec.messages ?? [], stream: true, think: false, options: { num_predict: spec.maxTokens ?? 1024, ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) } };
+    const body = { model: spec.model, messages: spec.messages ?? [], stream: true, think: false, options: { num_predict: spec.maxTokens ?? 1024, ...withContext(spec), ...(spec.temperature !== undefined ? { temperature: spec.temperature } : {}) } };
     const res = await fetch(new URL("/api/chat", ollamaUrl), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: sig });
     // Models without a reasoning mode may refuse "think": the whole answer knows how to ask them.
     if (!res.ok || !res.body) return whole();

@@ -161,6 +161,16 @@ export function addTask(task: Task): Task {
   return task;
 }
 
+/** Ollama is on this computer, running or not. */
+export async function hasOllama(): Promise<boolean> {
+  return (
+    !!managedOllamaExe() ||
+    (await has("ollama")) ||
+    (platform() === "darwin" && existsSync("/Applications/Ollama.app")) ||
+    (platform() === "win32" && windowsCandidates().ollama.some((d) => existsSync(join(d, "ollama.exe"))))
+  );
+}
+
 export async function setupStatus(ollamaUrl: string) {
   const os = platform();
   const ramGb = Math.round(totalmem() / 1024 ** 3);
@@ -173,12 +183,7 @@ export async function setupStatus(ollamaUrl: string) {
   const dockerInstalled = dockerCli || dockerApp || podmanRunning;
   const dockerRunning = (dockerCli && (await has("docker", ["info", "--format", "{{.ServerVersion}}"], "docker-engine"))) || podmanRunning;
   const ollamaRunning = (await fetch(new URL("/api/version", ollamaUrl), { signal: AbortSignal.timeout(2000) }).then((r) => r.ok).catch(() => false));
-  const ollamaInstalled =
-    ollamaRunning ||
-    !!managedOllamaExe() ||
-    (await has("ollama")) ||
-    (os === "darwin" && existsSync("/Applications/Ollama.app")) ||
-    (os === "win32" && windowsCandidates().ollama.some((d) => existsSync(join(d, "ollama.exe"))));
+  const ollamaInstalled = ollamaRunning || (await hasOllama());
   return {
     os,
     arch: arch(),
@@ -335,13 +340,14 @@ async function restartDockerDesktop() {
 export function startApp(id: "docker" | "ollama", ollamaUrl = "http://127.0.0.1:11434") {
   // The Ollama BitPull put in ~/.bitpull runs under the agent, without a window.
   if (id === "ollama" && managedOllamaExe() && !officialOllama()) return void managedOllama.start(ollamaUrl);
+  // Only its command, without the app (Homebrew, a Linux package).
+  if (id === "ollama" && platform() !== "win32" && !officialOllama()) return void spawn("ollama", ["serve"], { stdio: "ignore", detached: true }).on("error", () => undefined).unref();
   if (platform() === "darwin") spawn("open", ["-a", id === "docker" ? "Docker" : "Ollama"], { stdio: "ignore", detached: true }).unref();
   else if (platform() === "win32") {
     const c = windowsCandidates();
     const exe = id === "docker" ? (c.dockerApp.find((p) => existsSync(p)) ?? c.dockerApp[0]!) : join(c.ollama.find((d) => existsSync(join(d, "ollama app.exe"))) ?? c.ollama[0]!, "ollama app.exe");
     spawn("cmd", ["/c", "start", "", exe], { stdio: "ignore", detached: true }).unref();
-  } else if (id === "ollama") spawn("ollama", ["serve"], { stdio: "ignore", detached: true }).unref();
-  else throw new Error("On Linux start Docker with: sudo systemctl start docker");
+  } else throw new Error("On Linux start Docker with: sudo systemctl start docker");
 }
 
 export function currentPlatform(): Platform {

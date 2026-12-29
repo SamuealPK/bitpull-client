@@ -13,7 +13,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { maskSecrets } from "@bitpull/core";
 import { bitpullHome } from "./config.js";
-import { ollamaEmbed, type Embed } from "./codeindex.js";
+import { INDEX_MODEL, ollamaEmbed, type Embed } from "./codeindex.js";
 
 const MAX_PAGE_BYTES = 3_000_000;
 const PAGE_CHARS = 30_000;
@@ -135,6 +135,8 @@ export interface DocsSet {
   url: string;
   pages: number;
   added: number;
+  /** The model that made the vectors: another one's cannot be compared with them. */
+  model?: string;
   chunks: DocsChunk[];
 }
 
@@ -226,7 +228,7 @@ export async function addDocs(
     }
   }
   await mkdir(docsDir(home), { recursive: true });
-  const set: DocsSet = { name, url: start.toString(), pages, added: Date.now(), chunks };
+  const set: DocsSet = { name, url: start.toString(), pages, added: Date.now(), ...(vectors ? { model: INDEX_MODEL } : {}), chunks };
   await writeFile(docsFile(name, home), JSON.stringify(set));
   return { name, pages, chunks: chunks.length, vectors };
 }
@@ -247,7 +249,8 @@ export async function searchDocs(name: string, query: string, o: { embed?: Embed
   const set = await readFile(docsFile(name, home), "utf8").then((t) => JSON.parse(t) as DocsSet, () => null);
   if (!set) throw new Error("docs_not_found");
   const top = o.top ?? 6;
-  if (o.embed && set.chunks.some((c) => c.vec)) {
+  // Read with an earlier model (up to 1.80.1): searched by words, until the person adds the site again.
+  if (o.embed && set.model === INDEX_MODEL && set.chunks.some((c) => c.vec)) {
     try {
       const [q] = await o.embed([query]);
       if (q) return set.chunks.filter((c) => c.vec).map((c) => ({ c, s: cosine(q, c.vec!) })).sort((a, b) => b.s - a.s).slice(0, top).map((x) => x.c);

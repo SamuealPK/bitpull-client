@@ -167,6 +167,9 @@ async function adopt(id: string): Promise<LabModel> {
   return m;
 }
 
+/** The id in the Models tab: a model of the catalogue enters it when the person first customises it. */
+export const labId = async (id: string) => (CATALOGUE_WEIGHTS[id] ? (await adopt(id)).id : id);
+
 /** The full weights the work starts from: what the model was made from, or the model itself when it has them. */
 export const weightsOf = (m: Pick<LabModel, "file" | "repo" | "trainBase">) => (m.file === SAFETENSORS && !/mlx/i.test(m.repo) ? m.repo : m.trainBase);
 

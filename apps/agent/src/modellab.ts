@@ -7,6 +7,7 @@ import { bitpullHome } from "./config.js";
 import { modelFit } from "./engines.js";
 import { downloadVerified } from "./group.js";
 import { neededWeightFile, type JobWeights } from "./jobweights.js";
+import type { GpuInfo } from "./hardware.js";
 import { ToolError, type AgentContext } from "./tools.js";
 
 /**
@@ -229,7 +230,9 @@ export async function downloadModel(o: { ollamaUrl: string; repo: string; file: 
     if ((o.scope ?? "me") === "me" && fit?.me === "update") throw new ToolError(`lab_engine_update: ${fit.newest}`);
   }
   const list = await labModels();
-  const name = slugName(o.name || o.repo.split("/")[1]!.replace(/-gguf$/i, ""));
+  let name = slugName(o.name || o.repo.split("/")[1]!.replace(/-gguf$/i, ""));
+  // Kept for a group, now also wanted on this computer: a second model, with a name of its own.
+  if (!o.name && (o.scope ?? "me") === "me" && list.some((m) => slugName(m.name) === name && m.scope === "group")) name = `${name.slice(0, 37)}-me`;
   if (list.some((m) => slugName(m.name) === name)) throw new ToolError("lab_name_taken");
   const model: LabModel = { id: `${name}-${Date.now().toString(36)}`, name, repo: o.repo, file: o.file, trainBase: info.trainBase, license: info.license, scope: o.scope ?? "me", lend: false, current: null, versions: [], createdAt: new Date().toISOString() };
   const v: LabVersion = { n: 1, kind: "download", at: model.createdAt, ollama: null, status: "running", finished: false, place: "mine" };
@@ -543,11 +546,37 @@ export async function mergeAdapter(backend: Backend, adapter: string, out: strin
   await runLogged(venvBin("soup"), ["merge", ...(backend === "mlx" ? ["--backend", "mlx"] : []), "--adapter", adapter, "--output", out], dir, (l) => say(t, l), {}, () => !!t.stop);
 }
 
+/** Unsloth on this computer's card, when it can; false: the way BitPull used before, and why is in the lines. */
+async function tryUnsloth(o: { gpus: GpuInfo[]; base: string; bytes: number; data: string; task: "sft" | "dpo"; epochs: number; dir: string }, t: LabTask): Promise<boolean> {
+  const u = await import("./unslothtrain.js");
+  const card = u.trainingCard(o.gpus);
+  const load = card && o.task === "sft" && o.bytes ? u.loadFor(o.bytes, card.vramMb) : null;
+  // A size that is not known, on NVIDIA: Soup's layer streaming trains on any card.
+  if (!card || o.task !== "sft" || !o.bytes || (card.maker === "nvidia" && (!card.vramMb || !load))) return false;
+  // Without an NVIDIA card the other way is the processor: days, for a model that is not small.
+  const large = card.maker !== "nvidia" && o.bytes > 5e9;
+  if (!load || (await u.unslothState(card)) === "failed") {
+    if (large) throw new ToolError(`lab_card_failed: ${card.name}`);
+    return false;
+  }
+  try {
+    await u.trainWithUnsloth({ card, base: o.base, data: o.data, epochs: o.epochs, load: card.vramMb ? load : null, bytes: o.bytes, dir: o.dir, out: join(o.dir, "merged") }, t);
+    return true;
+  } catch (err) {
+    if (t.stop) throw err;
+    await rm(join(o.dir, "merged"), { recursive: true, force: true }).catch(() => undefined);
+    say(t, `Unsloth could not do it on this computer: ${(err as Error).message.slice(0, 300)}`);
+    if (large) throw new ToolError(`lab_card_failed: ${(err as Error).message.slice(0, 300)}`);
+    say(t, "Going on in the other way (Soup)…");
+    return false;
+  }
+}
+
 /**
- * Trains a new version of a model on this computer: Soup with the person's data (LoRA; SFT or DPO), merged, turned into
+ * Trains a new version of a model on this computer: Unsloth on a card it knows, otherwise Soup, with the person's data (LoRA; SFT or DPO), merged, turned into
  * GGUF and into the Ollama model lab-<name>:v<n>. The new version is a draft until the owner says it is finished.
  */
-export async function trainHere(o: { ollamaUrl: string; id: string; data: string; task?: "sft" | "dpo"; epochs?: number; base?: string; hasNvidia: boolean; vramMb?: number; unfilter?: boolean }) {
+export async function trainHere(o: { ollamaUrl: string; id: string; data: string; task?: "sft" | "dpo"; epochs?: number; base?: string; hasNvidia: boolean; vramMb?: number; unfilter?: boolean; /** The graphics cards, to train with Unsloth where it can. */ gpus?: GpuInfo[] }) {
   const list = await labModels();
   const m = list.find((x) => x.id === o.id);
   if (!m) throw new ToolError("lab_model_not_found");
@@ -563,14 +592,25 @@ export async function trainHere(o: { ollamaUrl: string; id: string; data: string
   const t = newTask(m.id, "train");
   void (async () => {
     try {
+      const bytes = await baseWeights(base).then((w) => w.bytes).catch(() => 0);
+      const withUnsloth = await tryUnsloth({ gpus: o.gpus ?? [], base, bytes, data: data.file, task: v.task!, epochs: v.epochs!, dir }, t);
+      if (!withUnsloth) await trainWithSoup();
+      t.progress = 85;
+      await asOllama(bytes, withUnsloth);
+    } catch (err) {
+      const msg = (err as Error).message.slice(0, 400);
+      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
+      Object.assign(t, { state: "failed", error: msg });
+    }
+    async function trainWithSoup() {
       await ensureSoup(backend, t);
       t.progress = 10;
       const cfg = join(dir, "soup.yaml");
       // Layer streaming when the card cannot hold the whole base (or its size is not known).
-      const bytes = await baseWeights(base).then((w) => w.bytes).catch(() => 0);
+      const bytes = await baseWeights(base!).then((w) => w.bytes).catch(() => 0);
       const stream = backend === "cuda" && (!o.vramMb || (bytes / 2) * 0.7 + 4e9 > o.vramMb * 1e6);
-      await writeFile(cfg, soupConfig({ base, data: data.file, task: v.task!, epochs: v.epochs!, output: join(dir, "adapter"), backend, stream }));
-      say(t, `Training ${m.name} v${n} on this computer (${backend === "mlx" ? "Apple MLX" : backend === "cuda" ? "NVIDIA" : "processor"})…`);
+      await writeFile(cfg, soupConfig({ base: base!, data: data.file, task: v.task!, epochs: v.epochs!, output: join(dir, "adapter"), backend, stream }));
+      say(t, `Training ${m!.name} v${n} on this computer (${backend === "mlx" ? "Apple MLX" : backend === "cuda" ? "NVIDIA" : "processor"})…`);
       const token = await hfToken();
       await runLogged(venvBin("soup"), ["train", "--config", cfg], dir, (l) => {
         if (/loss|epoch|step|error|warn/i.test(l)) say(t, l);
@@ -579,13 +619,18 @@ export async function trainHere(o: { ollamaUrl: string; id: string; data: string
       }, token ? { HF_TOKEN: token } : {}, () => !!t.stop);
       say(t, "Merging and making the GGUF file…");
       await runLogged(venvBin("soup"), ["merge", ...(backend === "mlx" ? ["--backend", "mlx"] : []), "--adapter", join(dir, "adapter"), "--output", join(dir, "merged")], dir, (l) => say(t, l), {}, () => !!t.stop);
-      t.progress = 85;
+    }
+    async function asOllama(bytes: number, withUnsloth: boolean) {
+      if (!m) return;
       // On Apple silicon the merged model goes to Ollama as it is (safetensors) and runs on MLX; elsewhere, or if Ollama
       // does not take this architecture on MLX, as a GGUF file.
       // "Without refusals" chosen with the training: on the trained model, before it becomes an Ollama one.
       const found = o.unfilter ? await (await import("./unfilter.js")).hereticHere({ config: { ollamaUrl: o.ollamaUrl } }, ollamaName(m, n), dir, { model: join(dir, "merged"), bytes }, o.hasNvidia, t) : null;
-      const asMlx = found ? true : backend === "mlx" ? await ollamaFromFolder(o.ollamaUrl, ollamaName(m, n), join(dir, "merged")).then(() => true).catch(() => false) : false;
+      const folder = (quantize?: string) => ollamaFromFolder(o.ollamaUrl, ollamaName(m, n), join(dir, "merged"), fetch, quantize).then(() => true).catch((e: Error) => (say(t, e.message), false));
+      // Trained with Unsloth: Ollama makes the smaller file itself; when it does not know the architecture, Soup's way.
+      const asMlx = found ? true : withUnsloth ? await folder("q4_K_M") : backend === "mlx" ? await folder() : false;
       if (!asMlx) {
+        if (withUnsloth) await ensureSoup("cpu", t);
         await runLogged(venvBin("soup"), ["export", "--model", join(dir, "merged"), "--format", "gguf", "--quant", "q4_k_m"], dir, (l) => say(t, l), {}, () => !!t.stop);
         const gguf = await newestGguf(dir);
         if (!gguf) throw new ToolError("lab_no_gguf");
@@ -596,10 +641,6 @@ export async function trainHere(o: { ollamaUrl: string; id: string; data: string
       await rm(join(dir, "merged"), { recursive: true, force: true });
       Object.assign(t, { state: "done", progress: 100 });
       say(t, `Done: ${ollamaName(m, n)}. Try it, then press "Finished" to make it the model's current version.`);
-    } catch (err) {
-      const msg = (err as Error).message.slice(0, 400);
-      await updateModel(m.id, (x) => Object.assign(x.versions.find((y) => y.n === n)!, { status: "failed", error: msg })).catch(() => undefined);
-      Object.assign(t, { state: "failed", error: msg });
     }
   })();
   return { version: v, task: t };
@@ -982,4 +1023,46 @@ export async function trainQuote(ctx: AgentContext, o: { id: string; base?: stri
   const plans = (await ctx.client.plans()) as unknown as { rates?: { gpuHour?: Record<string, number>; cpuCoreHour?: number; ramGbHour?: number } };
   const r = plans.rates ?? {};
   return { ...out, creditsPerHour: Math.round(((r.gpuHour?.[need.gpu] ?? 0) + 4 * (r.cpuCoreHour ?? 0) + (need.memoryMb / 1024) * (r.ramGbHour ?? 0)) * 100) / 100 };
+}
+
+/** Where a training can run, how long and how much, for the "where" step: rough, and said as such. */
+export interface TrainPlace { place: Place; ok: boolean; why?: string; card?: string; minutes?: [number, number]; credits?: [number, number]; recommended?: boolean }
+/** Tokens a second for a model of one billion parameters with LoRA: BitPull's own rough guesses, not measured. */
+const SPEED = { nvidia: 6000, amd: 4000, intel: 2500, mlx: 900, cpu: 60, t4: 2500, rented: 9000 } as const;
+export function trainMinutes(o: { params: number; tokens: number; on: keyof typeof SPEED; setup: number }): [number, number] {
+  const work = (o.tokens * Math.max(0.3, o.params / 1e9)) / SPEED[o.on] / 60;
+  const nice = (n: number) => (n < 10 ? Math.max(1, Math.round(n)) : n < 60 ? Math.round(n / 5) * 5 : Math.round(n / 30) * 30);
+  return [nice(o.setup + work * 0.6), Math.max(nice(o.setup + work * 0.6) + 1, nice(o.setup * 2 + work * 2.5))];
+}
+export async function trainPlaces(ctx: AgentContext, o: { id: string; chars: number; epochs: number; base?: string }, machine: { gpus: GpuInfo[]; memoryMb: number; hasNvidia: boolean }): Promise<{ params: number; places: TrainPlace[] }> {
+  const m = (await labModels()).find((x) => x.id === o.id);
+  if (!m) throw new ToolError("lab_model_not_found");
+  const base = o.base || m.trainBase;
+  if (!base) throw new ToolError("lab_needs_base");
+  const w = await baseWeights(base);
+  const params = w.bytes / 2;
+  const tokens = (o.chars / 3.5) * Math.max(1, Math.min(20, o.epochs));
+  const u = await import("./unslothtrain.js");
+  const card = u.trainingCard(machine.gpus);
+  const backend = backendHere(machine.hasNvidia);
+  // Downloading the base (at 10 MB a second) and, the first time, the programs that train.
+  const fetchMin = w.bytes / 10e6 / 60;
+  const on = backend === "mlx" ? "mlx" : card && ((u.loadFor(w.bytes, card.vramMb) && (await u.unslothState(card)) !== "failed") || card.maker === "nvidia") ? card.maker : "cpu";
+  const room = machine.memoryMb * 1024 * 1024;
+  const fits = on === "mlx" ? w.bytes * 1.2 + 2e9 < room * 0.75 : on === "cpu" ? w.bytes * 2 + 4e9 < room && params < 2.5e9 : true;
+  const places: TrainPlace[] = [{ place: "mine", ok: fits, card: on === "mlx" ? "Apple" : on === "cpu" ? "CPU" : card!.name, ...(fits ? { minutes: trainMinutes({ params, tokens, on, setup: fetchMin + 8 }) } : { why: on === "cpu" ? "cpu" : "memory" }) }];
+  for (const place of ["group", "kaggle", "community", "rented"] as const) {
+    try {
+      if (place === "group" && !(await ctx.client.teams().then((r) => (r as { teams?: unknown[] }).teams?.length ?? 0, () => 0))) continue;
+      const q = await trainQuote(ctx, { id: o.id, base, place });
+      const minutes = trainMinutes({ params, tokens, on: place === "kaggle" ? "t4" : place === "rented" ? "rented" : "nvidia", setup: place === "kaggle" ? 12 : 8 });
+      places.push({ place, ok: true, ...(place === "kaggle" ? { card: q.gpu } : "rentedGpu" in q && q.rentedGpu ? { card: q.rentedGpu } : {}), minutes, ...(q.creditsPerHour > 0 ? { credits: minutes.map((x) => Math.max(1, Math.ceil((x / 60) * q.creditsPerHour))) as [number, number] } : {}) });
+    } catch (err) {
+      places.push({ place, ok: false, why: (err as Error).message.split(":")[0]! });
+    }
+  }
+  // This computer when it does it well; otherwise without credits, then with.
+  const best = places.find((p) => p.place === "mine" && p.ok && on !== "cpu") ?? places.find((p) => p.ok && (p.place === "kaggle" || p.place === "group")) ?? places.find((p) => p.place === "mine" && p.ok) ?? places.find((p) => p.ok);
+  if (best) best.recommended = true;
+  return { params, places };
 }

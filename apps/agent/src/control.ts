@@ -18,7 +18,8 @@ const NextEditBody = z.object({
   cursorLine: z.number().int().min(1),
   edits: z.array(z.object({ line: z.number().int().min(1), before: z.string().max(2000), after: z.string().max(2000) })).max(20),
 });
-import { completionSettings, completionStatus, inlineComplete, installCompletionModel, nextEdit } from "./complete.js";
+import { codeIndex } from "./codeindex.js";
+import { completionSettings, completionStatus, inlineComplete, installCompletionModel, nextEdit, searchState, takeSearchProblem, turnSearchOn } from "./complete.js";
 import { BrowserBridge } from "./browser.js";
 import { extensionFolder, showExtensionFolder } from "./browserext.js";
 import { checkWindow, endWindow, MAX_WINDOW_HOURS, startWindow } from "./lendwindow.js";
@@ -60,6 +61,7 @@ import { Assistant, type AssistantOptions } from "./assistant.js";
 import { ProjectManager, type ProjectOptions } from "./projects.js";
 import { assetType, builtInTranslations, contentPolicy, nonce, uiAsset, uiAssetTagged, uiBuild, UiSessions, versionedPath, withBuild, withNonce } from "./uiassets.js";
 import { Workspace } from "./workspace.js";
+import { googleClient, GOOGLE_SETUP, saveGoogleClient, setGoogleSite } from "./googleapps.js";
 import { PcFiles } from "./pcfiles.js";
 import { checkSkillUpdates, improveSkill, installedSkills, installSkill, publishSkill, readSkillFiles, saveSkill, setShareSkills, shareSkills, skillUpdatePreview, uninstallSkill, useSkill } from "./skillstore.js";
 import { allAgents } from "./allagents.js";
@@ -946,17 +948,22 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     // Only plain text goes to the assistant: a file or an image is a question, not a request to the app.
     /** The chats whose answer is still being prepared here (the page may have been closed meanwhile). */
     "GET /api/chats/answering": async () => ({ chats: Object.fromEntries(answering) }),
+    "GET /api/chat/tools": async () => ({ searchKey: !!(await (await import("./chattools.js")).exaKey()), apps: (await integrations()).filter((i) => i.enabled).map((i) => i.title) }),
+    "POST /api/chat/search-key": async (b) => (await import("./chattools.js")).setExaKey(String(b.key ?? "")),
+    "POST /api/chat/app": async (b) => (await import("./chattools.js")).useApp(z.object({ server: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()).optional() }).strict().parse(b)),
     "POST /api/chat": async (b) => {
       const started = Date.now();
       const kept = keepTurn(b);
       if (kept) answering.set(kept.chat, { since: started, ...(kept.turn ? { turn: kept.turn } : {}), ...(kept.modelName ? { modelName: kept.modelName } : {}) });
       try {
-      const r = (await (b.appControl === true && assistant.overview().enabled && (b.task ?? "chat") === "chat" && !b.files?.length ? assistant.turn(b) : chatTurn(ctx, b))) as Record<string, unknown>;
+      const r = (await ((b.appControl === true || b.web === true || b.apps === true) && (b.task ?? "chat") === "chat" && !b.files?.length ? (b.appControl === true && !assistant.overview().enabled && !b.web && !b.apps ? chatTurn(ctx, b) : assistant.turn({ ...b, appControl: b.appControl === true && assistant.overview().enabled })) : chatTurn(ctx, b))) as Record<string, unknown>;
       // From a phone: the answer is saved here first, so it is there even if the phone went away meanwhile.
       await keepReply(b, {
         content: r.content || "",
         ...(r.proposal ? { proposal: r.proposal } : {}),
         did: Array.isArray(r.done) ? r.done.map((d: { action?: unknown }) => d.action) : [],
+        ...(r.sources ? { sources: r.sources } : {}),
+        ...(r.searchLimited ? { searchLimited: true } : {}),
         ...(r.media ? { media: r.media } : {}),
         ...(r.cost ? { cost: r.cost } : {}),
         // A rented GPU is paid by the minute, not in the answer: never "free on your computers".
@@ -1229,6 +1236,17 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await ctx.save();
       return completionStatus(ctx.config.ollamaUrl, completionSettings(ctx.config.completion));
     },
+    // The agent's code search works by words only while Ollama is off: the notice's button turns it on.
+    "GET /api/ide/search": async () => {
+      const s = await searchState(ctx.config.ollamaUrl);
+      const problem = s.state === "no_model" ? takeSearchProblem() : null;
+      return { ...s, ...(problem ? { problem } : {}) };
+    },
+    "POST /api/ide/search/on": async (b) => {
+      const folder = await authorisedFolder(ctx.config, String(b.folder ?? ""));
+      // What was added while it was off is read now, in the background.
+      return turnSearchOn(ctx.config.ollamaUrl, () => folder && !process.env.BITPULL_NO_INDEX && void codeIndex(folder, ctx.config.ollamaUrl).update().catch(() => undefined));
+    },
     "POST /api/ide/completion/install": async () => installCompletionModel(ctx.config.ollamaUrl, completionSettings(ctx.config.completion)),
     "POST /api/ide/complete": async (b) => {
       const r = z.object({ prefix: z.string().max(200_000), suffix: z.string().max(200_000).default(""), path: z.string().max(1000).optional(), language: z.string().max(60).optional() }).parse(b);
@@ -1320,7 +1338,12 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/mcp/update": async (b) => updateIntegration(b),
     "POST /api/mcp/test": async (b) => testIntegration(String(b.name ?? "")),
     // Connectors: the catalog, and the person's own login at a service (opened in the browser).
-    "GET /api/connectors": async () => ({ connectors: await connectorList() }),
+    "GET /api/connectors": async () => ({ connectors: await connectorList(), googleReady: !!(await googleClient()) }),
+    "POST /api/connectors/google-setup": async () => {
+      openInBrowser(GOOGLE_SETUP);
+      return { url: GOOGLE_SETUP };
+    },
+    "POST /api/connectors/google-client": async (b) => saveGoogleClient(b),
     "POST /api/connectors/add": async (b) => {
       const r = await addConnector(b);
       if (r.loginUrl) openInBrowser(r.loginUrl);
@@ -1814,11 +1837,14 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       await ctx.save();
       return { lend: ctx.config.stretchLend };
     },
+    "GET /api/lab/discover": async () => (await import("./modelfit.js")).discover(ctx.config.ollamaUrl),
     "POST /api/lab/search": async (b) => ({ models: await (await import("./modellab.js")).searchModels(String(b.q ?? "").slice(0, 100)) }),
     "POST /api/lab/files": async (b) => {
       const r = await (await import("./modellab.js")).modelFiles(String(b.repo ?? ""));
       const e = await import("./engines.js");
-      return { ...r, fit: await e.modelFit(r.arch, ctx.config), watched: (await e.watched()).some((w) => w.repo === r.repo) };
+      const { fitOf, pickFile, roomOf } = await import("./modelfit.js");
+      const room = roomOf(await machineInfo());
+      return { ...r, files: r.files.map((f) => ({ ...f, here: fitOf(f.bytes, room) })), pick: pickFile(r.files, room)?.file ?? null, fit: await e.modelFit(r.arch, ctx.config), watched: (await e.watched()).some((w) => w.repo === r.repo) };
     },
     // The engines that run open models (2026-12-25): versions, whether Ollama updates itself, models waited for.
     "GET /api/engines": async () => (await import("./enginetick.js")).enginesStatus(ctx),
@@ -1836,6 +1862,9 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     "POST /api/lab/download": async (b) => (await import("./modellab.js")).downloadModel({ ollamaUrl: ctx.config.ollamaUrl, repo: String(b.repo ?? ""), file: String(b.file ?? ""), name: typeof b.name === "string" ? b.name : undefined, scope: b.scope === "group" ? "group" : "me", accept: b.accept === true, force: b.force === true, coordinatorUrl: ctx.config.coordinatorUrl }),
     "POST /api/lab/train": async (b) => {
       const lab = await import("./modellab.js");
+      // The examples the person read and corrected in the window, kept under the model's name there.
+      if (b.examples === true) b.dataText = await (await import("./traindata.js")).savedExamples(String(b.id ?? ""));
+      b.id = await (await import("./unfilter.js")).labId(String(b.id ?? ""));
       // The data: a file on this computer (assistants) or the rows the page read from the file the person picked.
       let data = typeof b.path === "string" ? b.path : "";
       if (typeof b.dataText === "string") {
@@ -1861,9 +1890,23 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (place !== "mine") throw new ToolError("lab_place_not_here");
       const gpus = (await machineInfo()).gpus;
       const nvidia = gpus.filter((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name));
-      return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, unfilter, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined });
+      return lab.trainHere({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), data, task: b.task === "dpo" ? "dpo" : "sft", epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined, unfilter, hasNvidia: nvidia.length > 0, vramMb: Math.max(0, ...nvidia.map((g) => g.memoryMb ?? 0)) || undefined, gpus });
     },
-    "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: String(b.id ?? ""), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented", "kaggle"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
+    // Teaching in three steps (2026-12-29): the examples made from documents, where to train, before and after.
+    "POST /api/lab/examples": async (b) => {
+      const d = await import("./traindata.js");
+      const o = z.object({ id: z.string().min(1).max(200), files: z.array(z.object({ name: z.string().max(300), data: z.string().max(80_000_000) })).max(50).optional(), keep: z.array(z.object({ q: z.string().optional(), a: z.string(), raw: z.string().optional() })).max(5000).optional(), stop: z.boolean().optional() }).parse(b);
+      if (o.stop) return d.stopExamples(o.id);
+      if (o.keep) return d.keepExamples(o.id, o.keep);
+      if (o.files) await d.makeExamples({ ollamaUrl: ctx.config.ollamaUrl, model: o.id, files: o.files.map((f) => ({ name: f.name, data: Buffer.from(f.data, "base64") })) });
+      return { job: await d.examplesOf(o.id) };
+    },
+    "POST /api/lab/places": async (b) => {
+      const info = await machineInfo();
+      return (await import("./modellab.js")).trainPlaces(ctx, { id: await (await import("./unfilter.js")).labId(String(b.id ?? "")), chars: Math.max(0, Number(b.chars) || 0), epochs: Number(b.epochs) || 3, base: typeof b.base === "string" && b.base ? b.base : undefined }, { gpus: info.gpus, memoryMb: info.memoryMb, hasNvidia: info.gpus.some((g) => /nvidia|geforce|rtx|quadro|tesla/i.test(g.name)) });
+    },
+    "POST /api/lab/compare": async (b) => (await import("./traindata.js")).compareVersions({ ollamaUrl: ctx.config.ollamaUrl, id: String(b.id ?? ""), n: Number(b.n), question: z.string().min(1).max(4000).parse(b.question) }),
+    "POST /api/lab/quote": async (b) => (await import("./modellab.js")).trainQuote(ctx, { id: await (await import("./unfilter.js")).labId(String(b.id ?? "")), base: typeof b.base === "string" && b.base ? b.base : undefined, place: (["mine", "group", "community", "rented", "kaggle"].includes(String(b.place)) ? String(b.place) : "mine") as never }),
     // "Without refusals" (unfilter.ts): where it can run, then one press.
     "POST /api/lab/unfilter/places": async (b) => (await import("./unfilter.js")).unfilterPlaces(ctx, String(b.id ?? ""), await labMachine()),
     "POST /api/lab/unfilter": async (b) => {
@@ -2583,7 +2626,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
       if (!handler) return send(res, 404, { error: "not_found" });
       // Only the name of the action, and only if the person turned the statistics on.
       if (req.method === "POST") countUse(ctx, `app:${url.pathname}`);
-      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" || url.pathname === "/api/lab/train" || url.pathname === "/api/kaggle/run" ? 150_000_000 : undefined) : {};
+      const input = req.method === "POST" ? await readJson(req, url.pathname.startsWith("/api/chat") || url.pathname === "/api/voice/transcribe" || url.pathname === "/api/projects/send" ? 40_000_000 : url.pathname === "/api/video/media/upload" || url.pathname === "/api/lab/train" || url.pathname === "/api/lab/examples" || url.pathname === "/api/kaggle/run" ? 150_000_000 : undefined) : {};
       if (req.headers["x-bitpull-keepalive"] !== "1") return send(res, 200, await handler(input));
       // The desktop window gives up on a request silent for 60 seconds ("BitPull does not answer" while a rented
       // GPU was starting, ~4 minutes: owner's report, 2026-11-29). For pages that ask: after 15 seconds the
@@ -2650,6 +2693,7 @@ export function startControlServer(ctx: AgentContext, node: RunningNode, port = 
     server.listen(port, "127.0.0.1", () => {
       boundPort = (server.address() as { port: number }).port;
       setLoginReturn(`http://127.0.0.1:${boundPort}`);
+      setGoogleSite(ctx.config.coordinatorUrl);
       remote.start();
       if (!process.env.VITEST) void computer.sync().catch(() => undefined);
       // Tests start many dashboards with made-up accounts: they do not wait on a real server.

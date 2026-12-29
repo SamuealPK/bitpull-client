@@ -240,7 +240,8 @@ describe("what reaches a model", () => {
     await s.say("auto");
     const sent = JSON.stringify(s.seen);
     for (const personal of ["person@example.com", "My-Secret-Laptop", s.folder, "example.test"]) expect(sent).not.toContain(personal);
-    expect(sent).toContain("maxCpus");
+    // The instructions did go, without anything of the person's (open models get the short list of actions).
+    expect(sent).toContain("find_actions");
   });
 
   it("a paid provider gets no email or paths either", async () => {

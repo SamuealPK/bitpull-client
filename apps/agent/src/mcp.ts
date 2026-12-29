@@ -12,7 +12,7 @@ import { codeIndex } from "./codeindex.js";
 import { ACTION_LINES, GROUP_INSTEAD, GROUP_RETURNS, PARAM_WORDS } from "./mcpdocs.js";
 import { APP_ACTIONS, mcpNeedsApproval, type AppAction } from "./actions.js";
 import { doctor } from "./doctor.js";
-import { readTextFile, GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
+import { maskSecrets, readTextFile, GPU_CLASSES, GROUP_PREFIX } from "@bitpull/core";
 
 declare const __BITPULL_VERSION__: string | undefined;
 import {
@@ -1022,7 +1022,7 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
   def(
     "bitpull_find_code",
     {
-      description: "Find where a project does something, by meaning and not by words (\"where the login form is checked\"): the files and lines, with the first lines of each piece. Free: the index is made and kept on this computer. The first time on a large project it can take some minutes.",
+      description: "Find where a project does something, by meaning and by words together, in any language (\"where the login form is checked\"), the code before tests, documents and translations: the files and lines, with the first lines of each piece. Free: the index is made and kept on this computer. The first time on a large project it can take some minutes.",
       inputSchema: {
         folder: z.string().min(1).max(1000).describe("Absolute path of a project's folder authorised in BitPull"),
         query: z.string().min(2).max(500).describe("What the code does, in plain words"),
@@ -1033,8 +1033,8 @@ export function createMcpServer(ctx: AgentContext, options: McpOptions = {}): Mc
       run(async () => {
         const root = await authorisedFolder(ctx.config, folder);
         if (!root) throw new ToolError("This folder is not authorised in BitPull: the person adds it in the app, or asks for it with bitpull_setup action authorize_folder.");
-        const hits = await codeIndex(root, ctx.config.ollamaUrl).search(query, 10);
-        return { results: await Promise.all(hits.map(async (h) => ({ file: h.path, lines: `${h.start}-${h.end}`, starts: ((await readTextFile(join(root, h.path), 2_000_000).catch(() => null)) ?? "").split("\n").slice(h.start - 1, h.start + 2).map((l) => l.slice(0, 160)).join("\n") }))), ...(hits.length ? {} : { note: "Nothing found: the project has no code files the index reads." }) };
+        const { hits, index } = await codeIndex(root, ctx.config.ollamaUrl).find(query, 10);
+        return { index, results: await Promise.all(hits.map(async (h) => ({ file: h.path, lines: `${h.start}-${h.end}`, starts: maskSecrets(((await readTextFile(join(root, h.path), 2_000_000).catch(() => null)) ?? "").split("\n").slice(h.start - 1, h.start + 2).map((l) => l.slice(0, 160)).join("\n")) }))), ...(!hits.length ? { note: "Nothing found: say it with other words." } : index === "building" ? { note: "The index is still being built: what is not in it yet was looked for by its words only." } : index === "words" ? { note: "Found by the words of the question only: the model that searches by meaning is not ready on this computer (Ollama is off, or its model is not downloaded yet)." } : {}) };
       }),
   );
 

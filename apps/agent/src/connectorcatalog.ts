@@ -7,7 +7,8 @@
  * first (Slack, Zoom, Box…) are left out until one exists. Any other server: "Add by address", or the
  * official MCP registry search.
  */
-export type ConnectorAuth = "oauth" | "key" | "open";
+/** google: Google's own servers, which want an app registered with Google (googleapps.ts). */
+export type ConnectorAuth = "oauth" | "key" | "open" | "google";
 export interface Connector {
   id: string;
   name: string;
@@ -18,10 +19,17 @@ export interface Connector {
   header?: string;
   prefix?: string;
   keyUrl?: string;
+  /** For "google": what is asked for, no more. */
+  scope?: string;
 }
 export const CONNECTORS_CHECKED = "2026-12-02";
 export const CONNECTOR_CATEGORIES = ["dev", "design", "media", "docs", "db", "data", "work", "comm", "meetings", "crm", "pay", "marketing", "cms", "search", "auto", "files"] as const;
+// Google's own MCP servers, checked live on 2026-12-29; the permissions are those of Google's guides.
+const G = "https://www.googleapis.com/auth/";
 export const CONNECTORS: Connector[] = [
+  { id: "gmail", name: "Gmail", category: "comm", url: "https://gmailmcp.googleapis.com/mcp/v1", auth: "google", scope: `${G}gmail.modify` },
+  { id: "google-calendar", name: "Google Calendar", category: "work", url: "https://calendarmcp.googleapis.com/mcp/v1", auth: "google", scope: `${G}calendar.calendarlist.readonly ${G}calendar.events` },
+  { id: "google-drive", name: "Google Drive", category: "files", url: "https://drivemcp.googleapis.com/mcp/v1", auth: "google", scope: `${G}drive.readonly ${G}drive.file` },
   {"id":"airtable","name":"Airtable","category":"db","url":"https://mcp.airtable.com/mcp","auth":"oauth"},
   {"id":"apify","name":"Apify","category":"search","url":"https://mcp.apify.com","auth":"oauth"},
   {"id":"asana","name":"Asana","category":"work","url":"https://mcp.asana.com/mcp","auth":"open"},

@@ -69,6 +69,19 @@ describe("Models tab", () => {
     }
   });
 
+  it("downloads for the person a model kept for the group: both stay, each with its name", async () => {
+    const { http } = fakes();
+    const ask = { ollamaUrl: "http://o.test", repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF", file: "qwen2.5-0.5b-instruct-q4_k_m.gguf" };
+    const group = await downloadModel({ ...ask, scope: "group" }, http);
+    const mine = await downloadModel({ ...ask, scope: "me" }, http);
+    expect(group.model.name).toBe("qwen2-5-0-5b-instruct");
+    expect(mine.model).toMatchObject({ name: "qwen2-5-0-5b-instruct-me", scope: "me" });
+    await expect(downloadModel({ ...ask, scope: "me" }, http)).rejects.toThrow("lab_name_taken");
+    for (let i = 0; i < 50 && (await labModels()).some((m) => m.versions[0]!.status === "running"); i++) await new Promise((r) => setTimeout(r, 20));
+    for (const m of await labModels()) await removeVersion({ ollamaUrl: "http://o.test", id: m.id, n: 1 }, http);
+    expect(await labModels()).toEqual([]);
+  });
+
   it("searches, downloads for the person, finishes, lends only when allowed, and deletes", async () => {
     const { http, ollama } = fakes();
     const found = await searchModels("qwen", http);

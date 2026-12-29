@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { auth, UnauthorizedError, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { OAuthClientInformationMixed, OAuthClientMetadata, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { randomBytes } from "node:crypto";
+import { googleClient } from "./googleapps.js";
 import { CONNECTORS, type Connector } from "./connectorcatalog.js";
 import { bitpullHome } from "./config.js";
 import { cleanEnv } from "./projects.js";
@@ -58,6 +59,8 @@ export interface ToolInfo {
   name: string;
   description: string;
   inputSchema: unknown;
+  /** The server says it only reads. */
+  readOnly?: boolean;
 }
 
 const vars = (list: unknown) =>
@@ -201,7 +204,7 @@ export async function availableTools(): Promise<ToolInfo[]> {
     try {
       const c = await client(i);
       const r = await c.listTools();
-      for (const t of r.tools.slice(0, 60)) out.push({ server: i.name, name: t.name, description: (t.description ?? "").slice(0, 400), inputSchema: t.inputSchema });
+      for (const t of r.tools.slice(0, 60)) out.push({ server: i.name, name: t.name, description: (t.description ?? "").slice(0, 400), inputSchema: t.inputSchema, readOnly: t.annotations?.readOnlyHint === true && t.annotations?.destructiveHint !== true });
     } catch {
       await closeClient(i.name);
     }
@@ -247,6 +250,9 @@ const RETURN_PATH = "/oauth/mcp/callback";
 const pending = new Map<string, { name: string; at: number }>();
 const PENDING_MS = 15 * 60_000;
 
+/** What a Google connector asks for, or undefined for any other server. */
+const googleScope = (i: Integration | undefined) => CONNECTORS.find((c) => c.auth === "google" && c.id === i?.connector)?.scope;
+
 class StoredLogin implements OAuthClientProvider {
   /** The page the service asked to open, when a login is needed. */
   loginUrl?: URL;
@@ -278,7 +284,10 @@ class StoredLogin implements OAuthClientProvider {
     await save(list);
   }
   async clientInformation() {
-    const o = (await this.entry())?.oauth;
+    const i = await this.entry();
+    const o = i?.oauth;
+    // Google knows apps by the client made in its console, for any port of this computer.
+    if (googleScope(i)) return (await googleClient()) ?? undefined;
     // Registered for another return address (the panel moved to another port): registered again.
     if (!o?.client || o.redirect !== this.redirectUrl) return undefined;
     return o.client;
@@ -297,8 +306,13 @@ class StoredLogin implements OAuthClientProvider {
       o.tokens = t;
     });
   }
-  redirectToAuthorization(url: URL) {
+  async redirectToAuthorization(url: URL) {
     if (!this.interactive) throw new ToolError("integration_needs_login");
+    if (googleScope(await this.entry())) {
+      // Without these Google asks to log in again every hour.
+      url.searchParams.set("access_type", "offline");
+      url.searchParams.set("prompt", "consent");
+    }
     this.loginUrl = url;
   }
   async saveCodeVerifier(v: string) {
@@ -323,7 +337,7 @@ class StoredLogin implements OAuthClientProvider {
 /** The catalog, with what is already connected. */
 export async function connectorList() {
   const have = new Map((await integrations()).map((i) => [i.connector ?? "", i]));
-  return CONNECTORS.map((c) => ({ ...c, added: have.has(c.id), loggedIn: have.get(c.id)?.oauth?.tokens ? true : c.auth === "oauth" ? false : undefined }));
+  return CONNECTORS.map((c) => ({ ...c, added: have.has(c.id), loggedIn: have.get(c.id)?.oauth?.tokens ? true : c.auth === "oauth" || c.auth === "google" ? false : undefined }));
 }
 
 /**
@@ -335,10 +349,12 @@ export async function login(name: string): Promise<{ name: string; title: string
   const i = (await integrations()).find((x) => x.name === name);
   if (!i || i.kind !== "http" || !i.url) throw new ToolError("integration_not_found");
   for (const [k, v] of pending) if (Date.now() - v.at > PENDING_MS) pending.delete(k);
+  const scope = googleScope(i);
+  if (scope && !(await googleClient())) throw new ToolError("integration_google_setup");
   const p = new StoredLogin(name, true);
   let r: string;
   try {
-    r = await auth(p, { serverUrl: i.url });
+    r = await auth(p, { serverUrl: i.url, ...(scope ? { scope } : {}) });
   } catch (err) {
     if (err instanceof ToolError) throw err;
     throw new ToolError(`integration_login_failed: ${String((err as Error).message).slice(0, 200)}`);
@@ -373,6 +389,7 @@ export async function addConnector(b: { id?: unknown; key?: unknown }) {
   if (!c) throw new ToolError("integration_not_found");
   const key = typeof b.key === "string" ? b.key.trim() : "";
   if (c.auth === "key" && (!key || key.length > 4000 || /[\r\n]/.test(key))) throw new ToolError("integration_needs_key");
+  if (c.auth === "google" && !(await googleClient())) throw new ToolError("integration_google_setup");
   return addRemote(c, c.auth === "key" ? { [c.header!]: `${c.prefix ?? ""}${key}` } : {});
 }
 

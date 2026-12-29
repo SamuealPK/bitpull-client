@@ -846,7 +846,7 @@ export const APP_ACTIONS: AppAction[] = [
   {
     name: "lab_train",
     mcp: "bitpull_lab_train",
-    description: "Trains a new version of a model of the Models tab with Soup (LoRA fine-tuning; task sft, or dpo for preference pairs) on the person's data: path, a JSONL file on this computer (chat messages, Alpaca, ShareGPT, {\"text\"} or chosen/rejected pairs). place mine trains on this computer (Apple MLX, NVIDIA, or the processor), the data never leave it; the first time installs Soup's environment (a few GB). The result is a draft version lab-<name>:v<n>: try it, then lab_finish. Free on this computer. place kaggle uses the free graphics cards of the person's own Kaggle account (models up to about 8 billion parameters, not lent afterwards): the data go to Kaggle, so ask the person first.",
+    description: "Trains a new version of a model of the Models tab with Soup (LoRA fine-tuning; task sft, or dpo for preference pairs) on the person's data: path, a JSONL file on this computer (chat messages, Alpaca, ShareGPT, {\"text\"} or chosen/rejected pairs). place mine trains on this computer (Apple MLX; Unsloth on NVIDIA, AMD and Intel cards; otherwise the processor), the data never leave it; the first time installs the training programs (a few GB). The result is a draft version lab-<name>:v<n>: try it, then lab_finish. Free on this computer. place kaggle uses the free graphics cards of the person's own Kaggle account (models up to about 8 billion parameters, not lent afterwards): the data go to Kaggle, so ask the person first.",
     level: "change",
     input: z.object({ id: z.string().min(1).max(100), path: z.string().min(1).max(4000), task: z.enum(["sft", "dpo"]).optional(), epochs: z.number().int().min(1).max(20).optional(), base: z.string().max(200).optional(), place: z.enum(["mine", "group", "community", "rented", "kaggle"]).optional() }).strict(),
     routes: ["POST /api/lab/train"],
@@ -1534,6 +1534,35 @@ export const APP_ACTIONS: AppAction[] = [
   // A site is read or used only after the person allowed it (browser_allow_site, always a click). Clicks and
   // keys that could send, buy or publish stop for the person's click even under a grant; passwords and card
   // numbers are never typed; captchas are never solved.
+  // The chat's web and apps (chattools.ts, 2026-12-29): told to the model only when the person turned them on in "+".
+  {
+    name: "web_search",
+    description: "Search the web.",
+    level: "read",
+    input: z.object({ query: z.string().min(1).max(300) }).strict(),
+    routes: [],
+    mcp: false,
+    run: async () => { throw new Error("only inside a chat"); },
+  },
+  {
+    name: "web_read",
+    description: "Read a page of the search results.",
+    level: "read",
+    input: z.object({ url: z.string().min(8).max(2000) }).strict(),
+    routes: [],
+    mcp: false,
+    run: async () => { throw new Error("only inside a chat"); },
+  },
+  {
+    name: "use_app",
+    description: "Use a tool of an app the person connected.",
+    level: "sensitive",
+    input: z.object({ server: z.string().min(1).max(100), tool: z.string().min(1).max(200), args: z.record(z.string(), z.unknown()).optional() }).strict(),
+    routes: ["POST /api/chat/app"],
+    mcp: false,
+    resultChars: 12_000,
+    run: (a, call) => call("POST /api/chat/app", a),
+  },
   {
     name: "browser_status",
     description: "Whether the person's browser is joined (BitPull's extension) and which sites the AI may use there.",
@@ -2098,6 +2127,16 @@ export const NOT_FOR_AI: Record<string, string> = {
   "GET /api/ide/completion": "A setting of the person's editor.",
   "POST /api/ide/completion": "A setting of the person's editor.",
   "POST /api/ide/completion/install": "A setting of the person's editor.",
+  "POST /api/lab/examples": "The person's documents, chosen by them in the training window; the AI trains with lab_train.",
+  "POST /api/lab/places": "The training window's second step; the AI has lab_quote.",
+  "POST /api/lab/compare": "The person tries the new version against the old one.",
+  "GET /api/lab/discover": "The first page of the Models tab; the AI has setup, lab_search and lab_files.",
+  "POST /api/connectors/google-setup": "Google's page where the person makes their own client.",
+  "POST /api/connectors/google-client": "The person's own Google client, pasted by them.",
+  "GET /api/chat/tools": "The switches of the chat's + menu.",
+  "POST /api/chat/search-key": "The person's own key, pasted by them.",
+  "GET /api/ide/search": "The state of a notice in the chat; the AI is told by find_code itself.",
+  "POST /api/ide/search/on": "The button of a notice in the chat; the AI has start_app and download_model.",
   "POST /api/ide/complete": "The editor's own typing help, not an action.",
   "POST /api/ide/next-edit": "The editor's own Tab suggestion, not an action.",
   "POST /api/projects/shell": "A command the person types with \"!\": never the model's.",

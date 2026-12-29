@@ -4150,7 +4150,39 @@
     const key = `pj.note.${e.code}`;
     // A service the AI needs and the person has not connected yet: one click opens it in Connectors.
     if (e.code === "connector_needed") return el("div", { class: "ev notice" }, el("span", { text: `${t(key, { code: e.text })} ` }), el("button", { type: "button", class: "primary small", "data-tip": "tip.conn.chat", text: t("conn.chat.connect", { name: e.text }), onclick: () => openConnector(e.action, e.text) }));
+    if (/^search_(off|no_model|downloading)$/.test(e.code || "")) return searchNotice(e.code);
     return el("div", { class: `ev notice${e.code === "model_wait" ? " waiting-model" : ""}`, text: t(key, { code: e.text }) });
+  }
+  // The code search works by words only (Ollama off, or its model missing): why, and the button that turns it on.
+  function searchNotice(code) {
+    const get = code === "search_no_model";
+    const text = el("span", { text: t(`pj.note.${code}`), role: "status" });
+    const btn = el("button", { type: "button", class: "primary small", "data-tip": get ? "tip.search.get" : "tip.search.on", text: t(get ? "search.on.get" : "search.on.btn"), hidden: code === "search_downloading" });
+    const box = el("div", { class: "ev notice" }, text, btn);
+    const show = async (s) => {
+      for (;;) {
+        if (s.state === "ready") { btn.hidden = true; text.textContent = t("search.on.ready"); return; }
+        if (s.state !== "downloading") break;
+        btn.hidden = true;
+        text.textContent = t("ide.complete.downloading", { p: s.progress || 0 });
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!box.isConnected) return;
+        s = await api("/api/ide/search");
+      }
+      btn.hidden = false;
+      if (s.state === "no_model") { btn.textContent = t("search.on.get"); btn.dataset.tip = "tip.search.get"; }
+      text.textContent = s.problem ? (s.problem === "disk_full" ? t("search.on.disk_full") : t("ide.complete.failed", { msg: s.problem })) : s.state === "off" ? t("search.on.not_started") : t(`pj.note.search_${s.state}`);
+    };
+    const failed = (err) => { btn.hidden = false; text.textContent = explain(err); };
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      text.textContent = t("search.on.starting");
+      try { await show(await api("/api/ide/search/on", { folder: session ? session.folder : "" })); } catch (err) { failed(err); }
+      btn.disabled = false;
+    });
+    // An old notice read again, or a download that goes on: what is true now, not what was then.
+    setTimeout(async () => { try { const s = await api("/api/ide/search"); if (box.isConnected && !btn.disabled && (s.state === "ready" || s.state === "downloading")) await show(s); } catch { /* the notice stays as it was written */ } }, 0);
+    return box;
   }
   async function restoreBefore(n) {
     if (!session) return;

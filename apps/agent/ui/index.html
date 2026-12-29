@@ -52,7 +52,7 @@
   .check-row .status { font-size:13px; color:var(--muted); }
   .ok { color:var(--good); font-weight:600; } .missing { color:var(--warn); font-weight:600; }
   progress { width:100%; height:8px; }
-  input[type=number], input[type=text], select { width:110px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
+  input[type=number], input[type=text], .ca-row input, [data-search] input, select { width:110px; padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); font:inherit; }
   select#lang { width:auto; }
   input.wide { width:100%; }
   button { background:var(--accent); color:var(--accent-ink); border:0; border-radius:8px; padding:8px 12px; font:inherit; font-weight:600; cursor:pointer; }
@@ -87,6 +87,22 @@
   /* Videos (2026-12-08): the media library on the left, the videos and their changes on the right. */
   #video-view { max-width:1200px; margin:0 auto; padding:16px; display:grid; gap:12px; grid-template-columns:minmax(260px,360px) minmax(0,1fr); }
   #lab-view { max-width:1000px; margin:0 auto; padding:16px; }
+  .lm-tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; } .lm-grow { flex:1; }
+  .lm-tabs button { background:transparent; color:var(--muted); border:1px solid transparent; padding:8px 16px; font-size:15px; } .lm-tabs button.on { background:var(--surface); color:var(--text); border-color:var(--line); }
+  .lm-search { display:flex; gap:8px; margin:0 0 16px; } .lm-search input { flex:1; min-width:0; background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:16px; }
+  .lm-card { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px 16px; margin:0 0 10px; }
+  .lm-main { flex:1 1 260px; min-width:0; overflow-wrap:anywhere; } .lm-main p { margin:2px 0 0; } .lm-do { display:flex; flex-wrap:wrap; gap:8px; } .lm-do button { white-space:nowrap; }
+  .lm-card > details, .lm-bar { flex:1 0 100%; } .lm-card summary, #lab-view .lab-sec > summary, .lm-sheet summary, #lm-find summary { cursor:pointer; color:var(--muted); padding:4px 0; } #lab-view .lab-sec > summary { color:var(--text); font-weight:600; font-size:16px; }
+  #lab-view .lm-bar progress { display:block; width:100%; margin:0 0 4px; height:8px; accent-color:var(--accent); }
+  .lm-fit { display:inline-block; margin-inline-start:8px; padding:1px 9px; border:1px solid currentColor; border-radius:99px; font-size:12px; color:var(--muted); white-space:nowrap; } .lm-fit.good { color:var(--good); } .lm-fit.slow { color:var(--warn); }
+  .lm-note { display:flex; flex-wrap:wrap; align-items:center; gap:8px; border:1px solid var(--accent); border-radius:10px; padding:10px 12px; margin:8px 0; } .lm-note span { flex:1 1 220px; }
+  .lm-versions { list-style:none; margin:8px 0; padding:0; } .lm-versions li { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
+  .lm-choice { display:flex; flex-direction:column; align-items:flex-start; gap:3px; width:100%; text-align:start; white-space:normal; padding:14px 16px; background:var(--bg); color:var(--text); border:1px solid var(--line); } .lm-choice:not(:disabled):hover { border-color:var(--accent); }
+  .lm-steps { display:flex; flex-wrap:wrap; gap:6px 18px; margin:0 0 14px; padding:0; list-style:none; counter-reset:s; color:var(--muted); } .lm-steps li::before { counter-increment:s; content:counter(s) ". "; } .lm-steps li.on { color:var(--text); font-weight:600; }
+  .tr-pick { width:100%; padding:26px 16px; font-size:16px; } .tr-list { max-height:42vh; overflow:auto; } .tr-ex { border-top:1px solid var(--line); padding:10px 0; } .tr-ex input, .tr-ex textarea, .lm-sheet [data-ask] { display:block; width:100%; box-sizing:border-box; margin:0 0 6px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; font-size:16px; } .tr-ex input { font-weight:600; }
+  .tr-place { align-items:flex-start; margin:10px 0; } .tr-chips { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; } .tr-chips button { white-space:normal; text-align:start; }
+  .tr-two { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; } .tr-two[hidden] { display:none; } .tr-two > div { border:1px solid var(--line); border-radius:10px; padding:10px 12px; min-width:0; } .tr-two p { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 0; }
+  .lm-empty { text-align:center; padding:36px 16px; color:var(--muted); } .lm-log { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; max-height:220px; overflow:auto; }
   #lab-view h2 { margin:0 0 6px; font-size:16px; }
   #lab-view .lab-sec { margin-bottom:22px; }
   #lab-view .lab-model { margin:10px 0; padding:12px; }
@@ -319,6 +335,9 @@
   /* The microphone, on: red, filled, with a ring that breathes; a band over the box says so in words. */
   #chat-tools button.tool.listening { color:#fff; background:var(--bad); animation:mic-ring 1.4s ease-out infinite; }
   #chat-tools button.tool.listening:hover { background:var(--bad); }
+  #chat-tools button.tool.on { color:var(--accent); }
+  .m-src { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; font-size:13px; } .m-src a { border:1px solid var(--line); border-radius:999px; padding:3px 10px; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-decoration:none; }
+  .ca-row p { margin:0; } .ca-row { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:10px 0; border-top:1px solid var(--line); } .ca-row b { flex:1; min-width:120px; } .ca-row select { width:auto; max-width:100%; } .ca-row form { flex:1 0 100%; display:grid; gap:8px; }
   #chat-tools button.tool.working { color:var(--accent); }
   @keyframes mic-ring { 0% { box-shadow:0 0 0 0 color-mix(in srgb, var(--bad) 55%, transparent); } 100% { box-shadow:0 0 0 10px transparent; } }
   #voice-bar { display:flex; align-items:center; gap:10px; margin:0 0 8px; padding:8px 8px 8px 14px; border-radius:14px; border:1px solid color-mix(in srgb, var(--bad) 45%, var(--line)); background:color-mix(in srgb, var(--bad) 10%, var(--surface)); font-size:14px; }
@@ -421,6 +440,7 @@
   .m-foot { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:6px; font-size:12.5px; color:var(--muted); } .m-foot button { background:transparent; color:var(--muted); border:1px solid var(--line); padding:2px 9px; font-size:12.5px; font-weight:500; }
   #chat-menu { position:absolute; bottom:calc(100% + 6px); inset-inline-start:16px; width:min(340px,calc(100% - 32px)); background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:10px 12px; box-shadow:0 8px 28px rgba(0,0,0,.25); z-index:5; }
   #chat-menu label { font-size:14px; } #chat-menu textarea { min-height:64px; font-size:13px; } #chat-menu input[type=range] { width:120px; }
+  #chat-menu label.line { font-size:inherit; font-weight:500; padding:6px 0; justify-content:flex-start; } #chat-menu label.line .keys { display:inline-flex; }
   #chat-menu button.line { width:100%; text-align:start; background:transparent; color:var(--text); font-weight:500; padding:6px 0; }
   #chat-attached { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; }
   .att { display:inline-flex; align-items:center; gap:6px; max-width:260px; font-size:12.5px; border:1px solid var(--line); border-radius:8px; padding:3px 6px; color:var(--muted); }
@@ -616,7 +636,9 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       <div id="chat-menu" hidden>
         <button class="line item" id="chat-attach" data-tip="tip.chat.attach"><span class="mi"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m20 11.5-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></span><span data-i18n="chat.attach.files"></span><span class="keys">⌘U</span></button>
         <button class="line item" id="chat-skills" data-tip="tip.chat.skills"><span class="mi"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 10 2.5 2-2.5 2M12.5 15h4"/></svg></span><span data-i18n="chat.skills"></span><span class="keys"><svg class="ic" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span></button>
-        <button class="line item" id="chat-connectors" data-tip="tip.chat.connectors"><span class="mi"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5"/></svg></span><span data-i18n="chat.connectors"></span><span class="keys"><svg class="ic" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span></button>
+        <label class="line item" data-tip="tip.chat.web"><span class="mi"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5S9.400 5.900 12 3.500"/></svg></span><span data-i18n="chat.web"></span><span class="keys"><input type="checkbox" id="chat-web"></span></label>
+        <button class="line item" id="chat-apps" data-tip="tip.chat.apps"><span class="mi"><svg class="ic" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5"/></svg></span><span data-i18n="chat.apps"></span><span class="keys" id="chat-apps-n">›</span></button>
+        <p class="hint" id="chat-small" hidden data-i18n="ca.small"></p>
         <div id="chat-skill-list" hidden></div>
         <hr>
         <input type="file" id="chat-file" multiple hidden>
@@ -648,6 +670,8 @@ button.link{background:none;border:0;padding:0;color:var(--accent,#0891b2);text-
       </div>
       <div id="chat-tools">
         <button class="tool" id="chat-more" aria-label="+" data-tip="tip.chat.more"><svg class="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button class="tool on" id="chat-web-on" data-i18n-aria="chat.web" data-tip="tip.chat.web.on" hidden><svg class="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5S9.400 5.900 12 3.500"/></svg></button>
+        <button class="tool on" id="chat-apps-on" data-i18n-aria="chat.apps" data-tip="tip.chat.apps.on" hidden><svg class="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 3.5v4M15 3.5v4M6.5 7.5h11v3a5.5 5.5 0 0 1-11 0zM12 16v4.5"/></svg></button>
         <button class="tool" id="chat-mic" data-tip="tip.chat.mic" hidden><svg class="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v2.5"/></svg></button>
         <button class="tool" id="chat-talk" data-tip="tip.chat.talk" hidden><svg class="ic" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3"/></svg></button>
         <span class="disclaimer" data-i18n="chat.disclaimer"></span>
@@ -1468,6 +1492,7 @@ function explain(err) {
   if (/browser_pair_wrong_code/.test(m)) return t("br.pair.wrong");
   if (/browser_pair_gone/.test(m)) return t("br.pair.gone");
   if (/no_shared_group/.test(m)) return t("chat.err.noshared");
+  { const ig = /\b(integration_[a-z_]+|chat_bad_search_key|chat_empty_search)\b/.exec(m); if (ig && t(`ide.err.${ig[1]}`) !== `ide.err.${ig[1]}`) return t(`ide.err.${ig[1]}`); }
   if (/chat_page_not_open/.test(m)) return t("chat.pv.notopen");
   { const dm = /\b(domains?_[a-z_]+|cloudflare_domain_[a-z_]+|site_not_published)\b/.exec(m); if (dm && t(`domain.err.${dm[1]}`) !== `domain.err.${dm[1]}`) return t(`domain.err.${dm[1]}`); }
   { const vm = /\b(version_not_found|vercel_rollback_plan|versions_unavailable|rollback_[a-z_]+)\b(?::\s*(.*))?/.exec(m); if (vm && t(`ver.err.${vm[1]}`) !== `ver.err.${vm[1]}`) return vm[2] ? `${t(`ver.err.${vm[1]}`)} (${vm[2]})` : t(`ver.err.${vm[1]}`); }
@@ -3115,7 +3140,9 @@ function messageHtml(msg, i) {
   const facts = [msg.modelName, msg.cost ? t("ask.credits", { n: fmt(msg.cost) }) : msg.rented ? t("chat.rented.billed") : msg.free ? t("chat.free") : "", msg.seconds ? `${msg.seconds} s` : "", msg.tokensPerSecond ? t("chat.speed", { n: fmt(msg.tokensPerSecond) }) : ""].filter(Boolean).map(esc).join(" · ");
   const last = i === chat.messages.length - 1;
   const did = (msg.did || []).map((a) => `<div class="hint">${esc(t("ai.auto.did", { action: t(`act.${a}`) }))}</div>`).join("");
-  return `<div>${proposalHtml(msg, i)}${did}<div class="m-ai${msg.error ? " error" : ""}">${think ? `<details><summary>${esc(t("chat.reasoning"))}</summary>${renderMd(think[1])}</details>` : ""}${msg.error ? esc(msg.content) : renderMd(body)}${media}</div>
+  const src = (msg.sources || []).filter((x) => /^https?:\/\//.test(x.url)).map((x) => `<a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer" title="${esc(x.url)}">${esc(x.title)}</a>`).join("");
+  const sources = (src ? `<div class="m-src"><span class="hint">${esc(t("chat.sources"))}</span>${src}</div>` : "") + (msg.searchLimited ? `<div class="hint">${esc(t("chat.search.limited"))} <button class="secondary" data-search-key data-tip="tip.chat.search.key">${esc(t("chat.search.key"))}</button></div>` : "");
+  return `<div>${proposalHtml(msg, i)}${did}<div class="m-ai${msg.error ? " error" : ""}">${think ? `<details><summary>${esc(t("chat.reasoning"))}</summary>${renderMd(think[1])}</details>` : ""}${msg.error ? esc(msg.content) : renderMd(body)}${media}${sources}</div>
     <div class="m-foot"><span>${facts}</span>${msg.error ? "" : `<button data-copy="${i}" data-tip="tip.chat.copy">${esc(t("chat.copy"))}</button>`}${last ? `<button data-retry="1" data-tip="tip.chat.retry">${esc(t("chat.retry"))}</button>` : ""}</div></div>`;
 }
 let grantFor = null;
@@ -3277,23 +3304,25 @@ async function askChat(plan) {
   let reply;
   const headers = { "content-type": "application/json", "x-bitpull-token": token || "" };
   // An answer that may use the app arrives whole: it has to be read before anything is shown.
-  const useControl = $("chat-control").checked && task === "chat" && !files.length;
+  const plain = task === "chat" && !files.length;
+  const useControl = $("chat-control").checked && plain;
+  const useWeb = chatUses("web") && plain, useApps = chatUses("apps") && chatAppsCount > 0 && plain;
   await compactIfNeeded(m);
   if (busy.stopped) return;
   const body = JSON.stringify({
     model: m.id, paid: m.paid, ...(m.rented ? { rented: true } : {}), task, system: $("chat-system").value.trim() || undefined, messages: historyForModel(m),
     placement: m.own || $("chat-mine").checked ? "mine" : "auto", temperature: Number($("chat-temp").value), files: files.length ? files : undefined,
-    appControl: useControl,
+    appControl: useControl, ...(useWeb ? { web: true } : {}), ...(useApps ? { apps: true } : {}),
     // Which conversation: a task permission the person gave holds for this chat only.
-    conversation: useControl ? chat.id : undefined,
+    conversation: useControl || useApps ? chat.id : undefined,
     // The computer saves the answer in the chat itself: it is there even if this page went away meanwhile
     // (Projects opened, the phone locked).
     keepFor: { chat: chat.id, after: chat.messages.length, modelName: m.name, turn: busy.turn },
   });
-  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, steps: data.steps, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost && !m.rented, rented: !!m.rented, modelName: data.instead ? t("co.instead", { model: data.instead }) : m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
+  const done = (data) => ({ role: "assistant", content: data.content || "", proposal: data.proposal, steps: data.steps, sources: data.sources, searchLimited: data.searchLimited, did: (data.done || []).map((d) => d.action), media: data.media, cost: data.cost, free: !data.cost && !m.rented, rented: !!m.rented, modelName: data.instead ? t("co.instead", { model: data.instead }) : m.name, seconds: Math.round((Date.now() - started) / 1000), tokensPerSecond: data.tokensPerSecond });
   try {
     // The person's own group answers word by word when this computer runs its engine.
-    const live = (m.group || m.company) && task === "chat" && !useControl ? await fetch("/api/chat/stream", { method: "POST", signal: busy.ctrl.signal, headers, body }) : null;
+    const live = (m.group || m.company) && task === "chat" && !useControl && !useWeb && !useApps ? await fetch("/api/chat/stream", { method: "POST", signal: busy.ctrl.signal, headers, body }) : null;
     if (live && live.ok) {
       reply = done(await readLive(live, busy));
     } else {
@@ -3553,7 +3582,7 @@ async function labOpen() {
     await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/modellab.js"; sc.onload = r; sc.onerror = r; document.body.append(sc); });
   }
   if (!window.BitPullModelLab) throw new Error("agent_down");
-  labView = window.BitPullModelLab.mount($("lab-box"), { api, t, explain, lang });
+  labView = window.BitPullModelLab.mount($("lab-box"), { api, t, explain, lang, useInChat: (name) => { $("chat-model").dataset.want = `own:${name}`; showView("chat"); loadChatModels().catch(() => {}); } });
 }
 
 // ---- Videos (2026-12-08): a description + images and sounds of the media library → a film made in Blender by code ----
@@ -4206,8 +4235,36 @@ $("chat-skills").addEventListener("click", async () => {
   } catch (err) { box.textContent = explain(err); }
   box.hidden = false;
 });
-// Integrations live with the agent of Projects (Extensions › Integrations).
-$("chat-connectors").addEventListener("click", () => { try { localStorage.setItem("bitpull.ide.openView", JSON.stringify("extensions")); } catch {} showView("projects"); });
+// The web and the connected apps, with any model (2026-12-29): two switches, remembered on this computer.
+const chatUses = (k) => localStorage.getItem(`bitpull.chat.${k}`) === "1";
+let chatAppsCount = 0;
+function paintChatUses() {
+  const web = chatUses("web"), apps = chatUses("apps") && chatAppsCount > 0;
+  $("chat-web").checked = web;
+  $("chat-web-on").hidden = !web;
+  $("chat-apps-on").hidden = !apps;
+  $("chat-apps-n").textContent = chatAppsCount ? `${chatAppsCount} ›` : "›";
+  const size = /(?:^|[:\-_ ])(\d+(?:\.\d+)?)\s*b\b/i.exec(selectedModel()?.name || "");
+  $("chat-small").hidden = !(web || apps) || !!selectedModel()?.paid || !size || Number(size[1]) >= 4;
+}
+function setChatUse(k, on) { localStorage.setItem(`bitpull.chat.${k}`, on ? "1" : "0"); paintChatUses(); }
+const loadChatUses = () => api("/api/chat/tools").then((r) => { chatAppsCount = r.apps.length; paintChatUses(); }, () => {});
+async function openChatApps(focus) {
+  $("chat-menu").hidden = true;
+  if (!window.BitPullChatApps) {
+    // The page's files want the session's cookie, as for the voice.
+    await fetch("/api/ui/session", { method: "POST", headers: { "x-bitpull-token": token || "" } }).catch(() => null);
+    await new Promise((r) => { const sc = document.createElement("script"); sc.src = "/ui/chatapps.js"; sc.onload = r; sc.onerror = r; document.body.append(sc); });
+  }
+  window.BitPullChatApps?.open({ api, t, explain, focus, on: chatUses("apps"), setOn: (v) => setChatUse("apps", v), changed: loadChatUses });
+}
+$("chat-web").addEventListener("change", (e) => setChatUse("web", e.target.checked));
+$("chat-web-on").addEventListener("click", () => setChatUse("web", false));
+$("chat-apps").addEventListener("click", () => openChatApps());
+$("chat-apps-on").addEventListener("click", () => openChatApps());
+$("chat-more").addEventListener("click", loadChatUses);
+setTimeout(loadChatUses, 1500);
+$("chat-log").addEventListener("click", (e) => { if (e.target.closest("[data-search-key]")) openChatApps("search"); });
 // The voice: dictation into the box, and a spoken conversation (see voice.js).
 let voice = null;
 /** A question said aloud goes as if typed, and its answer comes back to be read. */

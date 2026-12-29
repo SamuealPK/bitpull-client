@@ -35,7 +35,7 @@ export interface ConnectorCard {
   /** Saved in the person's BitPull account: the key NAMES, and in how many web projects it is used. */
   account: { secrets: string[]; projects: number } | null;
   /** This computer's MCP connector for the agent of Projects, when the service has one. */
-  local: { id: string; auth: "oauth" | "key" | "open"; added: boolean; loggedIn?: boolean; keyUrl?: string } | null;
+  local: { id: string; auth: "oauth" | "key" | "open" | "google"; added: boolean; loggedIn?: boolean; keyUrl?: string } | null;
   connected: boolean;
 }
 
@@ -62,12 +62,12 @@ export async function connectorCards(client: Client, lang?: string) {
     usedLocal.add(l.id);
     return { id: l.id, auth: l.auth, added: l.added, ...(l.loggedIn !== undefined ? { loggedIn: l.loggedIn } : {}), ...(l.keyUrl ? { keyUrl: l.keyUrl } : {}) };
   };
-  const localOn = (l: ConnectorCard["local"]) => !!l?.added && (l.auth !== "oauth" || !!l.loggedIn);
+  const localOn = (l: ConnectorCard["local"]) => !!l?.added && ((l.auth !== "oauth" && l.auth !== "google") || !!l.loggedIn);
   const accOf = (id: string) => {
     const a = saved.get(id);
     return a ? { secrets: a.secrets ?? [], projects: a.projects?.length ?? 0 } : null;
   };
-  // Google Drive is read by the browser of Crea con BitPull itself (bxgoogle.js): nothing to connect on a computer.
+  // Google Drive: the website's is read by the browser (bxgoogle.js); this computer's own connector is added below.
   const cards: ConnectorCard[] = pub.connectors.filter((c) => c.mcp?.auth !== "google").map((c) => {
     const l = localOf(localById.get(c.id) ?? (c.mcp ? localById.get(c.mcp.id) : undefined));
     const account = accOf(c.id);
@@ -101,7 +101,7 @@ export function connectorsForAi(view: Awaited<ReturnType<typeof connectorCards>>
       ...(c.secrets.length ? { keys: c.secrets.map((s) => `${s.name}${s.public ? " (public)" : ""}${s.optional ? " (optional)" : ""}`) } : {}),
       connected: c.connected,
       ...(c.account ? { inAccount: true } : {}),
-      ...(c.local ? { mcp: c.local.added ? (c.local.auth === "oauth" && !c.local.loggedIn ? "needs_login" : "on") : "off" } : {}),
+      ...(c.local ? { mcp: c.local.added ? ((c.local.auth === "oauth" || c.local.auth === "google") && !c.local.loggedIn ? "needs_login" : "on") : "off" } : {}),
     })),
   };
 }

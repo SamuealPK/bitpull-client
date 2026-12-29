@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,7 +15,7 @@ afterEach(() => {
   for (const s of servers.splice(0)) s.close();
 });
 
-async function start(replies: (string | { content: string; cost?: number })[], o: ProjectOptions & { folders?: string[]; client?: object } = {}) {
+async function start(replies: (string | { content: string; cost?: number })[], o: ProjectOptions & { folders?: string[]; client?: object; ollamaUrl?: string } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-project-")));
   const seen: { content: string }[][] = [];
   const script = [...replies];
@@ -24,7 +24,7 @@ async function start(replies: (string | { content: string; cost?: number })[], o
     const next = script.shift() ?? '{"action":"done","message":"finished"}';
     return typeof next === "string" ? { content: next } : next;
   };
-  const config = { folders: [root, ...(o.folders ?? [])], controlToken: "secret-token", controlPort: 0, lending: { sandbox: "auto" } };
+  const config = { folders: [root, ...(o.folders ?? [])], controlToken: "secret-token", controlPort: 0, lending: { sandbox: "auto" }, ...(o.ollamaUrl ? { ollamaUrl: o.ollamaUrl } : {}) };
   const server = await startControlServer({ config, client: o.client ?? {} } as never, {} as never, 0, { projects: { modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }), ...o, model: o.model ?? model } });
   servers.push(server);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -82,6 +82,28 @@ describe("modes", () => {
     await p.api("/api/projects/approve", { id, action: s.pending.id, approved: true });
     await p.until(id, ["done"]);
     expect(existsSync(join(p.root, "made-by-command"))).toBe(true);
+  });
+
+  it("the code search by words only is told to the person once, with the way to turn it on", async () => {
+    // An Ollama that runs without the search's model.
+    const ollama = createServer((req, res) => {
+      if (req.url === "/api/version") return void res.end("{}");
+      if (req.url === "/api/tags") return void res.end('{"models":[]}');
+      res.statusCode = 404;
+      res.end("{}");
+    });
+    await new Promise<void>((r) => ollama.listen(0, "127.0.0.1", r));
+    servers.push(ollama);
+    const find = JSON.stringify({ action: "find_code", query: "login password" });
+    const p = await start([find, find, '{"action":"done","message":"ok"}'], { ollamaUrl: `http://127.0.0.1:${(ollama.address() as AddressInfo).port}` });
+    writeFileSync(join(p.root, "auth.ts"), "export const login = (password) => password;\n");
+    const id = await p.open("auto");
+    await p.say(id);
+    await p.until(id, ["done"]);
+    const notices = async () => (await p.stateOf(id)).events.filter((e: any) => /^search_/.test(e.code ?? "")).map((e: any) => e.code);
+    await expect.poll(notices).toEqual(["search_no_model"]);
+    expect(JSON.stringify(p.seen.at(-1))).toContain("auth.ts:1-");
+    expect((await p.api("/api/ide/search")).body).toEqual({ state: "no_model" });
   });
 
   it("the agent's list of steps is shown while it works, and a new request starts without it", async () => {
@@ -954,6 +976,34 @@ describe("native tool calling (as Cursor's agents)", () => {
     expect(seen[1]!.last).toContain('<result action="write_file">');
     expect(seen[1]!.last).toContain("unknown tool or wrong arguments");
     expect(v.events.filter((e: any) => e.kind === "assistant").map((e: any) => e.text)).toEqual(["Reading it first.", "I copied alpha and wrote b.txt."]);
+  });
+});
+
+describe("what the provider keeps in its cache", () => {
+  it("each step starts with the same words as the one before; Kaggle's state is told once, and again only when it changes", async () => {
+    const { ProjectManager } = await import("../src/projects.js");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "bitpull-cache-")));
+    const sent: { system: string; messages: string[] }[] = [];
+    const pm = new ProjectManager({ config: { folders: [root], lending: {} }, client: {} } as never, {
+      model: async (r) => { sent.push({ system: r.system, messages: r.messages.map((m) => m.content) }); return sent.length < 4 ? { content: "", toolCalls: [{ name: "list_dir", arguments: { path: "." } }] } : { content: "done" }; },
+      modelInfo: async () => ({ size: "small", creditsPerMillion: 2 }),
+    });
+    const states = ["27.5", "27.5", "26", "26"].map((h) => `Kaggle (free graphics cards of the person's own account): ${h} hours left.`);
+    const tell = (pm as any).tellKaggle.bind(pm);
+    (pm as any).tellKaggle = (s: unknown) => tell(s, states[sent.length]);
+    const id = ((await pm.open({ folder: root, model: "m", placement: "mine", mode: "edits" })) as { id: string }).id;
+    await pm.send({ id, text: "look" });
+    for (let i = 0; i < 300 && ((await pm.state({ id })) as any).status !== "done"; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(sent).toHaveLength(4);
+    expect(new Set(sent.map((x) => x.system)).size).toBe(1);
+    expect(sent[0]!.system).not.toContain("NO account connected");
+    // Nothing already sent changes: every request begins with the whole one before.
+    for (let i = 1; i < 4; i++) expect(sent[i]!.messages.slice(0, sent[i - 1]!.messages.length)).toEqual(sent[i - 1]!.messages);
+    const all = sent[3]!.messages.join("\n");
+    expect(all.match(/\(BitPull, not the person\) Kaggle/g)).toHaveLength(2);
+    expect(sent[2]!.messages.at(-1)).toContain("26 hours");
+    // The person's words stay the last thing the model reads.
+    expect(sent[0]!.messages.at(-1)!.endsWith("look")).toBe(true);
   });
 });
 

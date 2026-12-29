@@ -20,7 +20,7 @@ export const ACTION_LINES: Record<string, string> = {
   bitpull_web_projects: "Projects the person made with Crea con BitPull in a browser or on a phone: id, name, kind, published site, last change. Personal ones, unless a workspace is given.",
   bitpull_web_project_open: "Bring a Crea con BitPull project to this computer, in a new authorised folder of ~/BitPull Sites with its files and conversation. It then stays in sync with the browser.",
   bitpull_web_project_sync: "Two-way sync of opened browser projects. No arguments: the state of each linked folder. With folder: turn sync on or off, sync now, or close a conflict notice. Secret files are never sent.",
-  bitpull_find_code: "Find where a project does something, by meaning: returns files, lines and their first lines. Free, on this computer; the first time on a large project takes some minutes.",
+  bitpull_find_code: "Find where a project does something, by meaning and by words, in any language: returns files, lines and their first lines. Free, on this computer; the first time on a large project takes some minutes.",
   bitpull_template_publish: "Publish a project folder as a public template others can copy: sources only, without packages, builds, .env or key files, after a security check.",
   // lending
   bitpull_lend_for_a_while: "Lend this computer for a limited time, at any hour and even if it looks in use; then the earlier rules come back by themselves.",

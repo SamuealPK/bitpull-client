@@ -1,3 +1,4 @@
+import type { ToolDef } from "./aitasks.js";
 import { isStretchModel } from "@bitpull/core";
 import { markPng } from "./aimark.js";
 import { randomUUID } from "node:crypto";
@@ -208,6 +209,8 @@ export async function streamChat(ctx: AgentContext, body: unknown, signal: Abort
 /** One answer in a conversation, whichever kind of model gives it. */
 export async function chatTurn(ctx: AgentContext, body: unknown) {
   const t = Turn.parse(body);
+  // Only the app's own code gives tools (assistant.ts).
+  const tools = (body as { tools?: ToolDef[] }).tools;
   const last = t.messages[t.messages.length - 1]!.content;
   if (t.paid) {
     if (t.task === "image") {
@@ -219,7 +222,7 @@ export async function chatTurn(ctx: AgentContext, body: unknown) {
   }
   if (t.task === "chat") {
     const messages = [...(t.system ? [{ role: "system" as const, content: t.system }] : []), ...t.messages];
-    const r = await askOpenModel(ctx, { messages, model: t.model, placement: t.rented ? "auto" : t.placement, temperature: t.temperature, ...(t.rented ? { rented: true } : {}) });
+    const r = await askOpenModel(ctx, { messages, ...(Array.isArray(tools) ? { tools } : {}), model: t.model, placement: t.rented ? "auto" : t.placement, temperature: t.temperature, ...(t.rented ? { rented: true } : {}) });
     return { ...r, tokensPerSecond: r.usage?.tokensPerSecond };
   }
   const files = (t.files ?? []).map((f) => Buffer.from(f, "base64"));

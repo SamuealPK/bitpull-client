@@ -55,6 +55,8 @@ function uiFiles() {
   // Volo's circle on Windows and Linux.
   out.push(["circle.html", join(here, "ui", "circle.html")]);
   // The chat's microphone and spoken conversation.
+  // The chat's connected apps.
+  out.push(["chatapps.js", join(here, "ui", "chatapps.js")]);
   out.push(["voice.js", join(here, "ui", "voice.js")]);
   // The skills that come with the app (copied to ~/.bitpull/skills the first time, then the person's).
   for (const e of readdirSync(join(here, "ui", "bundled-skills"), { withFileTypes: true })) {

@@ -7,10 +7,10 @@
  */
 import { homedir } from "node:os";
 import { INDEX_MODEL } from "./codeindex.js";
-import { installOllama, managedOllama, ollamaAsset } from "./ollama.js";
+import { installOllama, managedOllama, managedOllamaExe, ollamaAsset } from "./ollama.js";
 import { isSecretPath } from "./projects.js";
 import { freeDiskBytes } from "./sandbox.js";
-import { addTask, officialOllama, pullModel, setupStatus, startApp, type Task } from "./setup.js";
+import { addTask, hasOllama, listTasks, officialOllama, pullModel, startApp, type Task } from "./setup.js";
 import { ollamaModels } from "./worker.js";
 
 /** Small, fast and made for filling in code (Apache 2.0); about 1 GB. */
@@ -115,7 +115,7 @@ export async function inlineComplete(ollamaUrl: string, s: CompletionSettings, r
 // ---- put in place by itself, when the app is installed or updated ---------------------------------------
 
 const MODEL_BYTES = 1_100_000_000;
-const INDEX_MODEL_BYTES = 300_000_000;
+const INDEX_MODEL_BYTES = 650_000_000;
 /** Room left on the disk after the downloads, so that BitPull never fills it. */
 const DISK_MARGIN = 3 * 1024 ** 3;
 /** After a failure (no network, full disk) BitPull tries again at a later start, not before this. */
@@ -128,6 +128,8 @@ export interface CompletionSaved {
   model?: string;
   /** The app version that found everything ready: nothing more to do until the next update. */
   readyVersion?: string;
+  /** The same for the project search alone, for who turned Tab completion off. */
+  searchReadyVersion?: string;
   lastTry?: number;
   triedVersion?: string;
 }
@@ -149,9 +151,9 @@ function realDeps(ollamaUrl: string): AutoSetupDeps {
   const running = () => fetch(new URL("/api/version", ollamaUrl), { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);
   return {
     running,
-    installed: async () => (await setupStatus(ollamaUrl)).ollama.installed,
+    installed: hasOllama,
     start: async () => {
-      if (officialOllama()) startApp("ollama", ollamaUrl);
+      if (officialOllama() || !managedOllamaExe()) startApp("ollama", ollamaUrl);
       else await managedOllama.start(ollamaUrl);
       for (let i = 0; i < 60 && !(await running()); i++) await new Promise((r) => setTimeout(r, 1000));
     },
@@ -168,10 +170,41 @@ function realDeps(ollamaUrl: string): AutoSetupDeps {
   };
 }
 
+async function pullMissing(model: string, bytes: number, deps: AutoSetupDeps, task: Task): Promise<void> {
+  if ((await deps.models()).some((m) => sameModel(m, model))) return;
+  const free = await deps.freeBytes();
+  if (free !== null && free < bytes + DISK_MARGIN) throw new Error("disk_full");
+  task.detail = `Downloading ${model}`;
+  await deps.pull(model);
+}
+
+/** Tab completion is off: the project search still gets its model. */
+async function searchModelOnly(cfg: { completion?: CompletionSaved }, save: () => Promise<void>, version: string, deps: AutoSetupDeps): Promise<"off" | "ready" | "later" | "failed"> {
+  const saved = cfg.completion ?? {};
+  if (!(await deps.running())) return "off";
+  if (saved.searchReadyVersion === version) return "ready";
+  if (saved.triedVersion === version && saved.lastTry && deps.now() - saved.lastTry < RETRY_MS) return "later";
+  cfg.completion = { ...saved, lastTry: deps.now(), triedVersion: version };
+  await save();
+  const task = addTask({ id: "search-setup", label: "Preparing the project search", state: "running", progress: 0 });
+  try {
+    await pullMissing(INDEX_MODEL, INDEX_MODEL_BYTES, deps, task);
+    // No memory of the try: turning Tab completion on again must not wait for hours.
+    cfg.completion = { ...cfg.completion, searchReadyVersion: version, lastTry: undefined, triedVersion: undefined };
+    await save();
+    Object.assign(task, { state: "done", progress: 100, detail: "ready" });
+    return "ready";
+  } catch (err) {
+    Object.assign(task, { state: "failed", detail: (err as Error).message.slice(0, 300) });
+    return "failed";
+  }
+}
+
 /**
  * Makes Tab completion ready without the person doing anything: Ollama (if missing) and the code model
- * (if missing), once per app version. Runs in the background when the agent starts; never when the
- * person turned completion off.
+ * (if missing), once per app version. Runs in the background when the agent starts. The small model of the
+ * project search (the agent's find_code) comes with it, and also when the person turned completion off (2026-12-27):
+ * then only when Ollama is already running, because nothing else is put on the computer for it.
  */
 export async function autoSetupCompletion(
   cfg: { completion?: CompletionSaved; ollamaUrl: string },
@@ -181,7 +214,7 @@ export async function autoSetupCompletion(
 ): Promise<"off" | "ready" | "later" | "failed"> {
   const saved = cfg.completion ?? {};
   const s = completionSettings(saved);
-  if (!s.enabled) return "off";
+  if (!s.enabled) return await searchModelOnly(cfg, save, version, deps);
   if (saved.readyVersion === version && (await deps.running())) return "ready";
   if (saved.triedVersion === version && saved.lastTry && deps.now() - saved.lastTry < RETRY_MS) return "later";
   cfg.completion = { ...saved, lastTry: deps.now(), triedVersion: version };
@@ -201,14 +234,15 @@ export async function autoSetupCompletion(
       await deps.start();
       if (!(await deps.running())) throw new Error("ollama_not_starting");
     }
-    // The code model for Tab completion, then the small one of the project's index (the agent's find_code).
-    for (const [model, bytes, at] of [[s.model, MODEL_BYTES, 50], [INDEX_MODEL, INDEX_MODEL_BYTES, 90]] as const) {
-      if ((await deps.models()).some((m) => sameModel(m, model))) continue;
-      const free = await deps.freeBytes();
-      if (free !== null && free < bytes + DISK_MARGIN) throw new Error("disk_full");
-      task.detail = `Downloading ${model}`;
-      task.progress = at;
-      await deps.pull(model);
+    task.progress = 50;
+    await pullMissing(s.model, MODEL_BYTES, deps, task);
+    // Then the small one of the project's search. Without it Tab completion works all the same: tried again later.
+    task.progress = 80;
+    try {
+      await pullMissing(INDEX_MODEL, INDEX_MODEL_BYTES, deps, task);
+    } catch (err) {
+      Object.assign(task, { state: "failed", detail: (err as Error).message.slice(0, 300) });
+      return "failed";
     }
     cfg.completion = { ...cfg.completion, readyVersion: version };
     await save();
@@ -221,6 +255,57 @@ export async function autoSetupCompletion(
   } finally {
     auto.preparing = false;
   }
+}
+
+// ---- the project search, told to the person and turned on with one button (owner, 2026-12-28) -------------------------
+
+/** off: Ollama is there but not running; missing: no Ollama; no_model: running without the search's model. */
+export type SearchState = { state: "ready" | "off" | "missing" | "no_model" | "downloading"; progress?: number };
+
+/** Whether the agent's search can work by meaning on this computer, and if not, why. */
+export async function searchState(ollamaUrl: string, deps: AutoSetupDeps = realDeps(ollamaUrl)): Promise<SearchState> {
+  if (!(await deps.running())) return { state: (await deps.installed()) ? "off" : "missing" };
+  if ((await deps.models()).some((m) => sameModel(m, INDEX_MODEL))) return { state: "ready" };
+  const pull = listTasks().find((x) => x.id === `model-${INDEX_MODEL}` && x.state === "running");
+  return pull || searchPull || auto.preparing ? { state: "downloading", progress: pull?.progress ?? 0 } : { state: "no_model" };
+}
+
+let searchPull: Promise<void> | null = null;
+let searchProblem: string | null = null;
+/** Why the last download asked with the button did not work, told once. */
+export const takeSearchProblem = () => {
+  const p = searchProblem;
+  searchProblem = null;
+  return p;
+};
+
+/**
+ * The button of the notice: starts the Ollama that is installed, then downloads the search's model if it is not there
+ * (that goes on in the background). `ready` is called when the search works by meaning. Never installs Ollama.
+ */
+export async function turnSearchOn(ollamaUrl: string, ready: () => void, deps: AutoSetupDeps = realDeps(ollamaUrl)): Promise<SearchState> {
+  let now = await searchState(ollamaUrl, deps);
+  if (now.state === "off") {
+    await deps.start();
+    now = await searchState(ollamaUrl, deps);
+  }
+  if (now.state === "ready") ready();
+  if (now.state !== "no_model") return now;
+  searchProblem = null;
+  const task = addTask({ id: "search-setup", label: "Preparing the project search", state: "running", progress: 0 });
+  searchPull ??= pullMissing(INDEX_MODEL, INDEX_MODEL_BYTES, deps, task)
+    .then(
+      () => {
+        Object.assign(task, { state: "done", progress: 100, detail: "ready" });
+        ready();
+      },
+      (err: Error) => {
+        searchProblem = err.message.slice(0, 300);
+        Object.assign(task, { state: "failed", detail: searchProblem });
+      },
+    )
+    .finally(() => (searchPull = null));
+  return { state: "downloading", progress: 0 };
 }
 
 // ---- next edit: the change that follows from the person's recent edits, anywhere near the cursor ----------

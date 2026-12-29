@@ -237,6 +237,10 @@ ul.list.agents li.asks { background: color-mix(in srgb, var(--warn, #e2b340) 22%
 .ev { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .ev.user { background: var(--input); border: 1px solid var(--line2); padding: 6px 10px; border-radius: 6px; }
 .ev.action, .ev.notice { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+/* A notice with a button: whole, under the words where the column is narrow. */
+.ev.notice:has(> button) { flex-wrap: wrap; }
+.ev.notice:has(> button) > span { flex: 1 1 200px; }
+.ev.notice > button { flex: none; white-space: nowrap; }
 .ev.error { color: var(--bad); }
 .ev.output { font: 11.5px/1.4 ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; max-height: 180px; overflow: auto; direction: ltr; text-align: left; }
 #agent-pending, #agent-limit, #agent-waiting { margin: 0 12px 8px; border: 1px solid var(--focus); border-radius: 6px; padding: 10px; background: var(--bg); }

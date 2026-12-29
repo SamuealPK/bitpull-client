@@ -1,8 +1,8 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { INDEX_MODEL } from "../src/codeindex.js";
-import { autoSetupCompletion, COMPLETION_MODEL, completionSettings, completionStatus, inlineComplete, nextEdit, tidyCompletion, windowChange } from "../src/complete.js";
+import { INDEX_MODEL, indexKeepAlive } from "../src/codeindex.js";
+import { autoSetupCompletion, COMPLETION_MODEL, completionSettings, completionStatus, inlineComplete, nextEdit, searchState, takeSearchProblem, tidyCompletion, turnSearchOn, windowChange } from "../src/complete.js";
 
 // A stand-in for Ollama: /api/generate answers with `reply`, and remembers what it was asked.
 let reply = "";
@@ -150,10 +150,74 @@ describe("Tab completion ready by itself", () => {
     expect(c.steps).toEqual([`pull ${COMPLETION_MODEL}`]);
   });
 
-  it("never runs when the person turned completion off", async () => {
+  it("completion off: the project search still gets its model, but nothing is installed or started for it", async () => {
+    const on = computer({ running: true, installed: true });
+    const cfg: any = { ollamaUrl: "x", completion: { enabled: false } };
+    expect(await autoSetupCompletion(cfg, async () => {}, "v", on.deps)).toBe("ready");
+    expect(on.steps).toEqual([`pull ${INDEX_MODEL}`]);
+    expect(await autoSetupCompletion(cfg, async () => {}, "v", on.deps)).toBe("ready");
+    expect(on.steps).toHaveLength(1);
+    // Turned on again: its own model comes at once.
+    cfg.completion.enabled = true;
+    expect(await autoSetupCompletion(cfg, async () => {}, "v", on.deps)).toBe("ready");
+    expect(on.steps).toEqual([`pull ${INDEX_MODEL}`, `pull ${COMPLETION_MODEL}`]);
     const c = computer();
     expect(await autoSetupCompletion({ ollamaUrl: "x", completion: { enabled: false } }, async () => {}, "v", c.deps)).toBe("off");
     expect(c.steps).toEqual([]);
+  });
+
+  it("the project search: why it works by words only, and one button that turns it on", async () => {
+    const state = async (o: object) => (await searchState("x", computer(o).deps)).state;
+    expect(await state({})).toBe("missing");
+    expect(await state({ installed: true })).toBe("off");
+    expect(await state({ installed: true, running: true })).toBe("no_model");
+    expect(await state({ installed: true, running: true, models: [INDEX_MODEL] })).toBe("ready");
+
+    let ready = 0;
+    // Off, with its model: started, nothing downloaded.
+    const off = computer({ installed: true, models: [INDEX_MODEL] });
+    expect((await turnSearchOn("x", () => ready++, off.deps)).state).toBe("ready");
+    expect([off.steps, ready]).toEqual([["start"], 1]);
+    // Its model is missing: downloaded once in the background, also when the button is pressed twice.
+    const bare = computer({ installed: true });
+    let go = () => {};
+    const pull = bare.deps.pull;
+    bare.deps.pull = async (m) => { await new Promise<void>((r) => (go = r)); await pull(m); };
+    expect((await turnSearchOn("x", () => ready++, bare.deps)).state).toBe("downloading");
+    expect((await turnSearchOn("x", () => ready++, bare.deps)).state).toBe("downloading");
+    expect(ready).toBe(1);
+    go();
+    await expect.poll(() => ready).toBe(2);
+    expect(bare.steps).toEqual(["start", `pull ${INDEX_MODEL}`]);
+    expect((await searchState("x", bare.deps)).state).toBe("ready");
+    // Never installs Ollama; an Ollama that does not start stays "off".
+    const none = computer();
+    expect((await turnSearchOn("x", () => ready++, none.deps)).state).toBe("missing");
+    expect(none.steps).toEqual([]);
+    const stuck = computer({ installed: true });
+    stuck.deps.start = async () => {};
+    expect((await turnSearchOn("x", () => ready++, stuck.deps)).state).toBe("off");
+    // A full disk is told, once, and the button can be pressed again.
+    const full = computer({ installed: true, running: true, free: 1e9 });
+    await turnSearchOn("x", () => ready++, full.deps);
+    await expect.poll(async () => (await searchState("x", full.deps)).state).toBe("no_model");
+    expect([takeSearchProblem(), takeSearchProblem(), full.steps, ready]).toEqual(["disk_full", null, [], 2]);
+  });
+
+  it("the search's model leaves the memory sooner on a computer with 8 GB", () => {
+    expect([8 * 1024 ** 3, 7.8 * 1024 ** 3, 16 * 1024 ** 3].map((m) => indexKeepAlive(m))).toEqual(["2m", "2m", "10m"]);
+  });
+
+  it("a search model that does not download leaves Tab completion as it is, and is tried again", async () => {
+    const c = computer({ running: true, installed: true, models: [COMPLETION_MODEL] });
+    const cfg: any = { ollamaUrl: "x" };
+    const pull = c.deps.pull;
+    c.deps.pull = async () => { throw new Error("no network"); };
+    expect(await autoSetupCompletion(cfg, async () => {}, "v", c.deps)).toBe("failed");
+    expect((await completionStatus("http://127.0.0.1:1", completionSettings())).problem).toBeNull();
+    c.deps.pull = pull;
+    c.later(7 * 3600_000);
+    expect(await autoSetupCompletion(cfg, async () => {}, "v", c.deps)).toBe("ready");
   });
 
   it("does not fill the disk, and tries again later after a failure", async () => {
